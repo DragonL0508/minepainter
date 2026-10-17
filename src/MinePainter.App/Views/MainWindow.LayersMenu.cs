@@ -46,10 +46,10 @@ public partial class MainWindow
     private void OnDuplicateLayerClicked(object? sender, RoutedEventArgs e) =>
         RunCommand(s =>
         {
-            if (s.Document.ActiveLayer is RasterLayer layer)
+            if (s.Document.ActiveLayer is { Parent: not null } layer &&
+                LayerCommands.DuplicateNode(s.Document, s.History, layer) != null)
             {
-                LayerCommands.DuplicateLayer(s.Document, s.History, layer);
-                Toasts.Show("已複製圖層");
+                Toasts.Show(layer is GroupLayer ? "已複製群組" : "已複製圖層");
             }
         });
 

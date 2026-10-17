@@ -646,12 +646,12 @@ public partial class LayersPanel : UserControl
     private void OnDuplicateLayer(object? sender, RoutedEventArgs e)
     {
         if (_session == null) return;
-        if (SelectedNode is not RasterLayer layer)
+        if (SelectedNode is not { Parent: not null } layer)
         {
-            _session.Notify("請先選擇一個圖層（群組／調整圖層不能複製）");
+            _session.Notify("請先選擇一個圖層或群組");
             return;
         }
-        LayerCommands.DuplicateLayer(_session.Document, _session.History, layer);
+        LayerCommands.DuplicateNode(_session.Document, _session.History, layer);
         Refresh();
         StateChanged?.Invoke();
     }

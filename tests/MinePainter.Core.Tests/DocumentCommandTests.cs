@@ -213,6 +213,65 @@ public class DocumentCommandTests
     }
 
     [Fact]
+    public void DuplicateNode_CopiesWholeGroupDeeply()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(100, 100, SKColors.White));
+        var doc = session.Document;
+        var pixels = (RasterLayer)doc.ActiveLayer!;
+        var inner = new GroupLayer { Name = "內層" };
+        var adjustment = new AdjustmentLayer(new Adjustments.HueSaturationAdjustment());
+        var group = new GroupLayer { Name = "卡片", IsPassThrough = true, Opacity = 0.8f, BlendMode = BlendMode.Screen };
+        lock (doc.SyncRoot)
+        {
+            doc.Root.Remove(pixels);
+            inner.Add(adjustment);
+            group.Add(pixels);
+            group.Add(inner);
+            group.SetEffects([LayerEffect.Create(new GaussianBlurEffect())]);
+            doc.Root.Add(group);
+        }
+
+        var copy = Assert.IsType<GroupLayer>(LayerCommands.DuplicateNode(doc, session.History, group));
+
+        Assert.Equal(2, doc.Root.Children.Count);
+        Assert.Same(copy, doc.Root.Children[1]); // 插在原群組上方
+        Assert.Same(copy, doc.ActiveLayer);
+        Assert.Equal("卡片 複本", copy.Name);
+        Assert.True(copy.IsPassThrough);
+        Assert.Equal(0.8f, copy.Opacity, 2);
+        Assert.Equal(BlendMode.Screen, copy.BlendMode);
+        Assert.Single(copy.Effects);
+        Assert.NotEqual(group.Effects[0].Id, copy.Effects[0].Id);
+
+        // 子圖層是新物件、沿用原名、像素照抄
+        var copiedPixels = Assert.IsType<RasterLayer>(copy.Children[0]);
+        Assert.NotSame(pixels, copiedPixels);
+        Assert.NotEqual(pixels.Id, copiedPixels.Id);
+        Assert.Equal(pixels.Name, copiedPixels.Name);
+        Assert.Equal(SKColors.White, Px(copiedPixels, 50, 50));
+        var copiedInner = Assert.IsType<GroupLayer>(copy.Children[1]);
+        Assert.Equal("內層", copiedInner.Name);
+        var copiedAdjustment = Assert.IsType<AdjustmentLayer>(Assert.Single(copiedInner.Children));
+        Assert.NotSame(adjustment, copiedAdjustment);
+        Assert.Same(doc, copiedAdjustment.Document);
+
+        // 改複本不會動到原件
+        copiedPixels.Surface.Fill(new SKRectI(0, 0, 100, 100), new SKColor(255, 0, 0));
+        Assert.Equal(SKColors.White, Px(pixels, 50, 50));
+
+        session.History.Undo();
+        Assert.Single(doc.Root.Children);
+        Assert.Same(group, doc.Root.Children[0]);
+    }
+
+    [Fact]
+    public void DuplicateNode_IgnoresRoot()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(100, 100, SKColors.White));
+        Assert.Null(LayerCommands.DuplicateNode(session.Document, session.History, session.Document.Root));
+    }
+
+    [Fact]
     public void MergeLayerDown_BakesUpperOpacityIntoLower()
     {
         using var session = new EditorSession(ImageCodec.CreateBlankDocument(100, 100, SKColors.White));

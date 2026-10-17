@@ -374,48 +374,82 @@ public static class LayerCommands
     }
 
     /// <summary>複製圖層（含像素、物件與所有合成屬性），插在原圖層上方。</summary>
-    public static RasterLayer? DuplicateLayer(Document doc, HistoryManager history, RasterLayer source)
+    public static RasterLayer? DuplicateLayer(Document doc, HistoryManager history, RasterLayer source) =>
+        DuplicateNode(doc, history, source) as RasterLayer;
+
+    /// <summary>
+    /// 複製任何節點並插在原節點上方、切成作用中圖層：點陣圖層、調整圖層，或整個群組（連同所有子圖層）。
+    /// 只有最上層的複本加「複本」字尾，群組裡的子圖層沿用原名（同 Photoshop）。一步 undo。
+    /// </summary>
+    public static LayerNode? DuplicateNode(Document doc, HistoryManager history, LayerNode source)
     {
         var parent = source.Parent;
         if (parent == null) return null;
 
-        var copy = new RasterLayer
-        {
-            Name = $"{source.Name} 複本",
-            IsVisible = source.IsVisible,
-            Opacity = source.Opacity,
-            BlendMode = source.BlendMode, // Pinta 這裡漏了，別跟著漏
-            RestrictedChannels = source.RestrictedChannels,
-            Mask = source.Mask,
-            Offset = source.Offset,
-        };
-
+        LayerNode copy;
         lock (doc.SyncRoot)
         {
-            foreach (var (idx, tile) in source.Surface.Tiles)
-            {
-                var dst = copy.Surface.GetTileForWrite(idx);
-                tile.PixelSpan.CopyTo(dst.PixelSpan);
-            }
-            foreach (var element in source.Elements)
-                copy.AddElement(element with { Id = Guid.NewGuid() });
-
-            // 非破壞性效果堆疊也跟著複製（LayerEffect 與 IEffect 都是不可變的，遮罩共用同一份即可）
-            if (source.HasEffects)
-                copy.SetEffects([.. source.Effects.Select(fx => fx with { Id = Guid.NewGuid() })]);
-
-            // 原始高清來源也複製一份（快速模式輸出時複本才能一樣從原圖重畫）
-            if (source.ValidPixelSource is { } pixelSource)
-            {
-                var own = pixelSource.Copy();
-                own.Revision = copy.Surface.Revision;
-                copy.SetPixelSource(own);
-            }
+            copy = CloneNode(source);
+            copy.Name = $"{source.Name} 複本";
         }
 
         var index = parent.IndexOf(source) + 1;
-        InsertLayer(doc, history, parent, index, copy, "複製圖層");
+        InsertLayer(doc, history, parent, index, copy, source is GroupLayer ? "複製群組" : "複製圖層");
         lock (doc.SyncRoot) doc.ActiveLayer = copy;
+        return copy;
+    }
+
+    /// <summary>深複製一個節點（呼叫端持有 Document.SyncRoot）。複本還沒掛到任何群組上。</summary>
+    private static LayerNode CloneNode(LayerNode source)
+    {
+        LayerNode copy = source switch
+        {
+            RasterLayer raster => CloneRaster(raster),
+            GroupLayer group => CloneGroup(group),
+            // 調整參數是不可變物件，共用同一份即可
+            AdjustmentLayer adjustment => new AdjustmentLayer(adjustment.Adjustment),
+            _ => throw new NotSupportedException($"未知圖層類型：{source.GetType().Name}"),
+        };
+        copy.Name = source.Name;
+        copy.IsVisible = source.IsVisible;
+        copy.Opacity = source.Opacity;
+        copy.BlendMode = source.BlendMode; // Pinta 這裡漏了，別跟著漏
+        copy.RestrictedChannels = source.RestrictedChannels;
+        copy.Mask = source.Mask; // LayerMask 不可變，共用即可
+
+        // 非破壞性效果堆疊也跟著複製（LayerEffect 與 IEffect 都是不可變的，遮罩共用同一份即可）；
+        // 群組的效果作用在整組合成結果上，一樣要帶
+        if (source.HasEffects)
+            copy.SetEffects([.. source.Effects.Select(fx => fx with { Id = Guid.NewGuid() })]);
+        return copy;
+    }
+
+    private static GroupLayer CloneGroup(GroupLayer source)
+    {
+        var copy = new GroupLayer { IsPassThrough = source.IsPassThrough };
+        foreach (var child in source.Children)
+            copy.Add(CloneNode(child));
+        return copy;
+    }
+
+    private static RasterLayer CloneRaster(RasterLayer source)
+    {
+        var copy = new RasterLayer { Offset = source.Offset };
+        foreach (var (idx, tile) in source.Surface.Tiles)
+        {
+            var dst = copy.Surface.GetTileForWrite(idx);
+            tile.PixelSpan.CopyTo(dst.PixelSpan);
+        }
+        foreach (var element in source.Elements)
+            copy.AddElement(element with { Id = Guid.NewGuid() });
+
+        // 原始高清來源也複製一份（快速模式輸出時複本才能一樣從原圖重畫）
+        if (source.ValidPixelSource is { } pixelSource)
+        {
+            var own = pixelSource.Copy();
+            own.Revision = copy.Surface.Revision;
+            copy.SetPixelSource(own);
+        }
         return copy;
     }
 
