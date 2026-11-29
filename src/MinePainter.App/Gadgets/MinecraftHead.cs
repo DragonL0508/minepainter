@@ -59,12 +59,12 @@ public static partial class MinecraftHead
         // 不開抗鋸齒也不濾波：像素字與 8×8 的臉放大後都要是一格一格的
         using var paint = new SKPaint
         {
-            Typeface = Font.Value, TextSize = size / 4f, IsAntialias = false, FilterQuality = SKFilterQuality.None,
+            Typeface = Font.Value, TextSize = size * 0.3f, IsAntialias = false, FilterQuality = SKFilterQuality.None,
         };
         var metrics = paint.FontMetrics;
         var textWidth = paint.MeasureText(name);
         var textHeight = metrics.Descent - metrics.Ascent + shadow;
-        var gap = size / 16f;
+        var gap = size / 8f;
 
         var width = Math.Max(size, (int)MathF.Ceiling(textWidth + shadow));
         var height = size + (int)MathF.Ceiling(textHeight + gap);
