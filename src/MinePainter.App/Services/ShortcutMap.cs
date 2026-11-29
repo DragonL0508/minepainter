@@ -118,6 +118,7 @@ public static class ShortcutMap
         new("tool.shape", "工具", "形狀", new KeyGesture(Key.O)),
         new("tool.line", "工具", "直線", new KeyGesture(Key.U)),
         new("tool.pen", "工具", "鋼筆", new KeyGesture(Key.P)),
+        new("tool.skinhead", "工具", "玩家頭像", null),
         new("pen.removeLastPoint", "工具", "鋼筆：退回上一個錨點", new KeyGesture(Key.Back)),
 
         // 按住型：壓著進入對齊模式（移動框時吸附畫布四邊與中線），放開即退出

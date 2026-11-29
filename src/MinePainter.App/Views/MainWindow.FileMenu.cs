@@ -534,6 +534,38 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// 小工具「玩家頭像」：工具框好一個正方形後問 Minecraft ID，抓到 skin 就把臉填進那個框、
+    /// ID 寫在頭上，整個放成一層新圖層（一步復原）。
+    /// </summary>
+    private async void OnSkinHeadBoxed(EditorSession session, SKRectI box)
+    {
+        if (Canvas.Session != session) return;
+        var dialog = new TextPromptDialog("玩家頭像", "Minecraft ID");
+        await dialog.ShowDialog(this);
+        if (!dialog.Confirmed) return;
+
+        try
+        {
+            // 快速模式的畫布是代理：照輸出解析度畫，匯入時會縮回代理並留著原圖（鐵律 5）
+            var scale = session.Document.OutputScale;
+            using var head = await Gadgets.MinecraftHead.FetchAsync(
+                dialog.Text, (int)MathF.Round(box.Width * scale));
+            if (Canvas.Session != session) return; // 等網路的時候分頁被關掉／切走了
+            session.CommitPendingEdits();
+            // 臉貼齊框：圖裡臉在底邊、水平置中，ID 往框的上方長出去
+            var offset = new SKPointI(
+                (int)MathF.Round(box.MidX - head.Width / scale / 2f),
+                (int)MathF.Round(box.Bottom - head.Height / scale));
+            ImageCommands.ImportImageLayer(session, head, dialog.Text, offset, "玩家頭像");
+        }
+        catch (Exception ex)
+        {
+            Toasts.Show("玩家頭像失敗：" + ex.Message);
+            LogError("玩家頭像", ex);
+        }
+    }
+
     /// <summary>把例外完整寫進 %APPDATA%\MinePainter\error.log（回報問題用）。</summary>
     private static void LogError(string operation, Exception ex)
     {

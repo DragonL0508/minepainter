@@ -463,6 +463,7 @@ public sealed partial class EditorSession : IDisposable
     public TextTool Text { get; }
     public ShapeTool Shape { get; }
     public PenTool Pen { get; }
+    public SkinHeadTool SkinHead { get; }
 
     /// <summary>
     /// 反向橡皮擦（Alt）的還原基準：這一輪擦除開始前，那一層的樣子。
@@ -529,6 +530,7 @@ public sealed partial class EditorSession : IDisposable
         Text = new TextTool();
         Shape = new ShapeTool();
         Pen = new PenTool();
+        SkinHead = new SkinHeadTool();
         ActiveTool = Brush;
     }
 

@@ -40,6 +40,7 @@ public sealed class ToolsPanelContent : UserControl
             ("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓"),
             ("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
             ("text", MaterialIconKind.FormatText, "文字 (T)"),
+            ("skinhead", MaterialIconKind.Minecraft, "玩家頭像：拖出正方形、輸入 Minecraft ID，把那位玩家的臉與 ID 放進新圖層"),
         ],
     ];
 

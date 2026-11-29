@@ -301,11 +301,15 @@ public static class ImageCommands
 
     // ---- 從檔案匯入圖層 ----
 
-    /// <summary>把影像放進新圖層（插在作用中圖層上方）並設為作用中；可 undo。</summary>
-    public static RasterLayer ImportImageLayer(EditorSession session, SKBitmap bitmap, string name)
+    /// <summary>
+    /// 把影像放進新圖層（插在作用中圖層上方）並設為作用中；可 undo。
+    /// <paramref name="offset"/> 是影像左上角在畫布上的位置（快速模式下是代理畫布的座標）。
+    /// </summary>
+    public static RasterLayer ImportImageLayer(EditorSession session, SKBitmap bitmap, string name,
+        SKPointI offset = default, string label = "匯入圖層")
     {
         var doc = session.Document;
-        var layer = new RasterLayer { Name = name };
+        var layer = new RasterLayer { Name = name, Offset = offset };
 
         // 快速模式：畫布是代理，放進來的圖也要照同樣比例縮，不然一張 4K 圖會塞爆 1080p 的畫布。
         // 原圖留成「原始高清來源」，輸出時直接從它重畫（見 Documents.OutputRender）。
@@ -324,7 +328,7 @@ public static class ImageCommands
                     SKImage.FromBitmap(bitmap.Copy()),
                     new SKRectI(0, 0, bitmap.Width, bitmap.Height),
                     SKMatrix.CreateScale(scale, scale),
-                    SKPointI.Empty,
+                    offset,
                     SKRect.Create(0, 0, w, h),
                     0f,
                     new SKSize(bitmap.Width, bitmap.Height),
@@ -340,7 +344,7 @@ public static class ImageCommands
         var active = doc.ActiveLayer;
         var parent = active?.Parent ?? doc.Root;
         var index = active?.Parent != null ? parent.IndexOf(active) + 1 : parent.Children.Count;
-        LayerCommands.InsertLayer(doc, session.History, parent, index, layer, "匯入圖層");
+        LayerCommands.InsertLayer(doc, session.History, parent, index, layer, label);
         lock (doc.SyncRoot) doc.ActiveLayer = layer;
         return layer;
     }

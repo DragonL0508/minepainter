@@ -572,8 +572,12 @@ public partial class MainWindow : Window
             "text" => session.Text,
             "shape" or "line" => session.Shape,
             "pen" => session.Pen,
+            "skinhead" => session.SkinHead,
             _ => session.Brush,
         };
+
+        // 每次切過來都重掛（分頁各有自己的 session；框好時那份 session 就是要放圖層的那份）
+        session.SkinHead.Boxed = box => Avalonia.Threading.Dispatcher.UIThread.Post(() => OnSkinHeadBoxed(session, box));
 
         // 直線是形狀工具的一種：按鈕直接把下拉切過去（下拉仍是唯一真相來源）
         if (key is "shape" or "line")
