@@ -110,4 +110,41 @@ public class UndoOwnershipTests
         Assert.Single(history.UndoStack);
         Assert.Empty(history.RedoStack);
     }
+
+    [Fact]
+    public void 變形復原與重做_原始來源都還在()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(128, 128, SKColors.Transparent));
+        var doc = session.Document;
+        var layer = Assert.IsType<RasterLayer>(doc.ActiveLayer);
+        using var original = Solid(512, SKColors.Red);
+        lock (doc.SyncRoot)
+        {
+            using var small = Solid(128, SKColors.Red);
+            using var pixmap = small.PeekPixels();
+            layer.Surface.CopyFrom(pixmap, SKPointI.Empty);
+            layer.SetPixelSource(new LayerPixelSource(SKImage.FromBitmap(original),
+                new SKRectI(0, 0, 512, 512), SKMatrix.CreateScale(0.25f, 0.25f), SKPointI.Empty,
+                SKRect.Create(0, 0, 128, 128), 0f, new SKSize(512, 512), layer.Surface.Revision));
+        }
+        session.ActiveTool = session.Move;
+
+        var t = session.BeginTransform()!;
+        t.TargetRect = new SKRect(0, 0, 64, 64);
+        t.Apply(preview: false);
+        session.CommitTransform();
+        LayerPixelSource? Source() { lock (doc.SyncRoot) return layer.ValidPixelSource; }
+        Assert.NotNull(Source());
+
+        Assert.True(session.Undo());
+        var undone = Source();
+        Assert.True(undone != null, "復原變形後原始來源不見了：快速模式的輸出會改拿代理像素放大");
+        Assert.Equal(128f, undone.TargetRect.Width);
+
+        Assert.True(session.Redo());
+        var redone = Source();
+        Assert.NotNull(redone);
+        Assert.Equal(64f, redone.TargetRect.Width);
+        Assert.True(redone.Pixels.Handle != IntPtr.Zero);
+    }
 }

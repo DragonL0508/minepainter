@@ -638,8 +638,11 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         _adjustments.Clear();
         _rotatedText.Dispose();
         DisposePsdResources();
+        // 設回 null：畫布重新掛上時 PSD 路徑用 ??= 重建，不然會拿到已釋放的 shader
         _psdCompositeEffect?.Dispose();
+        _psdCompositeEffect = null;
         _psdBlendEffect?.Dispose();
+        _psdBlendEffect = null;
     }
 }
 

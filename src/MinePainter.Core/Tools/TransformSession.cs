@@ -520,6 +520,44 @@ public sealed class TransformSession : IDisposable
     }
 
     /// <summary>
+    /// 落地前各層「變形前」的原始來源（續接時借來的那份，重建成不擁有像素的描述）；沒有的是 null。
+    /// 要在 <see cref="PublishPixelSources"/> 之前拿 —— 那裡會把 item.Pixels 交出去。
+    /// </summary>
+    internal LayerPixelSource?[] SourcesBeforeCommit()
+    {
+        var result = new LayerPixelSource?[_items.Count];
+        if (_preIsIdentity) return result;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (item.OwnsPixels || item.Pixels is not { } pixels) continue;
+            var source = new LayerPixelSource(pixels, item.SrcBounds, _preMatrix, item.BaseOffset,
+                SourceRect, _baseRotation, ResetSize, 0);
+            source.Detach(); // 影像的擁有者是落地後掛上去的那份
+            result[i] = source;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 讓 undo／redo 連原始來源一起換（README 鐵律 5）。以前變形的步驟只有像素差異，
+    /// 復原之後來源對不上被丟掉 —— 快速模式下輸出就改拿代理像素放大。
+    /// 在 <see cref="PublishPixelSources"/> 之後呼叫。
+    /// </summary>
+    internal IHistoryEntry WithSourceSwap(IHistoryEntry entry, LayerPixelSource?[] before)
+    {
+        if (!_pixelsStamped) return entry; // 純平移：來源沒換
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var layer = _items[i].Layer;
+            var after = layer.PixelSource;
+            if (before[i] == null && after == null) continue;
+            entry = new PixelSourceSwapEntry(entry, layer, before[i], after);
+        }
+        return entry;
+    }
+
+    /// <summary>
     /// 沒有落地（Esc 取消、或恰好回到原狀無損還原）時，把借來的原始像素原封不動掛回圖層。
     /// 還原會動到像素（版本號變了），不重掛的話原本的來源會被判定失效、之後拉大就糊了。
     /// </summary>

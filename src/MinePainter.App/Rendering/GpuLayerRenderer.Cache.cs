@@ -43,6 +43,7 @@ public sealed unsafe partial class GpuLayerRenderer
 
     private void SweepImageCaches(EditorSession session)
     {
+        SweepMaskTextures(); // 不只 PSD 路徑：切到一般文件後遮色片貼圖也要放掉（一張可到數十 MB）
         _liveLayers.Clear();
         foreach (var layer in session.Document.Descendants()) _liveLayers.Add(layer.Id);
         _deadLayers.Clear();

@@ -223,6 +223,7 @@ public static class BackgroundRemovalCommand
             ct.ThrowIfCancellationRequested();
 
             // ---- 4. 套 alpha（鎖內）：顏色永遠是原圖的原解析度像素，只乘上遮罩 ----
+            IHistoryEntry historyEntry;
             lock (doc.SyncRoot)
             {
                 if (layer.Document != doc) { sourceAfter?.Dispose(); Rollback(); return false; }
@@ -267,10 +268,13 @@ public static class BackgroundRemovalCommand
                         }
                         layer.InvalidateAll();
                     });
-                session.History.Push(pixelEntry != null
+                historyEntry = pixelEntry != null
                     ? new CompositeHistoryEntry("AI 去背", pixelEntry, stateEntry)
-                    : stateEntry);
+                    : stateEntry;
             }
+            // 離開文件鎖才 Push：這裡是背景執行緒，鎖內 Push 的順序（SyncRoot → 歷史鎖）
+            // 與 Undo（歷史鎖 → SyncRoot）相反，兩邊撞上就互相卡死
+            session.History.Push(historyEntry);
             layer.InvalidateAll();
             return true;
         }

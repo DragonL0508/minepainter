@@ -499,8 +499,11 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
     /// <summary>合成器停止後釋放浮動內容，再退役續接來源。</summary>
     public void DisposeAfterRenderingStopped()
     {
-        Floating?.Dispose();
+        // 先讓別人看不到再釋放：畫面執行緒每幀讀 Floating 畫螞蟻線，
+        // 反過來的話它可能拿到釋放到一半的外框（已釋放的 SKPath＝原生層直接當掉）
+        var floating = Floating;
         Floating = null;
+        floating?.Dispose();
         if (_floatingResume is { } resume) Compositor.Retire(resume.Pixels);
         _floatingResume = null;
     }

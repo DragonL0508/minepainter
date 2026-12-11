@@ -519,25 +519,37 @@ public sealed class Compositor : IDisposable
     private void RenderBatch(List<TileIndex> batch)
     {
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        lock (_document.SyncRoot)
+        try
         {
-            // 浮動內容與拆離圖層的狀態整批解析一次，**在持鎖的這條執行緒上**。
-            // 這兩個 provider 自己會取 Document.SyncRoot（EditorSession.FloatingOverlay），
-            // 在批次內的執行緒上呼叫就會撞上本執行緒手上的鎖 —— lock 是執行緒綁定的，
-            // 那是死鎖不是等待。順帶語意也更對：同一批格子看到的是同一份狀態。
-            _batchFloating = _floatingProvider?.Invoke();
-            _batchDetached = _detachedProvider?.Invoke() ?? (null, false);
+            lock (_document.SyncRoot)
+            {
+                // 浮動內容與拆離圖層的狀態整批解析一次，**在持鎖的這條執行緒上**。
+                // 這兩個 provider 自己會取 Document.SyncRoot（EditorSession.FloatingOverlay），
+                // 在批次內的執行緒上呼叫就會撞上本執行緒手上的鎖 —— lock 是執行緒綁定的，
+                // 那是死鎖不是等待。順帶語意也更對：同一批格子看到的是同一份狀態。
+                _batchFloating = _floatingProvider?.Invoke();
+                _batchDetached = _detachedProvider?.Invoke() ?? (null, false);
 
-            if (ParallelComposite && batch.Count > 1)
-            {
-                CompositeWorkers.Run(batch, RenderTileLocked);
-            }
-            else
-            {
-                foreach (var idx in batch) RenderTileLocked(idx);
+                if (ParallelComposite && batch.Count > 1)
+                {
+                    CompositeWorkers.Run(batch, RenderTileLocked);
+                }
+                else
+                {
+                    foreach (var idx in batch)
+                    {
+                        // 與並行路徑（CompositeWorkers.Drain）同一條規則：一格算壞維持舊圖，不拖垮整批。
+                        // 這裡沒接的話例外直接衝出背景執行緒，整個程式結束
+                        try { RenderTileLocked(idx); }
+                        catch (Exception) when (!_cts.IsCancellationRequested) { }
+                    }
+                }
             }
         }
-        FinishBatch(batch);
+        finally
+        {
+            FinishBatch(batch); // 鎖外；丟例外也要收尾，不然這批格子永遠算「進行中」
+        }
         var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - start;
         var elapsedMs = elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         if (elapsedMs > _maxBatchLockMs) _maxBatchLockMs = elapsedMs;
@@ -592,7 +604,7 @@ public sealed class Compositor : IDisposable
         foreach (var (_, idx) in candidates)
         {
             if (CachedBytes <= target) break;
-            if (!_cache.TryRemove(idx, out var img)) continue;
+            if (!_cache.TryRemove(idx, out var img)) continue; // 別的 worker 剛換掉或丟掉這格：計數歸它減
             _touch.TryRemove(idx, out _);
             if (img == null) continue;
             Interlocked.Decrement(ref _imageTiles);
@@ -634,7 +646,9 @@ public sealed class Compositor : IDisposable
                 released = image != null;
             }
 
-            if (_cache.TryGetValue(idx, out var old) && old != null)
+            // TryRemove 而不是讀了再蓋：另一個 worker 的 TrimCache 可能同時丟同一格，
+            // 兩邊都減計數、都退役同一張圖，快取就會慢慢超出預算
+            if (_cache.TryRemove(idx, out var old) && old != null)
             {
                 Interlocked.Decrement(ref _imageTiles);
                 _retired.Enqueue((Volatile.Read(ref _collectGen), old));
@@ -727,11 +741,14 @@ public sealed class Compositor : IDisposable
     {
         StopRendering();
 
-        foreach (var img in _cache.Values) img?.Dispose();
+        // 不當場 Dispose：StopRendering 只停得了合成 worker，畫面執行緒手上的那一幀可能還在畫
+        // 這些圖（關分頁時 session 才剛把殘影、覆疊圖退役進 _retired）。交給全域佇列延後三代。
+        foreach (var img in _cache.Values)
+            if (img != null) RetireGlobal(img);
         _cache.Clear();
         _touch.Clear();
         Interlocked.Exchange(ref _imageTiles, 0);
-        while (_retired.TryDequeue(out var entry)) entry.Image.Dispose();
+        while (_retired.TryDequeue(out var entry)) RetireGlobal(entry.Image);
         _cts.Dispose();
     }
 }

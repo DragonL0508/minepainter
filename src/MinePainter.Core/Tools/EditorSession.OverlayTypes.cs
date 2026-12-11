@@ -137,21 +137,29 @@ public sealed partial class EditorSession
     /// </summary>
     public sealed class LayerDragOverlay
     {
-        private readonly TileSnapshot _snapshot;
-        private readonly Dictionary<TileIndex, SKImage> _images;
+        // 整份替換、不就地修改：畫面執行緒在 tile 退路上不持鎖讀它
+        private volatile Dictionary<TileIndex, SKImage> _images;
+
+        private static readonly SKImageRasterReleaseDelegate ReleaseTile =
+            static (_, context) => ((Tile)context).Release();
 
         internal LayerDragOverlay(RasterLayer layer, TileSnapshot snapshot, SKRectI region, bool includesElements = false)
         {
             Layer = layer;
-            _snapshot = snapshot;
             Region = region;
             IncludesElements = includesElements;
-            _images = new Dictionary<TileIndex, SKImage>(snapshot.Tiles.Count);
+            var images = new Dictionary<TileIndex, SKImage>(snapshot.Tiles.Count);
             foreach (var (idx, tile) in snapshot.Tiles)
             {
+                // 零拷貝；影像自己握住那格的引用，延後釋放期間像素不會先被還回池子
+                // （以前靠快照握著，Retire 當場釋放快照，延後的影像就指向已歸還的記憶體）
                 using var pixmap = tile.AsPixmap();
-                if (SKImage.FromPixels(pixmap) is { } img) _images[idx] = img; // 零拷貝
+                tile.AddRef();
+                if (SKImage.FromPixels(pixmap, ReleaseTile, tile) is { } img) images[idx] = img;
+                else tile.Release();
             }
+            _images = images;
+            snapshot.Dispose();
         }
 
         public RasterLayer Layer { get; }
@@ -201,9 +209,9 @@ public sealed partial class EditorSession
         /// <summary>交給合成器延後釋放 —— render thread 這一幀可能還在畫這些影像。</summary>
         internal void Retire(Compositor compositor)
         {
-            foreach (var image in _images.Values) compositor.Retire(image);
-            _images.Clear();
-            _snapshot.Dispose();
+            var images = _images;
+            _images = new Dictionary<TileIndex, SKImage>();
+            foreach (var image in images.Values) compositor.Retire(image);
         }
     }
 

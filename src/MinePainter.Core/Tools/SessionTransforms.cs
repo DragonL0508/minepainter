@@ -197,9 +197,10 @@ internal sealed class SessionTransforms(EditorSession session)
         else
         {
             var entry = t.BuildCommit(t.IsGroup ? "變形群組" : "變形圖層");
-            if (entry != null) History.Push(entry);
+            var sourcesBefore = t.SourcesBeforeCommit();
             // 把原始高清掛回各圖層：之後對同一目標再變形就從它重取樣（存檔也存這一份）
             t.PublishPixelSources();
+            if (entry != null) History.Push(t.WithSourceSwap(entry, sourcesBefore));
         }
         t.DisposeDeferred(Compositor); // render thread 可能還在畫覆疊影像
         RefreshSelectionHandles();

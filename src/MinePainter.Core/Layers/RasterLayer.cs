@@ -68,13 +68,12 @@ public sealed class RasterLayer : LayerNode, IDisposable
         return source;
     }
 
-    /// <summary>換掉（或清掉）原始高清來源；舊的就地釋放。</summary>
-    public void SetPixelSource(LayerPixelSource? source)
-    {
-        if (ReferenceEquals(_pixelSource, source)) return;
-        _pixelSource?.Dispose();
-        _pixelSource = source;
-    }
+    /// <summary>
+    /// 換掉（或清掉）原始高清來源。舊的**不在這裡釋放**：同一張原圖常被好幾份來源共用
+    /// （變形續接、<see cref="LayerPixelSource.Rebased"/>），undo 步驟也握著舊的等著放回來，
+    /// 這裡釋放就是把別人還要用的圖弄死（見 <see cref="ValidPixelSource"/>）。沒人握著的交給 GC。
+    /// </summary>
+    public void SetPixelSource(LayerPixelSource? source) => _pixelSource = source;
 
     // ---- 非破壞性效果堆疊（清單／快取在 LayerNode，群組也有一份）----
 

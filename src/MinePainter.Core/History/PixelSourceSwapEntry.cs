@@ -16,7 +16,9 @@ internal sealed class PixelSourceSwapEntry(IHistoryEntry pixels, RasterLayer lay
 {
     public string Label => pixels.Label;
     public SKRectI DirtyRect => pixels.DirtyRect;
-    public long MemoryCost => pixels.MemoryCost + Cost(before) + Cost(after);
+    // 前後共用同一張原圖（變形）只算一次，不然每變形一次就多算一整張，undo 很快被淘汰光
+    public long MemoryCost => pixels.MemoryCost + Cost(before)
+        + (after != null && ReferenceEquals(after.Pixels, before?.Pixels) ? 0 : Cost(after));
 
     private static long Cost(LayerPixelSource? s) => s == null ? 0 : (long)s.Bounds.Width * s.Bounds.Height * 4;
 
