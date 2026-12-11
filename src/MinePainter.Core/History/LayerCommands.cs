@@ -27,9 +27,9 @@ public static class LayerCommands
                 parent.Remove(layer);
             },
             redo: _ => parent.Insert(Math.Min(index, parent.Children.Count), layer),
-            onDispose: () =>
+            onDispose: undone =>
             {
-                if (layer.Document == null) DisposeSubtree(layer);
+                if (undone && layer.Document == null) DisposeSubtree(layer);
             }));
     }
 
@@ -57,9 +57,9 @@ public static class LayerCommands
                 if (ReferenceEquals(d.ActiveLayer, layer)) d.ActiveLayer = null;
                 parent.Remove(layer);
             },
-            onDispose: () =>
+            onDispose: undone =>
             {
-                if (layer.Document == null) DisposeSubtree(layer);
+                if (!undone && layer.Document == null) DisposeSubtree(layer);
             });
     }
 
@@ -153,9 +153,9 @@ public static class LayerCommands
                     parent.Remove(group);
                 },
                 redo: _ => parent.Insert(Math.Min(index, parent.Children.Count), group),
-                onDispose: () =>
+                onDispose: undone =>
                 {
-                    if (group.Document == null && group.Children.Count == 0) group.Dispose();
+                    if (undone && group.Document == null && group.Children.Count == 0) group.Dispose();
                 }),
         };
         foreach (var node in nodes) // 由下到上依序疊進群組，相對順序不變
@@ -284,9 +284,9 @@ public static class LayerCommands
                 parent.Insert(Math.Min(index, parent.Children.Count), group);
                 group.Add(node);
             },
-            onDispose: () =>
+            onDispose: undone =>
             {
-                if (group.Document == null && group.Children.Count == 0) group.Dispose();
+                if (undone && group.Document == null && group.Children.Count == 0) group.Dispose();
             }));
         return group;
     }

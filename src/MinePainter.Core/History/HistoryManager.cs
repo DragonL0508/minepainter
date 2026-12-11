@@ -239,14 +239,15 @@ public sealed class HistoryManager : IDisposable
         {
             if (_undo.Count == 0) return false;
             var entry = _undo[^1];
-            _undo.RemoveAt(_undo.Count - 1);
             var id = _undoIds[^1];
-            _undoIds.RemoveAt(_undoIds.Count - 1);
 
+            // 做成功才移出堆疊：先移再做的話，entry 一丟例外這一步就兩邊都不在、永遠消失
             lock (_document.SyncRoot)
             {
                 entry.Undo(_document);
             }
+            _undo.RemoveAt(_undo.Count - 1);
+            _undoIds.RemoveAt(_undoIds.Count - 1);
 
             _redo.Add(entry);
             _redoIds.Add(id);
@@ -262,14 +263,14 @@ public sealed class HistoryManager : IDisposable
         {
             if (_redo.Count == 0) return false;
             var entry = _redo[^1];
-            _redo.RemoveAt(_redo.Count - 1);
             var id = _redoIds[^1];
-            _redoIds.RemoveAt(_redoIds.Count - 1);
 
             lock (_document.SyncRoot)
             {
                 entry.Redo(_document);
             }
+            _redo.RemoveAt(_redo.Count - 1);
+            _redoIds.RemoveAt(_redoIds.Count - 1);
 
             _undo.Add(entry);
             _undoIds.Add(id);

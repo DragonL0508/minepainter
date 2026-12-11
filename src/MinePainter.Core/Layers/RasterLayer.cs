@@ -42,7 +42,9 @@ public sealed class RasterLayer : LayerNode, IDisposable
 
     /// <summary>
     /// 還有效的原始高清來源：像素從那次變形之後沒被別的編輯改過才算數。
-    /// 失效的那份會就地釋放掉（記憶體不留著）。
+    /// 失效的那份只從圖層拿下來、**不釋放**：undo 步驟（<see cref="History.PixelSourceSwapEntry"/>）
+    /// 可能還握著同一份，redo 會把它掛回來 —— 在這裡釋放的話，掛回來的是一張已釋放的 SKImage，
+    /// 下一次 Delete／存檔／匯出就是 AccessViolation（2026-11-16 兩次閃退）。沒人握著的交給 GC 收。
     /// </summary>
     public LayerPixelSource? ValidPixelSource
     {
@@ -50,7 +52,7 @@ public sealed class RasterLayer : LayerNode, IDisposable
         {
             if (_pixelSource is not { } src) return null;
             if (src.Revision == Surface.Revision) return src;
-            SetPixelSource(null);
+            _pixelSource = null;
             return null;
         }
     }

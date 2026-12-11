@@ -33,15 +33,31 @@ public sealed class CompositeHistoryEntry : IHistoryEntry
     public SKRectI DirtyRect { get; }
     public long MemoryCost { get; }
 
+    /// <summary>中途有子步驟失敗就把已經做的退回去再往外丟：一步 undo 不能停在半套。</summary>
     public void Undo(Document doc)
     {
         for (var i = _entries.Length - 1; i >= 0; i--)
-            _entries[i].Undo(doc);
+        {
+            try { _entries[i].Undo(doc); }
+            catch
+            {
+                for (var j = i + 1; j < _entries.Length; j++) _entries[j].Redo(doc);
+                throw;
+            }
+        }
     }
 
     public void Redo(Document doc)
     {
-        foreach (var e in _entries) e.Redo(doc);
+        for (var i = 0; i < _entries.Length; i++)
+        {
+            try { _entries[i].Redo(doc); }
+            catch
+            {
+                for (var j = i - 1; j >= 0; j--) _entries[j].Undo(doc);
+                throw;
+            }
+        }
     }
 
     public void Dispose()

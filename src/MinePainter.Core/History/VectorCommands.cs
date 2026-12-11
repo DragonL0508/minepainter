@@ -273,10 +273,11 @@ public static class VectorCommands
                 parent.Insert(Math.Min(index, parent.Children.Count), group);
                 d.ActiveLayer = pieceLayers[selectedIndex[0]];
             },
-            onDispose: () =>
+            onDispose: undone =>
             {
-                if (group.Document == null)
+                if (undone)
                 {
+                    if (group.Document != null) return;
                     foreach (var pieceLayer in pieceLayers) if (pieceLayer.Document == null) pieceLayer.Dispose();
                     if (group.Children.Count == 0) group.Dispose();
                 }

@@ -11,7 +11,8 @@ public sealed class ActionHistoryEntry : IHistoryEntry
 {
     private readonly Action<Document> _undo;
     private readonly Action<Document> _redo;
-    private readonly Action? _onDispose;
+    private readonly Action<bool>? _onDispose;
+    private bool _undone;
 
     public string Label { get; }
     public SKRectI DirtyRect { get; }
@@ -19,7 +20,7 @@ public sealed class ActionHistoryEntry : IHistoryEntry
 
     public ActionHistoryEntry(string label, SKRectI dirtyRect,
         Action<Document> undo, Action<Document> redo,
-        long memoryCost = 0, Action? onDispose = null)
+        long memoryCost = 0, Action<bool>? onDispose = null)
     {
         Label = label;
         DirtyRect = dirtyRect;
@@ -29,9 +30,24 @@ public sealed class ActionHistoryEntry : IHistoryEntry
         _onDispose = onDispose;
     }
 
-    public void Undo(Document doc) => _undo(doc);
+    public void Undo(Document doc)
+    {
+        _undo(doc);
+        _undone = true;
+    }
 
-    public void Redo(Document doc) => _redo(doc);
+    public void Redo(Document doc)
+    {
+        _redo(doc);
+        _undone = false;
+    }
 
-    public void Dispose() => _onDispose?.Invoke();
+    /// <summary>
+    /// onDispose 的參數＝這一步被丟掉時是不是「已復原」的狀態。兩種丟法擁有的東西相反：
+    /// 已復原（redo 被清掉）時，這一步「做出來的」東西再也回不來，可以釋放；
+    /// 未復原（太舊被淘汰）時，做出來的東西還在文件裡、或被後面的步驟握著等 undo 放回去，不能動 ——
+    /// 只看 <c>layer.Document == null</c> 分不出後者（新增圖層 → 刪除圖層 → 新增那步被淘汰，
+    /// 就把刪除那步還要放回去的圖層釋放了，復原回來是空的）。
+    /// </summary>
+    public void Dispose() => _onDispose?.Invoke(_undone);
 }

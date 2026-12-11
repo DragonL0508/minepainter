@@ -344,9 +344,9 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
                 parent.Remove(inserted);
             },
             redo: _ => parent.Insert(Math.Min(index, parent.Children.Count), inserted),
-            onDispose: () =>
+            onDispose: undone =>
             {
-                if (inserted.Document == null) inserted.Dispose();
+                if (undone && inserted.Document == null) inserted.Dispose();
             }));
         return inserted;
     }
