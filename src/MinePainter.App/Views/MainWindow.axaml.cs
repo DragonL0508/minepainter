@@ -99,6 +99,7 @@ public partial class MainWindow : Window
         };
         Canvas.PointerDocMoved += p =>
             CursorPosLabel.Text = $"{(int)p.X}, {(int)p.Y} 像素";
+        _layersContent.CommandStarting += () => CommitCanvasTextEdit();
         _layersContent.StateChanged += () =>
         {
             // 換圖層/改結構前，先收掉畫布內編輯與浮動中的選取內容

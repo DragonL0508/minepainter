@@ -29,6 +29,20 @@ public partial class LayersPanel : UserControl
     /// <summary>圖層結構或選取變化後發出（讓 MainWindow 刷新 undo 選單等）。</summary>
     public event Action? StateChanged;
 
+    /// <summary>面板要改圖層結構之前（視窗用它收掉畫布內的文字編輯）。</summary>
+    public event Action? CommandStarting;
+
+    /// <summary>
+    /// 面板上每個改結構的操作第一件事：把進行中的編輯（浮動內容、變形框、文字編輯）落地。
+    /// 選單版走 MainWindow.RunCommand 本來就會做；面板版以前是做完才收，
+    /// 浮動內容落地時圖層已經不在了 —— 刪除再復原回來的是破洞（2026-12 審查）。
+    /// </summary>
+    internal void CommitPending()
+    {
+        CommandStarting?.Invoke();
+        _session?.CommitPendingEdits();
+    }
+
     private void RaiseStateChanged() => StateChanged?.Invoke();
 
     /// <summary>一列 = 一個節點；in-place 更新用（可見性/縮圖變了不重建列表，捲動位置才不會跳掉）。</summary>
@@ -609,6 +623,7 @@ public partial class LayersPanel : UserControl
     public void AddAdjustment(IAdjustment adjustment)
     {
         if (_session == null) return;
+        CommitPending();
         var doc = _session.Document;
         var active = doc.ActiveLayer;
 
@@ -628,6 +643,7 @@ public partial class LayersPanel : UserControl
     private void OnAddLayer(object? sender, RoutedEventArgs e)
     {
         if (_session == null) return;
+        CommitPending();
         var doc = _session.Document;
         var active = doc.ActiveLayer;
 
@@ -651,6 +667,7 @@ public partial class LayersPanel : UserControl
             _session.Notify("請先選擇一個圖層或群組");
             return;
         }
+        CommitPending();
         LayerCommands.DuplicateNode(_session.Document, _session.History, layer);
         Refresh();
         StateChanged?.Invoke();
@@ -663,6 +680,7 @@ public partial class LayersPanel : UserControl
         var selected = SelectedNodes.Where(n => n.Parent != null).ToList();
         if (selected.Count == 0) return;
 
+        CommitPending();
         var doc = _session.Document;
         var group = LayerCommands.GroupNodes(doc, _session.History, selected);
         if (group == null) return;
@@ -679,6 +697,7 @@ public partial class LayersPanel : UserControl
         var selected = LayerCommands.NormalizeSelection(doc, SelectedNodes);
         if (selected.Count == 0) return;
 
+        CommitPending();
         var anchor = doc.ActiveLayer is { Parent: not null } active && selected.Contains(active) ? active : selected[^1];
         var parent = anchor.Parent!;
         var index = parent.IndexOf(anchor);
@@ -704,6 +723,7 @@ public partial class LayersPanel : UserControl
     private void MoveSelected(int direction)
     {
         if (_session == null) return;
+        CommitPending();
         if (!LayerCommands.ShiftNodes(_session.Document, _session.History, SelectedNodes, direction)) return;
         Refresh();
         StateChanged?.Invoke();

@@ -526,6 +526,7 @@ public partial class LayersPanel
                         indexForAll = parentForAll.IndexOf(target.Node);
                         break;
                 }
+                _owner.CommitPending();
                 if (!LayerCommands.MoveNodes(_owner._session.Document, _owner._session.History, nodes, parentForAll, indexForAll, "拖曳圖層")) return;
                 _owner.Refresh();
                 _owner.RaiseStateChanged();

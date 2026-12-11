@@ -18,6 +18,8 @@ internal sealed class CanvasNudgeController
 
     /// <summary>滑行期間壓進歷史的步數起算點（放開時併回一步）。</summary>
     private int _nudgeUndoBase = -1;
+    /// <summary>我們最後一次動完之後的堆疊深度；對不上＝有別的步驟進來或被復原過。</summary>
+    private int _nudgeUndoTop;
 
     /// <summary>
     /// 滑行期間擋住 History.Changed。每幀壓一步、每步都讓圖層面板與歷史面板整份重建清單的話，
@@ -46,7 +48,7 @@ internal sealed class CanvasNudgeController
         if (!_glide.Press(dirX, dirY, shift ? 10 : 1)) return; // 按鍵重複：滑行已經在動了
         if (_nudgeUndoBase < 0)
         {
-            _nudgeUndoBase = session.History.UndoStack.Count;
+            _nudgeUndoBase = _nudgeUndoTop = session.History.UndoStack.Count;
             _nudgeHistoryHold ??= session.History.SuspendNotifications();
         }
     }
@@ -63,8 +65,11 @@ internal sealed class CanvasNudgeController
     {
         if (_nudgeUndoBase >= 0 && session != null)
         {
-            var added = session.History.UndoStack.Count - _nudgeUndoBase;
-            if (added > 1) session.History.CollapseLast(added);
+            // 堆疊頂不是我們最後壓的那一步＝中途有別的步驟進來（Enter 落地變形）或被復原過：
+            // 照數量併會把別人的步驟併進「微調」，寧可不併
+            var count = session.History.UndoStack.Count;
+            var added = count - _nudgeUndoBase;
+            if (added > 1 && count == _nudgeUndoTop) session.History.CollapseLast(added);
         }
         _nudgeUndoBase = -1;
         _glide.Reset();
@@ -87,7 +92,10 @@ internal sealed class CanvasNudgeController
         }
 
         var (dx, dy) = _glide.Step(dt);
+        if (session.History.UndoStack.Count != _nudgeUndoTop && _nudgeUndoBase >= 0)
+            _nudgeUndoBase = session.History.UndoStack.Count; // 別人動過堆疊：從這裡重新算起
         if ((dx != 0 || dy != 0) && Core.Tools.MoveTool.Nudge(session, dx, dy)) changed();
+        _nudgeUndoTop = session.History.UndoStack.Count;
 
         // 都放開、殘餘也送完了 → 收尾（把這一段的歷史併回一步）
         if (!_glide.AnyHeld && _glide.IsIdle) Finish(session);

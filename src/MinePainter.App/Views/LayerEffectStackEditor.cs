@@ -101,6 +101,7 @@ internal sealed class LayerEffectStackEditor
             if (layer is RasterLayer raster)
             {
                 var baked = false;
+                _session.CommitPendingEdits(); // 烙印寫像素：變形框／浮動內容先落地
                 await ProgressDialog.RunAsync(_owner, "烙印效果",
                     _ => baked = LayerEffectCommands.Bake(_session, raster));
                 if (baked) _stateChanged();

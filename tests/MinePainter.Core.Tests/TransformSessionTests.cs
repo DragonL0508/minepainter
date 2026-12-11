@@ -281,4 +281,31 @@ public class TransformSessionTests
         Assert.Equal(SKColors.Blue, LayerPx(layer, 55, 55));
         Assert.False(session.History.CanUndo);
     }
+
+    [Fact]
+    public void 把手還拖著就落地_圖層不會被清空()
+    {
+        // 拖到一半按 Enter／工具快捷鍵／Ctrl+Z：手勢期間像素是提走的，落地前要先結束手勢，
+        // 否則記下來的那一步是「清空圖層」（2026-12 審查）
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.Transparent));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot) layer.Surface.Fill(new SKRectI(100, 100, 200, 200), SKColors.Red);
+        session.ActiveTool = session.Move;
+
+        var t = session.BeginTransform()!;
+        t.BeginGesturePreview();
+        Assert.Equal(0, layer.Surface.TileCount);
+        t.TargetRect = new SKRect(t.SourceRect.Left, t.SourceRect.Top,
+            t.SourceRect.Left + t.SourceRect.Width * 1.5f, t.SourceRect.Top + t.SourceRect.Height * 1.5f);
+        t.Apply(preview: true);
+
+        session.CommitTransform(); // 沒有先 EndGesture
+
+        Assert.True(layer.Surface.TileCount > 0, "拖曳中落地把圖層清空了");
+        Assert.True(session.Undo());
+        Assert.True(layer.Surface.TileCount > 0, "復原後應回到變形前的像素");
+        Assert.True(session.Redo());
+        Assert.True(layer.Surface.TileCount > 0, "重做把圖層清空了");
+    }
 }

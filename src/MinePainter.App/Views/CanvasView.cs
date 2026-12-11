@@ -231,6 +231,7 @@ public sealed class CanvasView : Control
     /// </summary>
     public void SetSession(EditorSession session, ViewportTransform? viewport = null)
     {
+        _nudge.Finish(_session); // 方向鍵還按著就換分頁：滑行算在原本那份文件上，不帶到新的
         _session = session;
         session.LiveElementRendering = true; // 每個分頁各有一個 session，切過去要跟著設
         SubscribeSession(session);
@@ -794,6 +795,9 @@ public sealed class CanvasView : Control
         {
             if (Services.ShortcutMap.Matches("edit.undo", e.Key, e.KeyModifiers))
             {
+                // 拖到一半按復原：先讓這次拖曳自己落地成一步，復原的才是它，不是底下那一步
+                EndActiveGesture();
+                _nudge.Finish(session);
                 session.Undo();
                 StateChanged?.Invoke();
                 e.Handled = true;
@@ -801,6 +805,8 @@ public sealed class CanvasView : Control
             }
             if (Services.ShortcutMap.Matches("edit.redo", e.Key, e.KeyModifiers))
             {
+                EndActiveGesture();
+                _nudge.Finish(session);
                 session.Redo();
                 StateChanged?.Invoke();
                 e.Handled = true;

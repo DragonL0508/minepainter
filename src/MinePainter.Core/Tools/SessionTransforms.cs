@@ -184,6 +184,9 @@ internal sealed class SessionTransforms(EditorSession session)
     {
         var t = Transform;
         if (t == null) return;
+        // 把手還拖著就落地（Enter、工具快捷鍵、Ctrl+Z）：手勢期間圖層像素是清空的、畫面由預覽圖代替，
+        // 不先結束手勢的話 BuildCommit 什麼都蓋不回去，記下來的那一步等於「清空圖層」
+        if (t.GestureActive) t.EndGesture();
         Transform = null;
 
         if (t.IsIdentity)
