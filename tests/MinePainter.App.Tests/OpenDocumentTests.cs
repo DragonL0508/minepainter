@@ -120,4 +120,25 @@ public class OpenDocumentTests
         Edit(doc);
         Assert.Equal(1, state);
     }
+
+    [Fact]
+    public void 當機復原回來的文件_存檔成功前一直是dirty()
+    {
+        using var doc = NewDocument();
+        doc.MarkUnsaved();
+        Assert.True(doc.IsDirty, "復原回來的文件要問存檔，不然一關就沒了");
+
+        Edit(doc);
+        Assert.True(doc.Session.Undo());
+        Assert.True(doc.IsDirty, "undo 回開啟時的狀態也不算乾淨：它不對應任何檔案");
+
+        doc.CompleteSave("x.mpp", doc.CaptureSaveVersion());
+        Assert.False(doc.IsDirty);
+    }
+
+    [Fact]
+    public void 備份檔名_拿得回原本的文件名稱()
+    {
+        Assert.Equal("我的-圖", Services.Recovery.DisplayName(@"C:\x\0123abcd-我的-圖.mpp"));
+    }
 }

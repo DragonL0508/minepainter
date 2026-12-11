@@ -94,6 +94,19 @@ internal sealed class OpenDocument : IDisposable
         StateChanged?.Invoke(); // 路徑可能變了，不論 dirty 有沒有翻轉都要刷
     }
 
+    /// <summary>
+    /// 標成「與任何檔案都不一致」，直到下一次存檔成功（當機復原回來的文件用）。
+    /// </summary>
+    public void MarkUnsaved()
+    {
+        lock (_gate)
+        {
+            _savedStateId = -1; // StateId 從 0 起算，永遠對不上
+            _lastNotifiedDirty = true;
+        }
+        StateChanged?.Invoke();
+    }
+
     /// <summary>解除自己掛的訂閱再釋放 session；之後不再對外發任何事件。</summary>
     public void Dispose()
     {

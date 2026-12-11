@@ -92,6 +92,8 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 16. **出血與安全框是輔助線，不是像素。** `Document.Print`（`Documents/PrintSpec`）只有兩個數字：出血、安全距離（公釐）。**畫布本身就是含出血的尺寸**，裁切線＝畫布往內縮一個出血、安全框＝再往內縮安全距離 —— 刻意不存「裁切尺寸」，存了就會有「規格與畫布對不上」的狀態要處理。輔助線只由 `CanvasDrawOperation` 畫在畫面上，**任何輸出路徑都不能有它**（守門：`PrintSpecTests.匯出不含輔助線`）。送印檢查（`Documents/PrintCheck`）對應印刷廠的兩條規則：出血環不能有透明像素、圖文不能超出安全框；「圖文」的判準是「內容沒蓋滿畫布的圖層」，滿版底圖本來就該延伸到出血，不該被警告。守門：`PrintSpecTests`、`PrintCheckTests`。
 17. **畫布外的像素是一等公民。** 圖層可以持有畫布外的像素（放大、平移出去的部分），選取卻永遠夾在畫布內 —— 兩者交會的地方要明確處理：清除（Delete）沿選取貼到的畫布邊往外延伸（`EditCommands.CoverageBeyondCanvas`，沒有選取＝整層含畫布外）；效果「限套用當時的選取」遇到全選就當整層、不帶遮罩（`LayerEffect.CreateFor` 是唯一入口）。效果遮罩釘在**圖層**上（`LayerEffect.MaskAnchor`＝建立當時的圖層位移），不是釘在畫布上，圖層平移遮罩跟著內容走。守門：`EraseBeyondCanvasTests`、`EffectMaskAnchorTests`。
 18. **選取類工具選的是畫面上看到的樣子。** 魔術棒、物件選取讀 `DisplaySurface`（效果堆疊算好的那份，先 `RenderLayerNow`），不是基底像素；會寫回基底像素的工具（油漆桶）才讀基底。守門：`RenderedSelectionTests`。
+19. **undo 步驟握著的東西，別的路徑不能先釋放。** 圖層、原始高清來源都可能被某一步握著等 undo／redo 放回來：`RasterLayer.SetPixelSource`／`ValidPixelSource` 只換不釋放（沒人握著的交給 GC）；會釋放圖層的 `ActionHistoryEntry` 用 `onDispose(undone)` 分辨兩種丟法 —— 「新增」類只在已復原（redo 被清掉）時釋放，「刪除」類只在未復原（太舊被淘汰）時釋放，不能只看 `layer.Document == null`。Undo／Redo 做成功才移出堆疊，`CompositeHistoryEntry` 中途失敗會退回已做的子步驟。握著整片表面的步驟要回報 `memoryCost`。守門：`UndoOwnershipTests`。
+20. **寫使用者的檔案一律 `IO/AtomicFile.Write`**（寫到同資料夾暫存檔，成功才蓋過去）；直接 `File.Create` 會先清空舊檔，寫到一半失敗專案就沒了。守門：`AtomicFileTests`。
 12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。
 
 ### UI 一致性
@@ -102,6 +104,9 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **選單子清單點開後滑鼠移出不自動關**；按鈕下拉用 `ClickSubmenuMenuFlyout`。
 - **圖層面板的拖曳手勢**：直接拖＝搬圖層；**按住 Alt 拖＝把那一層的效果複製到落點圖層（疊加），再加 Shift＝取代**（Alt 在這個 App 一律是「複製」，同畫布上的 Alt 拖曳複製）。來源永遠保留自己的效果，複本拿新的 `Id`（兩層之後各改各的）。Alt 按下時要把 PointerPressed 吃掉、不讓 `ListBox` 動到選取 —— 不然 Alt+Shift 會被當成連選，把落點那一列也拖進來而失效。落點框走 `DragOverlay` 上的覆疊 Border，**不要去改 `ListBoxItem.Background`** —— 那個屬性當時有 160ms 漸變（現已拿掉），掃過一串列會留下一整排還在褪色的殘影（2026-09-07 回報「一堆圖層都會變成紫色」）。拖曳中角標與落點框就是「放開會發生什麼」的唯一真相，判斷用畫面上最後顯示的狀態，不是放開滑鼠那一刻的按鍵。守門：`LayersPanelEffectDragTests`、`EffectCopyBetweenLayersTests`。
 - **文字精簡繁中**：選單、toast、對話框都是一句話講完，技術詞（remove.bg、API Key）保留原文。
+- **每個會改文件的入口先落地進行中的編輯**：選單走 `MainWindow.RunCommand`／`CommitPending`，圖層面板走 `LayersPanel.CommitPending`（做完才收的話，浮動內容落地時圖層已經不在了）。畫布上拖到一半的手勢在 undo／redo 前先 `EndActiveGesture`。守門：`LayersPanelPendingEditTests`。
+- **背景作業期間擋輸入看 `ProgressDialog.IsRunning`**：進度視窗 150ms 後才出來，這段空檔鍵盤、畫布按下、指令、存檔都要先看它。
+- **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。
 - **使用者設定都在 `Services/AppSettings`**，改完 `Save()`；不要各自存檔。
 - **回饋用 toast（`Toasts.Show`）**，不用 MessageBox；會擋住流程的才開對話框。
 - **快速模式要「能做就做」**：使用者在代理畫布上的每個操作，輸出時都應該拿到原始解析度的結果（見鐵律 5）；做不到的操作要在 UI 上講清楚（`WarnIfPixelToolInFastMode`）。

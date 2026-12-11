@@ -45,6 +45,8 @@ public partial class MainWindow
         public Image Thumb = null!;
         public int ThumbChangeVersion = -1; // 上次畫縮圖時的 ChangeVersion（-1 = 還沒畫過）
         public int ThumbSeenVersion = -1;   // 上次檢查時看到的 ChangeVersion（連續兩次相同＝變更停下來了）
+        public string? RecoveryPath;        // 自動備份檔（null = 還沒備份過）
+        public long BackupStateId = -1;     // 上次備份時的 History.StateId
     }
 
     private readonly List<DocumentTabView> _tabs = new();
@@ -165,6 +167,8 @@ public partial class MainWindow
         var index = _tabs.IndexOf(tab);
         if (index < 0) return true; // 已被關掉（連點）
         _tabs.RemoveAt(index);
+        await _backupTask; // 備份正在讀這份文件的話等它寫完，下面才釋放
+        DropBackup(tab);   // 使用者已經決定存或不存，備份用不到了
         // 與新分頁的淡入對稱：縮小淡出後才從列上拿掉
         Motion.FadeOut(tab.TabItem, () => TabStrip.Children.Remove(tab.TabItem), "scale(1)");
 

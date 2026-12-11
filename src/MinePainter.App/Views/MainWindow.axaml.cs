@@ -77,6 +77,7 @@ public partial class MainWindow : Window
         WireToolOptionBars();
         BuildShortcutActions();
         BuildTabStrip();
+        InitRecovery();
         BuildEffectMenus();
         SyncMenuGestures();
         Services.ShortcutMap.Changed += SyncMenuGestures; // 重新綁定後選單顯示跟著換

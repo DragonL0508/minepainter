@@ -379,6 +379,7 @@ public partial class MainWindow
             await ProgressDialog.RunAsync(this, "儲存專案", p => MppFormat.Save(doc, path, p));
 
             document.CompleteSave(path, saveVersion); // StateChanged 會刷新標題與分頁
+            if (!document.IsDirty) DropBackup(tab);   // 檔案已經是最新的
             RememberRecentFile(path);
             return true;
         }
@@ -606,6 +607,16 @@ public partial class MainWindow
         base.OnClosing(e);
         if (_forceClose || _tabs.All(t => !t.Document.IsDirty))
         {
+            if (!_backupTask.IsCompleted)
+            {
+                // 備份寫到一半：等它寫完再關，不然關閉後才落地的備份下次啟動會被當成當機復原
+                e.Cancel = true;
+                await _backupTask;
+                Close();
+                return;
+            }
+            _backupTimer?.Stop();
+            foreach (var tab in _tabs) DropBackup(tab); // 正常關閉：存或不存都問過了
             // 先掛上關閉旗標：子視窗的退場動畫會 Cancel 掉一次 Closing，
             // 那會連帶中止整個關閉流程（症狀＝要按兩次才關得掉）。
             Controls.WindowAnimator.IsShuttingDown = true;
