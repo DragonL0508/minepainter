@@ -60,6 +60,7 @@ public partial class MainWindow
     /// </summary>
     private EditorSession? CommitPending()
     {
+        if (ProgressDialog.IsRunning) return null; // 背景作業還在改這份文件
         var session = Canvas.Session;
         if (session == null) return null;
         session.CommitPendingEdits();

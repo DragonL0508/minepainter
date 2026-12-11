@@ -35,8 +35,7 @@ public static partial class PsdFormat
         // 先寫到記憶體再落地：寫到一半炸掉不會留下半截檔案蓋掉使用者的舊檔
         var buffer = new MemoryStream();
         Save(doc, buffer, progress, out warnings, psb);
-        using var file = File.Create(path);
-        buffer.WriteTo(file);
+        AtomicFile.Write(path, buffer.WriteTo);
     }
 
     public static void Save(Document doc, Stream stream, IProgress<double>? progress, out IReadOnlyList<string> warnings, bool psb = false)

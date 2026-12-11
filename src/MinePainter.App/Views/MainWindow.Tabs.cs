@@ -152,12 +152,14 @@ public partial class MainWindow
     /// <summary>關閉分頁（dirty 先問存檔）。回傳 false = 使用者取消。</summary>
     private async Task<bool> CloseTabAsync(DocumentTabView tab)
     {
+        // 打到一半的字先落地：不然編輯框會留在下一個分頁的畫布上，字也沒了（中鍵關分頁）
+        if (ReferenceEquals(tab, _activeTab)) CommitCanvasTextEdit();
         if (tab.Document.IsDirty)
         {
             ActivateTab(tab); // 讓使用者看見要存的是哪一份
             var choice = await ShowUnsavedDialog(tab.Document.Name);
             if (choice == UnsavedChoice.Cancel) return false;
-            if (choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false)) return false;
+            if (choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab)) return false;
         }
 
         var index = _tabs.IndexOf(tab);

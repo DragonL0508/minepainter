@@ -245,42 +245,44 @@ public static class MppFormat
             using var thumbnailSource = Compositor.RenderComposite(doc);
             Step();
 
-            using var file = File.Create(path);
-            using var zip = new ZipArchive(file, ZipArchiveMode.Create);
-
-            using (var manifestStream = zip.CreateEntry("manifest.json").Open())
+            AtomicFile.Write(path, file =>
             {
-                JsonSerializer.Serialize(manifestStream, manifest, JsonOptions);
-            }
+                using var zip = new ZipArchive(file, ZipArchiveMode.Create);
 
-            foreach (var (entry, snapshot, bounds) in rasters)
-            {
-                // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
-                using (var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open())
+                using (var manifestStream = zip.CreateEntry("manifest.json").Open())
                 {
-                    EncodeSnapshotPng(snapshot, bounds, stream);
+                    JsonSerializer.Serialize(manifestStream, manifest, JsonOptions);
                 }
-                Step();
-            }
 
-            foreach (var (entry, image) in sources)
-            {
-                using (var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open())
+                foreach (var (entry, snapshot, bounds) in rasters)
                 {
-                    using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-                    data.SaveTo(stream);
+                    // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
+                    using (var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open())
+                    {
+                        EncodeSnapshotPng(snapshot, bounds, stream);
+                    }
+                    Step();
                 }
+
+                foreach (var (entry, image) in sources)
+                {
+                    using (var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open())
+                    {
+                        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                        data.SaveTo(stream);
+                    }
+                    Step();
+                }
+
+                foreach (var (entry, alpha, bounds) in masks)
+                {
+                    using var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open();
+                    EncodeMaskPng(alpha, bounds, stream);
+                }
+
+                WriteThumbnail(zip, thumbnailSource);
                 Step();
-            }
-
-            foreach (var (entry, alpha, bounds) in masks)
-            {
-                using var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open();
-                EncodeMaskPng(alpha, bounds, stream);
-            }
-
-            WriteThumbnail(zip, thumbnailSource);
-            Step();
+            });
         }
         finally
         {
@@ -1049,11 +1051,7 @@ public static class MppFormat
         }
         progress?.Report(0.9);
 
-        using (encoded)
-        using (var file = File.Create(path))
-        {
-            encoded.SaveTo(file);
-        }
+        using (encoded) AtomicFile.Write(path, encoded.SaveTo);
         progress?.Report(1);
     }
 }

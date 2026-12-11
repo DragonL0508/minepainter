@@ -69,16 +69,33 @@ public sealed class ProgressDialog : ModalDialog
     {
         var dialog = new ProgressDialog(title);
         var progress = new Progress<double>(dialog.Report); // 在 UI 執行緒建立 → Report 自動回到 UI 執行緒
-        var task = Task.Run(() => work(progress));
-
-        if (await Task.WhenAny(task, Task.Delay(150)) == task)
+        _running++;
+        try
         {
-            await task; // 已完成：拿結果（或讓例外浮出），不顯示對話框
-            return;
-        }
+            var task = Task.Run(() => work(progress));
 
-        _ = task.ContinueWith(_ => Dispatcher.UIThread.Post(dialog.Finish));
-        await dialog.ShowDialog(owner);
-        await task;
+            if (await Task.WhenAny(task, Task.Delay(150)) == task)
+            {
+                await task; // 已完成：拿結果（或讓例外浮出），不顯示對話框
+                return;
+            }
+
+            _ = task.ContinueWith(_ => Dispatcher.UIThread.Post(dialog.Finish));
+            await dialog.ShowDialog(owner);
+            await task;
+        }
+        finally
+        {
+            _running--;
+        }
     }
+
+    private static int _running; // 只在 UI 執行緒讀寫
+
+    /// <summary>
+    /// 有背景作業正在跑。對話框要 150ms 後才出來擋住主視窗，這段空檔主視窗還收得到輸入 ——
+    /// 連按兩次 Ctrl+S 會有兩個存檔寫同一個檔；平面化一啟動就按 Ctrl+Z，兩邊同時改文件。
+    /// 鍵盤、畫布按下、選單指令的入口都先看這個。
+    /// </summary>
+    public static bool IsRunning => _running > 0;
 }

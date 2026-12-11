@@ -146,7 +146,8 @@ public sealed class AppSettings
         }
         catch
         {
-            // 壞掉的設定檔不該擋啟動，直接用預設值
+            // 壞掉的設定檔不該擋啟動，直接用預設值；但先留一份，下一次 Save 會把它蓋掉
+            try { File.Copy(FilePath, FilePath + ".bad", overwrite: true); } catch { /* 留不了就算了 */ }
         }
         return new AppSettings();
     }
@@ -156,7 +157,10 @@ public sealed class AppSettings
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
+            // 寫完才換上去：寫到一半被結束，原本那份還在（不然下次啟動整份設定重置）
+            var temp = FilePath + ".saving";
+            File.WriteAllText(temp, JsonSerializer.Serialize(this, JsonOptions));
+            File.Move(temp, FilePath, overwrite: true);
         }
         catch
         {

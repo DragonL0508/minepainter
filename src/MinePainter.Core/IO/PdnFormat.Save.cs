@@ -34,8 +34,7 @@ public static partial class PdnFormat
     {
         var buffer = new MemoryStream();
         Save(doc, buffer, progress, out warnings);
-        using var file = File.Create(path);
-        buffer.WriteTo(file);
+        AtomicFile.Write(path, buffer.WriteTo);
     }
 
     public static void Save(Document doc, Stream stream, IProgress<double>? progress, out IReadOnlyList<string> warnings)

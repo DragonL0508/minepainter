@@ -442,6 +442,7 @@ public sealed class CanvasView : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        if (ProgressDialog.IsRunning) return; // 背景作業還在改這份文件（進度視窗 150ms 後才出來擋）
         Focus();
         _currentModifiers = e.KeyModifiers;
         _currentClickCount = e.ClickCount; // move/up 沿用，工具才能判斷單擊或雙擊
@@ -784,6 +785,7 @@ public sealed class CanvasView : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (ProgressDialog.IsRunning) return;
         // Shift 隨時反映：按住方向鍵之後才按 Shift 也要跟著加速
         if (e.Key is Key.LeftShift or Key.RightShift) _nudge.Shift = true;
         var session = _session;

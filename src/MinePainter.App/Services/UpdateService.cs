@@ -127,16 +127,20 @@ public static class UpdateService
                 done += n;
                 if (total > 0) progress.Report(Math.Min(0.95, (double)done / total));
             }
+            // 斷線的下載不能拿去蓋掉正在用的 exe
+            if (info.Size > 0 && done != info.Size)
+                throw new InvalidDataException($"更新包下載不完整（{done} / {info.Size} 位元組）。");
         }
 
         // 解出 exe（zip 裡是 MinePainter-x.y.z-.../MinePainter.exe 一個檔）
-        using (var zip = ZipFile.OpenRead(zipPath))
+        await Task.Run(() => // 解一百多 MB 的 exe 要一秒左右，不卡 UI 執行緒
         {
+            using var zip = ZipFile.OpenRead(zipPath);
             var entry = zip.Entries.FirstOrDefault(e => e.Name.Equals("MinePainter.exe", StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidDataException("更新包裡找不到 MinePainter.exe。");
             if (File.Exists(newExe)) File.Delete(newExe);
             entry.ExtractToFile(newExe);
-        }
+        }, ct);
         File.Delete(zipPath);
         progress.Report(1);
 
@@ -161,9 +165,8 @@ public static class UpdateService
                 "%SystemRoot%\System32\timeout.exe" /t 1 /nobreak >nul
                 goto copy
             )
-            echo Could not replace "{exe}".
-            echo The new version is at "{newExe}" - copy it over by hand.
-            pause
+            rem no "pause": this runs hidden, it would wait forever. Start the old exe again instead.
+            start "" "{exe}"
             exit /b 1
             :ok
             del /q "{newExe}" >nul 2>&1

@@ -101,12 +101,16 @@ public partial class MainWindow
     {
         try
         {
-            RememberRecentFile(path);
             if (Path.GetExtension(path).Equals(".mpp", StringComparison.OrdinalIgnoreCase))
             {
-                var doc = MppFormat.Load(path);
-                doc = await AskFastModeOnOpen(doc);
-                SetDocument(doc, path);
+                var loaded = MppFormat.Load(path);
+                var doc = await AskFastModeOnOpen(loaded);
+                // 開檔時才轉成快速模式的，不沿用原路徑：太大的圖層不留原圖（ScaleRules 的上限），
+                // Ctrl+S 會把原檔裡那些圖層永久換成代理解析度。第一次存檔改成另存新檔。
+                if (!ReferenceEquals(doc, loaded) && doc.IsFastMode)
+                    SetDocument(doc, importedName: Path.GetFileName(path));
+                else
+                    SetDocument(doc, path);
                 WarnAboutMissingFonts(doc, Path.GetFileName(path));
             }
             else if (PdnFormat.IsPdnFile(path))
@@ -122,10 +126,12 @@ public partial class MainWindow
                 var image = await AskFastModeOnOpen(ImageCodec.LoadAsDocument(path), "這張圖");
                 SetDocument(image, importedName: Path.GetFileName(path));
             }
+            RememberRecentFile(path); // 開成功才記：壞檔不該排到最近開啟的第一個
         }
         catch (Exception ex)
         {
-            Title = $"MinePainter — 開啟失敗：{ex.Message}";
+            Toasts.Show($"開啟失敗：{Path.GetFileName(path)}（{ex.Message}）");
+            LogError("開啟", ex);
         }
     }
 
@@ -163,7 +169,7 @@ public partial class MainWindow
         var outW = doc.Width;
         var outH = doc.Height;
         var proxy = await ScaleDocumentAsync(doc, proxyW, proxyH, outW, outH, "轉成快速模式");
-        Toasts.Show($"快速模式：畫布 {proxyW} × {proxyH}，輸出 {outW} × {outH}（存檔前記得另存新檔）");
+        Toasts.Show($"快速模式：畫布 {proxyW} × {proxyH}，輸出 {outW} × {outH}（存檔會另存新檔，不動原檔）");
         return proxy;
     }
 
@@ -332,17 +338,22 @@ public partial class MainWindow
 
     private async void OnSaveAsClicked(object? sender, RoutedEventArgs e) => await SaveAsync(saveAs: true);
 
-    /// <summary>存目前作用中的分頁。回傳是否真的存了檔（false = 使用者取消或失敗）。</summary>
-    private async Task<bool> SaveAsync(bool saveAs)
+    /// <summary>
+    /// 存一個分頁（沒指定＝目前作用中的）。回傳是否真的存了檔（false = 使用者取消或失敗）。
+    /// 未存檔提示一定要指定分頁：提示開著時作用中的分頁可能被換掉（從檔案總管開另一個檔），
+    /// 存到別份、原本那份沒存就關了。
+    /// </summary>
+    private async Task<bool> SaveAsync(bool saveAs, DocumentTabView? tab = null)
     {
+        if (ProgressDialog.IsRunning) return false; // 上一個存檔／背景作業還沒完
         // 以分頁為單位：背景存檔期間就算切到別的分頁，寫檔與旗標更新仍作用在原本那份
-        var tab = _activeTab;
+        tab ??= _activeTab;
         if (tab == null) return false;
         var document = tab.Document;
         var session = document.Session;
 
-        CommitCanvasTextEdit();   // 存檔前先把進行中的編輯落地
-        session.CommitFloating();
+        CommitCanvasTextEdit();       // 存檔前先把進行中的編輯落地
+        session.CommitPendingEdits(); // 含變形框：開著存檔，存進去的是落地後的樣子
 
         var path = document.FilePath;
         if (saveAs || path == null)
@@ -623,7 +634,7 @@ public partial class MainWindow
                 ActivateTab(tab);
                 var choice = await ShowUnsavedDialog(tab.Document.Name);
                 if (choice == UnsavedChoice.Cancel ||
-                    (choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false)))
+                    (choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab)))
                 {
                     _closingPrompt = false;
                     RecreateFloatingPanels(); // 取消關閉：把框架已經關掉的浮窗接回來
