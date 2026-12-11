@@ -68,7 +68,7 @@ public partial class MainWindow
 
         // 平面化把合成結果寫進像素，效果一律重算全解析度 —— 大文件要跑一陣子
         var flattened = false;
-        await ProgressDialog.RunAsync(this, "平面化影像",
+        await RunWithProgressAsync("平面化影像",
             _ => flattened = LayerCommands.Flatten(session.Document, session.History));
         _layersContent.Refresh();
         RefreshUiState();
@@ -234,7 +234,7 @@ public partial class MainWindow
 
         Core.Documents.PrintCheckResult? result = null;
         // 要合成整張圖來看出血環，丟背景執行緒（PrintCheck 內部自己取 SyncRoot）
-        await ProgressDialog.RunAsync(this, "送印檢查", _ => result = Core.Documents.PrintCheck.Run(doc));
+        await RunWithProgressAsync("送印檢查", _ => result = Core.Documents.PrintCheck.Run(doc));
         if (result == null) return;
         await new PrintCheckDialog(result, spec).ShowDialog(this);
     }

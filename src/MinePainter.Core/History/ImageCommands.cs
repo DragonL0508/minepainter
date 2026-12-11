@@ -94,8 +94,20 @@ public static class ImageCommands
                 }
                 session.ApplySelection(null);
                 InvalidateAll(d);
+            },
+            memoryCost: SurfacesCost(states.Select(s => s.Before)),
+            // 太舊被淘汰（未復原）時，縮放前的表面再也用不到：還給 tile 池。
+            // 已復原時它們就掛在圖層上，不能動。
+            onDispose: undone =>
+            {
+                if (undone) return;
+                foreach (var state in states) state.Before.Dispose();
             }));
     }
+
+    /// <summary>undo 步驟握著的整片表面要算進記憶體成本，淘汰機制才看得到它。</summary>
+    internal static long SurfacesCost(IEnumerable<TileSurface> surfaces) =>
+        surfaces.Sum(s => (long)s.TileCount * Tile.BytesPerTile);
 
     /// <summary>
     /// 一層跟著整份文件縮放：像素（有原始高清來源就從原圖重畫）、物件、效果堆疊與遮罩。

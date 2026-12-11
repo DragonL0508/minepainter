@@ -188,7 +188,13 @@ public static class DocumentCommands
                 session.ApplySelection(oldSelection);
                 InvalidateAll(d);
             },
-            redo: _ => CropToSelectionCore(session, rect, selection, states)));
+            redo: _ => CropToSelectionCore(session, rect, selection, states),
+            memoryCost: ImageCommands.SurfacesCost(states.Select(s => s.Before)),
+            onDispose: undone =>
+            {
+                if (undone) return; // 已復原：裁切前的表面就掛在圖層上
+                foreach (var state in states) state.Before.Dispose();
+            }));
     }
 
     private static void CropToSelectionCore(EditorSession session, SKRectI rect,

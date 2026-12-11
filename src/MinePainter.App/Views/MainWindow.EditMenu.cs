@@ -67,6 +67,26 @@ public partial class MainWindow
         return session;
     }
 
+    /// <summary>
+    /// 跑一個背景作業並接住失敗：提示＋error.log。回傳有沒有跑完。
+    /// 直接 await ProgressDialog.RunAsync 的 async void 處理函式一丟例外，
+    /// 使用者只看到一句「未預期的錯誤」，後面的面板刷新也被跳過。
+    /// </summary>
+    private async Task<bool> RunWithProgressAsync(string title, Action<IProgress<double>> work)
+    {
+        try
+        {
+            await ProgressDialog.RunAsync(this, title, work);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Toasts.Show($"{title}失敗：{ex.Message}");
+            LogError(title, ex);
+            return false;
+        }
+    }
+
     private void RunCommand(Action<EditorSession> command)
     {
         var session = CommitPending();
@@ -87,7 +107,7 @@ public partial class MainWindow
         // （4K、一堆效果的圖層要好幾秒），所以丟背景跑並在超過 150ms 時顯示進度
         SKImage? image = null;
         SKPointI origin = default;
-        await ProgressDialog.RunAsync(this, "複製影像", _ => image = session.CopyToImage(out origin));
+        if (!await RunWithProgressAsync("複製影像", _ => image = session.CopyToImage(out origin))) return;
         using var copied = image;
         if (image == null)
         {
@@ -106,7 +126,7 @@ public partial class MainWindow
 
         SKImage? image = null;
         SKPointI origin = default;
-        await ProgressDialog.RunAsync(this, "剪下影像", _ => image = session.CopyToImage(out origin));
+        if (!await RunWithProgressAsync("剪下影像", _ => image = session.CopyToImage(out origin))) return;
         using var cut = image;
         if (image == null)
         {

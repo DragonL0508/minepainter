@@ -92,7 +92,9 @@ public static class EditCommands
             LayerPixelSource? sourceAfter = null;
             if (sourceBefore != null)
             {
+                // 沒有選取＝整層清掉：keep 全是 0，不必逐點問（4K 圖層是八百萬次呼叫，介面會頓一下）
                 var keep = new byte[touchedRect.Width * touchedRect.Height];
+                if (selection is { IsEmpty: false })
                 for (var y = 0; y < touchedRect.Height; y++)
                 for (var x = 0; x < touchedRect.Width; x++)
                 {

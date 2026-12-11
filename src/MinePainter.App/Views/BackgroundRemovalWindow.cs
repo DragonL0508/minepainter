@@ -49,7 +49,27 @@ public sealed class BackgroundRemovalWindow : ModalDialog
             },
         };
         SetBody(body, ButtonRow(MakeButton("取消")), showClose: false);
-        Closing += (_, _) => _cts.Cancel();
+    }
+
+    private bool _finished;
+
+    /// <summary>
+    /// 取消只發訊號，等背景工作真的停了才關窗。以前按取消就關：使用者馬上在那一層畫圖，
+    /// 背景工作稍後回滾時把新筆劃一起抹掉，而且沒有 undo 步驟。
+    /// </summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (!_finished)
+        {
+            _cts.Cancel();
+            if (!Controls.WindowAnimator.IsShuttingDown)
+            {
+                e.Cancel = true;
+                _status.Text = "取消中…";
+                return;
+            }
+        }
+        base.OnClosing(e);
     }
 
     protected override void OnOpened(EventArgs e)
@@ -78,6 +98,7 @@ public sealed class BackgroundRemovalWindow : ModalDialog
                         if (!Applied) Error = "沒有內容";
                     }
                     Confirmed = Applied;
+                    _finished = true;
                     Close();
                 });
             });

@@ -495,8 +495,8 @@ public partial class MainWindow
 
         var doc = session.Document;
         SKImage? image = null;
-        await ProgressDialog.RunAsync(this, "算出整張圖片",
-            p => image = Core.Documents.OutputRender.Render(doc, p));
+        if (!await RunWithProgressAsync("算出整張圖片",
+            p => image = Core.Documents.OutputRender.Render(doc, p))) return;
         using var flattened = image;
         if (image == null)
         {
