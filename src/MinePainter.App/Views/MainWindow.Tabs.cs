@@ -85,7 +85,6 @@ public partial class MainWindow
     /// </summary>
     private void ActivateTab(DocumentTabView tab)
     {
-        _pendingSwitch = null; // 蓋掉進行中的動畫切換
         SnapCanvasOpacity();
 
         if (ReferenceEquals(tab, _activeTab)) return;
@@ -130,40 +129,21 @@ public partial class MainWindow
         }
     }
 
-    // ---- 分頁切換動畫（快速 fade out → 換內容 → fade in） ----
+    // ---- 分頁切換動畫（立刻換內容 → Quick 淡入） ----
     // fade 由 CanvasView.ContentFade 在 draw op 裡自己套（外圍底色不動），
     // 不碰 Visual.Opacity —— Opacity=0 時 Avalonia 會剔除子樹，畫面會閃黑。
 
-    private DocumentTabView? _pendingSwitch;
-
-    private void InitCanvasFade()
-    {
-        // ContentFade 路徑不需要 Transitions；保留方法讓建構流程不變
-    }
-
-    /// <summary>點分頁的切換：Quick 淡出 → 換 session → Base 淡入。</summary>
+    /// <summary>
+    /// 點分頁的切換：立刻換 session，新內容 Quick 淡入。
+    /// 不先淡出舊內容 —— 那 100ms 使用者只是在等，連點分頁還要另外排隊。
+    /// </summary>
     private void ActivateTabAnimated(DocumentTabView tab)
     {
-        if (ReferenceEquals(tab, _activeTab) && _pendingSwitch == null) return;
-
-        // 連點只記最後一個目標；淡出已經在跑就不重排
-        var alreadyFading = _pendingSwitch != null;
-        _pendingSwitch = tab;
-        if (alreadyFading) return;
-
-        Canvas.BeginContentFade(0, (int)Motion.Quick.TotalMilliseconds);
-        Avalonia.Threading.DispatcherTimer.RunOnce(() =>
-        {
-            var target = _pendingSwitch;
-            if (target == null) return; // 期間被同步切換蓋掉了
-            _pendingSwitch = null;
-
-            if (!ReferenceEquals(target, _activeTab)) ActivateTab(target);
-
-            // ActivateTab 會把 fade snap 回 1；這裡壓回 0 再淡入到 1
-            Canvas.SnapContentFade(0);
-            Canvas.BeginContentFade(1, (int)Motion.Base.TotalMilliseconds);
-        }, Motion.Quick + TimeSpan.FromMilliseconds(5));
+        if (ReferenceEquals(tab, _activeTab)) return;
+        ActivateTab(tab);
+        // ActivateTab 會把 fade snap 回 1；這裡壓回 0 再淡入到 1
+        Canvas.SnapContentFade(0);
+        Canvas.BeginContentFade(1, (int)Motion.Quick.TotalMilliseconds);
     }
 
     /// <summary>不經動畫直接把畫布內容透明度復位（同步切換路徑用）。</summary>
@@ -184,7 +164,7 @@ public partial class MainWindow
         if (index < 0) return true; // 已被關掉（連點）
         _tabs.RemoveAt(index);
         // 與新分頁的淡入對稱：縮小淡出後才從列上拿掉
-        Motion.FadeOut(tab.TabItem, () => TabStrip.Children.Remove(tab.TabItem), "scale(0.9)");
+        Motion.FadeOut(tab.TabItem, () => TabStrip.Children.Remove(tab.TabItem), "scale(1)");
 
         if (ReferenceEquals(tab, _activeTab))
         {
@@ -328,7 +308,7 @@ public partial class MainWindow
         // 選中／未選中的底色平滑切換；新分頁從下方微微浮上來
         Motion.BrushTransition(tab.TabItem, Border.BackgroundProperty);
         TabStrip.Children.Insert(TabStrip.Children.Count - 1, tab.TabItem); // 「＋」永遠在最後
-        Motion.FadeSlideIn(tab.TabItem, "translateY(4px) scale(0.96)");
+        Motion.FadeSlideIn(tab.TabItem, "translateY(4px)");
     }
 
     private void UpdateTabVisuals()

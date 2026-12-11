@@ -124,7 +124,7 @@ public static class Motion
     /// 顯示／隱藏都帶動畫的 IsVisible：出現＝淡入放大，消失＝淡出縮小後才真的 IsVisible=false。
     /// 已是目標狀態時什麼都不做，所以每幀呼叫也沒關係。
     /// </summary>
-    public static void SetVisible(Control c, bool visible, string hiddenTransform = "scale(0.94)")
+    public static void SetVisible(Control c, bool visible, string hiddenTransform = "scale(0.97)")
     {
         var st = States.GetOrCreateValue(c);
         if (st.VisibleTarget == visible) return;
@@ -143,7 +143,8 @@ public static class Motion
 
     /// <summary>
     /// 單行工具列那種「只換內容、不能讓版面跳」的顯示切換：
-    /// 隱藏立刻生效（不然淡出中會佔位），出現時從下方 4px 淡入。
+    /// 隱藏立刻生效（不然淡出中會佔位），出現時只做 Quick 淡入、不位移 ——
+    /// 換工具是最頻繁的動作，一整排選項每次都滑一下會很吵。
     /// </summary>
     public static void Reveal(Control c, bool visible)
     {
@@ -156,7 +157,7 @@ public static class Motion
             return;
         }
         c.IsVisible = true;
-        FadeSlideIn(c, "translateY(4px)");
+        FadeSlideIn(c, "translateY(0px)", Quick);
     }
 
     /// <summary>

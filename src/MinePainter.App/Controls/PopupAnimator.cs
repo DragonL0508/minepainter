@@ -9,17 +9,16 @@ using Avalonia.Threading;
 namespace MinePainter.App.Controls;
 
 /// <summary>
-/// 彈出層（Flyout／MenuFlyout）的開啟動畫：淡入 + 從上方 6px 滑下、微放大。
+/// 彈出層（Flyout／MenuFlyout）的開啟動畫：Quick 淡入 + 從上方 4px 滑下，不縮放（同選單）。
 ///
 /// ComboBox 下拉與選單走 Styles/Animations.axaml 的 keyframe（有 :dropdownopen／:open
 /// 偽類可觸發）；Flyout 沒有偽類、presenter 又只建一次，所以用子類在 OnOpened 裡動
-/// Popup.Child（＝整塊 presenter）。時間比照其他微動畫（140ms）。
+/// Popup.Child（＝整塊 presenter）。數字與 Animations.axaml 的選單同一組。
 /// </summary>
 public static class PopupAnimator
 {
-    /// <summary>對任一控制項播一次「滑入」（Motion.Base，原點在頂端中央）。</summary>
-    public static void Play(Control target) =>
-        Motion.FadeSlideIn(target, "translateY(-6px) scaleY(0.97)", Motion.Base, new RelativePoint(0.5, 0, RelativeUnit.Relative));
+    /// <summary>對任一控制項播一次「滑入」（Motion.Quick）。</summary>
+    public static void Play(Control target) => Motion.FadeSlideIn(target, "translateY(-4px)", Motion.Quick);
 }
 
 /// <summary>會播開啟動畫的 Flyout（用法同 Flyout）。</summary>

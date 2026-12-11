@@ -2,47 +2,28 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
   <!--
-    全域微動畫：所有互動元件的狀態切換都帶平滑過渡。
-    時長跟 Controls/Motion.cs 的 token 對齊：Quick 100ms（按壓／退場）、Base 160ms（hover／進場）、
-    Move 200ms（位移）。程式碼裡的動畫也都從 Motion 拿時長，整個 app 才會是同一種節奏。
+    全域微動畫，原則只有三條（README「UI 一致性」）：
+    1. hover／focus 的顏色過渡一律 Quick 100ms —— 回饋要跟手，160ms 掃過一排會留下還在褪色的殘影。
+    2. 清單列與選單項的高亮不過渡：鍵盤、滑鼠掃過時要立刻跟上（同系統選單）。
+    3. 按壓不縮放、選中不放大：狀態用顏色講，控制項不亂動。
   -->
 
   <Style Selector="Button">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
-        <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut" />
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
-    <Setter Property="RenderTransform" Value="scale(1)" />
-  </Style>
-  <Style Selector="Button:pressed">
-    <Setter Property="RenderTransform" Value="scale(0.95)" />
   </Style>
 
   <Style Selector="ToggleButton">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
-        <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut" />
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
-    <Setter Property="RenderTransform" Value="scale(1)" />
-  </Style>
-  <Style Selector="ToggleButton:pressed">
-    <Setter Property="RenderTransform" Value="scale(0.94)" />
-  </Style>
-
-  <!-- 工具面板的圖示按鈕：選中時輕微放大，強化「目前工具」的存在感 -->
-  <Style Selector="ToggleButton:checked /template/ ContentPresenter">
-    <Setter Property="Transitions">
-      <Transitions>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.16" Easing="BackEaseOut" />
-      </Transitions>
-    </Setter>
-    <Setter Property="RenderTransform" Value="scale(1.12)" />
   </Style>
 
   <!--
@@ -63,27 +44,11 @@
     <Setter Property="BorderBrush" Value="Transparent" />
   </Style>
 
-  <Style Selector="ListBoxItem">
-    <Setter Property="Transitions">
-      <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
-      </Transitions>
-    </Setter>
-  </Style>
-
-  <Style Selector="MenuItem">
-    <Setter Property="Transitions">
-      <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
-      </Transitions>
-    </Setter>
-  </Style>
-
   <Style Selector="TextBox">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut" />
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.1" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
   </Style>
@@ -91,8 +56,8 @@
   <Style Selector="ComboBox">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
-        <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
   </Style>
@@ -100,17 +65,17 @@
   <Style Selector="CheckBox">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
   </Style>
 
   <!--
-    下拉／選單彈出動畫：淡入 + 從上方滑下、微放大（原點在頂端中央）。
+    下拉／選單彈出動畫：Quick 淡入 + 從上方 4px 滑下，不縮放 —— 選單是連續操作，要快、要穩。
     ComboBox 用 :dropdownopen、MenuItem 用 :open 偽類觸發 —— 偽類每次切換都會重新套用樣式，
-    keyframe 因此每次打開都播。Flyout 沒有偽類，走 Controls/PopupAnimator。
+    keyframe 因此每次打開都播。Flyout 沒有偽類，走 Controls/PopupAnimator（同一組數字）。
     注意：keyframe 不能直接動 RenderTransform（沒有對應的 animator，啟動就炸），
-    要用 TranslateTransform.Y／ScaleTransform.ScaleY 這種「變換屬性」寫法（TransformAnimator 會自動掛 TransformGroup）。
+    要用 TranslateTransform.Y 這種「變換屬性」寫法（TransformAnimator 會自動掛 TransformGroup）。
   -->
   <!--
     ComboBox 只做淡入：下拉清單是虛擬化的，PopupBorder 上任何動畫化的 RenderTransform
@@ -118,7 +83,7 @@
   -->
   <Style Selector="ComboBox:dropdownopen /template/ Border#PopupBorder">
     <Style.Animations>
-      <Animation Duration="0:0:0.16" Easing="CubicEaseOut" FillMode="Forward">
+      <Animation Duration="0:0:0.1" Easing="CubicEaseOut" FillMode="Forward">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0" />
         </KeyFrame>
@@ -129,33 +94,28 @@
     </Style.Animations>
   </Style>
 
-  <Style Selector="MenuItem /template/ Popup#PART_Popup > Border">
-    <Setter Property="RenderTransformOrigin" Value="50%,0%" />
-  </Style>
   <Style Selector="MenuItem:open /template/ Popup#PART_Popup > Border">
     <Style.Animations>
-      <Animation Duration="0:0:0.16" Easing="CubicEaseOut" FillMode="Forward">
+      <Animation Duration="0:0:0.1" Easing="CubicEaseOut" FillMode="Forward">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0" />
-          <Setter Property="TranslateTransform.Y" Value="-6" />
-          <Setter Property="ScaleTransform.ScaleY" Value="0.97" />
+          <Setter Property="TranslateTransform.Y" Value="-4" />
         </KeyFrame>
         <KeyFrame Cue="100%">
           <Setter Property="Opacity" Value="1" />
           <Setter Property="TranslateTransform.Y" Value="0" />
-          <Setter Property="ScaleTransform.ScaleY" Value="1" />
         </KeyFrame>
       </Animation>
     </Style.Animations>
   </Style>
 
-  <!-- 調色盤色票：滑過去微微浮起，點下去縮回（Button 的 pressed 縮放照常） -->
+  <!-- 調色盤色票：滑過去微微放大（看清楚顏色），點下去縮回；transition 在 PalettePanelContent 自己掛 -->
   <Style Selector="Button.swatch">
     <Setter Property="RenderTransformOrigin" Value="50%,50%" />
     <Setter Property="ZIndex" Value="0" />
   </Style>
   <Style Selector="Button.swatch:pointerover">
-    <Setter Property="RenderTransform" Value="scale(1.18)" />
+    <Setter Property="RenderTransform" Value="scale(1.1)" />
     <Setter Property="ZIndex" Value="1" />
   </Style>
   <Style Selector="Button.swatch:pressed">
@@ -165,33 +125,30 @@
   <Style Selector="RadioButton">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
   </Style>
 
-  <!-- 工具提示：淡入＋微微上浮，而不是突然蹦出來 -->
+  <!-- 工具提示：只淡入，不位移 —— 它是附註，不該搶走視線 -->
   <Style Selector="ToolTip">
-    <Setter Property="RenderTransformOrigin" Value="50%,100%" />
     <Style.Animations>
-      <Animation Duration="0:0:0.16" Easing="CubicEaseOut" FillMode="Forward">
+      <Animation Duration="0:0:0.1" Easing="CubicEaseOut" FillMode="Forward">
         <KeyFrame Cue="0%">
           <Setter Property="Opacity" Value="0" />
-          <Setter Property="TranslateTransform.Y" Value="4" />
         </KeyFrame>
         <KeyFrame Cue="100%">
           <Setter Property="Opacity" Value="1" />
-          <Setter Property="TranslateTransform.Y" Value="0" />
         </KeyFrame>
       </Animation>
     </Style.Animations>
   </Style>
 
-  <!-- 捲軸：滑過去才變粗、顏色淡入 -->
+  <!-- 捲軸：顏色淡入 -->
   <Style Selector="ScrollBar /template/ Thumb">
     <Setter Property="Transitions">
       <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
+        <BrushTransition Property="Background" Duration="0:0:0.1" Easing="CubicEaseOut" />
       </Transitions>
     </Setter>
   </Style>
