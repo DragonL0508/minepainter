@@ -19,7 +19,7 @@ Windows 10 / 11 64 位元。
 
 | | |
 | --- | --- |
-| **開啟** | `.mpp` `.pdn` `.psd` `.png` `.jpg` `.bmp` `.gif` `.webp` |
+| **開啟** | `.mpp` `.pdn` `.psd` `.png` `.jpg` `.bmp` `.gif` `.webp` `.ico` `.tif` `.tga` `.dds` `.jxr`；`.heic` `.avif` `.jxl` 與相機 RAW（`.dng` `.cr2` `.cr3` `.nef` `.arw`…）要先裝 Microsoft Store 的影像延伸模組 |
 | **儲存** | `.mpp` `.png` `.jpg` `.bmp` `.gif` `.webp` |
 | **匯出** | `.psd`（圖層、群組、可編輯文字、圖層樣式、調整圖層盡量保留；對不上的效果轉成像素） `.pdn`（合併成單一圖層） |
 
@@ -87,7 +87,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 11. **`.mpp` 向後相容。** 加欄位要 bump `MppFormat.FormatVersion`、舊檔照讀、新檔在舊版開得起來或明確拒絕。每次改格式都要有 `MppFormatTests`。
 13. **漸層與兩色之間的過渡在 OKLab 內插（`Adjustments/OkLab`），alpha 線性。** `GradientStops.ColorAt`、文字漸層都走它；Skia 的著色器只會在 sRGB 內插，要餵它一串 OKLab 取好的中間色（`OkLab.Ramp`）。像素合成（不透明度、圖層混合）仍是 premul sRGB，不要改。刻意不做的：`.psd` 匯出的漸層節點照寫，Photoshop 端會用它自己的內插，中段會略有差異。守門：`OkLabGradientTests`。
 14. **像素圖放大走 `ResampleMode.PixelArt`（`Documents/PixelArtScale`，Scale2x／3x）**：只用輸入裡有的顏色、把樓梯削成斜線；先疊 2×／3× 到不小於目標，整數倍時直接搬、不再重取樣。有原始高清來源的圖層不走它（從原圖重畫更準）。守門：`PixelArtScaleTests`。
-15. **色彩：進出都對齊 sRGB，中間不做色彩管理。** 匯入時解碼目標指定 `SKColorSpace.CreateSrgb()`，帶 ICC 的檔案（P3 截圖、Adobe RGB 相片）由 codec 轉成 sRGB，不指定會照數值搬、整張偏淡；JPEG 匯出用 4:4:4（`SKJpegEncoderDownsample.Downsample444`），預設 4:2:0 會把紅字邊緣糊成粉紅。刻意不做的：合成與效果在 sRGB gamma 空間算（與 paint.net、Photoshop 預設一致，改成線性會讓所有既有文件變色）；顯示端不做螢幕設定檔管理（paint.net 也沒有）。`.psd` 的內嵌 ICC（影像資源 1039）也要套（Adobe RGB／P3 的檔案不轉會整張偏淡）；解析不了的設定檔當成沒有，不能讓匯入炸掉。16 位元 `.psd` 降成 8 位元走有序抖色（Bayer 8×8，同 Photoshop 轉 8 位元的預設），直接四捨五入會讓平滑漸層出色帶。守門：`ColorAccuracyTests`、`PsdColorTests`。
+15. **色彩：進出都對齊 sRGB，中間不做色彩管理。** 匯入時解碼目標指定 `SKColorSpace.CreateSrgb()`，帶 ICC 的檔案（P3 截圖、Adobe RGB 相片）由 codec 轉成 sRGB，不指定會照數值搬、整張偏淡；JPEG 匯出用 4:4:4（`SKJpegEncoderDownsample.Downsample444`），預設 4:2:0 會把紅字邊緣糊成粉紅。刻意不做的：合成與效果在 sRGB gamma 空間算（與 paint.net、Photoshop 預設一致，改成線性會讓所有既有文件變色）；顯示端不做螢幕設定檔管理（paint.net 也沒有）。Skia 不認得的格式走 Windows 的解碼器（`IO/WicCodec`，再不行試 `TgaCodec`），那條路不套 ICC、不看 EXIF 方向；新增影像副檔名只改 `ImageCodec.Extensions`（守門：`ExtraImageFormatTests`）。`.psd` 的內嵌 ICC（影像資源 1039）也要套（Adobe RGB／P3 的檔案不轉會整張偏淡）；解析不了的設定檔當成沒有，不能讓匯入炸掉。16 位元 `.psd` 降成 8 位元走有序抖色（Bayer 8×8，同 Photoshop 轉 8 位元的預設），直接四捨五入會讓平滑漸層出色帶。守門：`ColorAccuracyTests`、`PsdColorTests`。
     **天花板是刻意的**：tile 是 8 位元 BGRA premul，不做 16 位元／FP32 管線、不做 CMYK、不做 HDR。輸出是 8 位元的 PNG／JPEG，換來的是小上四倍的記憶體與簡單的合成器。天花板以下該準的要準。
 16. **出血與安全框是輔助線，不是像素。** `Document.Print`（`Documents/PrintSpec`）只有兩個數字：出血、安全距離（公釐）。**畫布本身就是含出血的尺寸**，裁切線＝畫布往內縮一個出血、安全框＝再往內縮安全距離 —— 刻意不存「裁切尺寸」，存了就會有「規格與畫布對不上」的狀態要處理。輔助線只由 `CanvasDrawOperation` 畫在畫面上，**任何輸出路徑都不能有它**（守門：`PrintSpecTests.匯出不含輔助線`）。送印檢查（`Documents/PrintCheck`）對應印刷廠的兩條規則：出血環不能有透明像素、圖文不能超出安全框；「圖文」的判準是「內容沒蓋滿畫布的圖層」，滿版底圖本來就該延伸到出血，不該被警告。守門：`PrintSpecTests`、`PrintCheckTests`。
 17. **畫布外的像素是一等公民。** 圖層可以持有畫布外的像素（放大、平移出去的部分），選取卻永遠夾在畫布內 —— 兩者交會的地方要明確處理：清除（Delete）沿選取貼到的畫布邊往外延伸（`EditCommands.CoverageBeyondCanvas`，沒有選取＝整層含畫布外）；效果「限套用當時的選取」遇到全選就當整層、不帶遮罩（`LayerEffect.CreateFor` 是唯一入口）。效果遮罩釘在**圖層**上（`LayerEffect.MaskAnchor`＝建立當時的圖層位移），不是釘在畫布上，圖層平移遮罩跟著內容走。守門：`EraseBeyondCanvasTests`、`EffectMaskAnchorTests`。

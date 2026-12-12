@@ -69,11 +69,12 @@ public partial class MainWindow
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("支援的檔案") { Patterns = ["*.mpp", "*.pdn", "*.psd", "*.psb", "*.png", "*.jpg", "*.jpeg", "*.bmp"] },
+                new FilePickerFileType("支援的檔案") { Patterns = ["*.mpp", "*.pdn", "*.psd", "*.psb", .. ImageCodec.Patterns] },
                 new FilePickerFileType("MinePainter 專案") { Patterns = ["*.mpp"] },
                 new FilePickerFileType("paint.net 專案") { Patterns = ["*.pdn"] },
                 new FilePickerFileType("Photoshop 文件") { Patterns = ["*.psd", "*.psb"] },
-                new FilePickerFileType("影像檔") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp"] },
+                new FilePickerFileType("影像檔") { Patterns = ImageCodec.Patterns },
+                new FilePickerFileType("所有檔案") { Patterns = ["*"] }, // 副檔名不在清單上的也能試，認格式看內容
             ],
         });
 

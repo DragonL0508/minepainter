@@ -31,8 +31,8 @@ public partial class MainWindow
 {
     // ---- 拖放檔案 ----
 
-    private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"];
-    private static readonly string[] OpenableExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".mpp", ".pdn", ".psd", ".psb"];
+    private static readonly string[] ImageExtensions = ImageCodec.Extensions;
+    private static readonly string[] OpenableExtensions = [.. ImageCodec.Extensions, ".mpp", ".pdn", ".psd", ".psb"];
 
     private static bool HasExtension(string path, string[] list) =>
         list.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);

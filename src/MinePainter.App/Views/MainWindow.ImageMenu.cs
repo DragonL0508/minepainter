@@ -265,7 +265,7 @@ public partial class MainWindow
         {
             Title = "從檔案匯入圖層",
             AllowMultiple = true,
-            FileTypeFilter = [new FilePickerFileType("影像檔") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp"] }],
+            FileTypeFilter = [new FilePickerFileType("影像檔") { Patterns = ImageCodec.Patterns }],
         });
         var imported = 0;
         var oversized = false;
