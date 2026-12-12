@@ -31,6 +31,9 @@ public sealed class AppSettings
     /// <summary>最近開啟／儲存過的檔案（完整路徑，最新在前）。</summary>
     public List<string> RecentFiles { get; set; } = new();
 
+    /// <summary>工具面板最下面「更多工具」那一區有沒有展開（不常用的工具，預設收起）。</summary>
+    public bool ShowExtraTools { get; set; }
+
     /// <summary>檢視 → 放大時平滑取樣（預設關：放大顯示真實像素，同 paint.net）。</summary>
     public bool SmoothZoom { get; set; }
 

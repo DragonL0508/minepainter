@@ -40,16 +40,28 @@ public sealed class ToolsPanelContent : UserControl
             ("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓"),
             ("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
             ("text", MaterialIconKind.FormatText, "文字 (T)"),
-            ("skinhead", MaterialIconKind.Minecraft, "玩家頭像：拖出正方形、輸入 Minecraft ID，把那位玩家的臉與 ID 放進新圖層"),
         ],
     ];
 
+    /// <summary>
+    /// 不常用的工具：收在面板最下面那條箭頭底下，預設收起來（開關記在 AppSettings.ShowExtraTools）。
+    /// 快捷鍵照常能用 —— 切到這裡的工具時會自動展開，不然面板上看不到目前是哪個工具。
+    /// </summary>
+    private static readonly (string Key, MaterialIconKind Icon, string Tip)[] Extras =
+    [
+        ("skinhead", MaterialIconKind.Minecraft, "玩家頭像：拖出正方形、輸入 Minecraft ID，把那位玩家的臉與 ID 放進新圖層"),
+    ];
+
+    private const double HighlightOpacity = 0.45;
+
     private readonly Dictionary<string, ToggleButton> _buttons = new();
-    private readonly Panel _host;
-    private readonly Border _indicator;
-    private string? _activeKey;
-    private Point _lastIndicatorPos = new(double.NaN, double.NaN);
+    private readonly Dictionary<string, Border> _highlights = new();
+    private readonly UniformGrid _extraGrid = new() { Columns = 2 };
+    private readonly MaterialIcon _extraArrow = new() { Width = 14, Height = 14 };
+    private readonly Button _extraToggle;
     private bool _suppress;
+
+    internal bool ExtrasVisible => _extraGrid.IsVisible;
 
     public event Action<string>? ToolSelected;
 
@@ -58,60 +70,93 @@ public sealed class ToolsPanelContent : UserControl
         var stack = new StackPanel { Orientation = Orientation.Vertical };
         for (var g = 0; g < Groups.Length; g++)
         {
-            if (g > 0)
-            {
-                stack.Children.Add(new Border
-                {
-                    Height = 1,
-                    Margin = new Thickness(4, 3),
-                    Background = AppTheme.BorderBrush,
-                    Opacity = 0.6,
-                });
-            }
-
+            if (g > 0) stack.Children.Add(Separator());
             var grid = new UniformGrid { Columns = 2 };
             foreach (var (key, icon, tip) in Groups[g]) grid.Children.Add(BuildButton(key, icon, tip));
             stack.Children.Add(grid);
         }
 
-        // 選取指示器：一塊半透明的主題色墊在按鈕底下，切換工具時滑到新按鈕（Motion.Move）。
-        // 按鈕自己的選中底色是 160ms 淡入，兩者疊起來就是「高亮從舊工具流到新工具」。
-        _indicator = new Border
+        foreach (var (key, icon, tip) in Extras) _extraGrid.Children.Add(BuildButton(key, icon, tip));
+        _extraToggle = new Button
         {
-            Width = 34,
-            Height = 30,
-            CornerRadius = new CornerRadius(4),
-            Background = AppTheme.AccentBrush,
-            BorderBrush = AppTheme.AccentBrush,
-            BorderThickness = new Thickness(1),
-            Opacity = 0.45,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            IsHitTestVisible = false,
-            IsVisible = false,
+            Content = _extraArrow,
+            Height = 16,
+            Padding = new Thickness(0),
+            Margin = new Thickness(1, 2, 1, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Background = Avalonia.Media.Brushes.Transparent,
+            BorderThickness = new Thickness(0),
         };
-        Controls.Motion.TrackTransform(_indicator);
-        _host = new Panel { Children = { _indicator, stack } };
-        _host.LayoutUpdated += (_, _) => PlaceIndicator(animate: false);
-        Content = _host;
+        _extraToggle.Click += (_, _) => SetExtrasVisible(!_extraGrid.IsVisible, save: true);
+        stack.Children.Add(Separator());
+        stack.Children.Add(_extraGrid);
+        stack.Children.Add(_extraToggle);
+        SetExtrasVisible(Services.AppSettings.Instance.ShowExtraTools, save: false);
+
+        Content = stack;
+    }
+
+    private static Border Separator() => new()
+    {
+        Height = 1,
+        Margin = new Thickness(4, 3),
+        Background = AppTheme.BorderBrush,
+        Opacity = 0.6,
+    };
+
+    private void SetExtrasVisible(bool visible, bool save)
+    {
+        _extraGrid.IsVisible = visible;
+        _extraArrow.Kind = visible ? MaterialIconKind.ChevronUp : MaterialIconKind.ChevronDown;
+        ToolTip.SetTip(_extraToggle, visible ? "收起不常用的工具" : "更多工具");
+        if (!save) return;
+        Services.AppSettings.Instance.ShowExtraTools = visible;
+        Services.AppSettings.Instance.Save();
     }
 
     /// <summary>一顆工具鈕（icon-only；選中底色交給指示器）。</summary>
     private ToggleButton BuildButton(string key, MaterialIconKind icon, string tip)
     {
+        // 選中的高亮：每顆按鈕自己墊一塊主題色，切換工具時舊的淡出、新的淡入（不滑動）
+        var highlight = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = AppTheme.AccentBrush,
+            Opacity = 0,
+            Transitions =
+            [
+                new Avalonia.Animation.DoubleTransition
+                {
+                    Property = OpacityProperty, Duration = Controls.Motion.Base, Easing = Controls.Motion.Enter,
+                },
+            ],
+        };
+        _highlights[key] = highlight;
         var button = new ToggleButton
         {
-            Content = new MaterialIcon { Kind = icon, Width = 18, Height = 18 },
+            Content = new Panel
+            {
+                Children =
+                {
+                    highlight,
+                    new MaterialIcon
+                    {
+                        Kind = icon, Width = 18, Height = 18,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                },
+            },
             Width = 34,
             Height = 30,
             Margin = new Thickness(1),
             Padding = new Thickness(0),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
         };
         ToolTip.SetTip(button, tip);
-        // 選中底色交給底下的指示器（Animations.axaml 把 .tool 的 checked 底色設成透明）——
-        // 兩者疊在一起時，按鈕自己的不透明底色會把指示器整塊蓋住，只剩邊緣漏出一條藍線
+        // 按鈕自己的選中底色在 Animations.axaml 設成透明（.tool）：高亮只由上面那塊負責
         button.Classes.Add("tool");
 
         button.IsCheckedChanged += (_, _) =>
@@ -131,38 +176,15 @@ public sealed class ToolsPanelContent : UserControl
         return button;
     }
 
-    /// <summary>把指示器放到目前工具的按鈕底下；第一次（還沒顯示）直接就位不播動畫。</summary>
-    private void PlaceIndicator(bool animate)
-    {
-        if (_activeKey == null || !_buttons.TryGetValue(_activeKey, out var button)) return;
-        if (button.Bounds.Width <= 0) return; // 尚未排版
-        if (button.TranslatePoint(new Point(0, 0), _host) is not { } raw) return;
-        // 按鈕在 43px 寬的格子裡置中，位置是 x.5 的小數：按鈕本身會貼齊像素，
-        // 指示器走 RenderTransform 平移不會 —— 不取整就會偏半格、邊緣糊成一條線
-        var p = new Point(Math.Round(raw.X), Math.Round(raw.Y));
-        if (_indicator.IsVisible && p == _lastIndicatorPos) return; // 每次 layout 都會來，位置沒變就別打斷進行中的滑動
-        _lastIndicatorPos = p;
-        var target = Controls.Motion.Translate(p.X, p.Y);
-        if (!_indicator.IsVisible || !animate)
-        {
-            var saved = _indicator.Transitions;
-            _indicator.Transitions = null;
-            _indicator.RenderTransform = target;
-            _indicator.Transitions = saved;
-            _indicator.IsVisible = true;
-            return;
-        }
-        _indicator.RenderTransform = target;
-    }
-
     public void SetActive(string key)
     {
         _suppress = true;
         foreach (var (k, b) in _buttons)
+        {
             b.IsChecked = k == key;
+            _highlights[k].Opacity = k == key ? HighlightOpacity : 0;
+        }
         _suppress = false;
-        var moved = _activeKey != key;
-        _activeKey = key;
-        PlaceIndicator(animate: moved);
+        if (!_extraGrid.IsVisible && Extras.Any(e => e.Key == key)) SetExtrasVisible(true, save: false);
     }
 }

@@ -209,18 +209,4 @@ public static class Motion
         c.Transitions = list;
     }
 
-    /// <summary>會平滑改變位置的變換（例如工具面板的選取指示器）：呼叫後之後每次設 RenderTransform 都會滑過去。</summary>
-    public static void TrackTransform(Control c, TimeSpan? duration = null)
-    {
-        var list = new Transitions();
-        if (c.Transitions != null) foreach (var t in c.Transitions) list.Add(t);
-        list.Add(new TransformOperationsTransition
-        {
-            Property = Visual.RenderTransformProperty, Duration = duration ?? Move, Easing = Enter,
-        });
-        c.Transitions = list;
-    }
-
-    public static ITransform Translate(double x, double y) =>
-        TransformOperations.Parse(FormattableString.Invariant($"translate({x}px, {y}px)"));
 }

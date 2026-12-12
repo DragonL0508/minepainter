@@ -27,8 +27,8 @@
   </Style>
 
   <!--
-    工具面板（.tool）：選中底色一律透明 —— 「目前工具」的高亮是底下那塊會滑動的主題色指示器
-    （ToolsPanelContent），按鈕自己的不透明底色會把它蓋住、只剩邊緣漏一條藍線。
+    工具面板（.tool）：選中底色一律透明 —— 「目前工具」的高亮是按鈕內容裡那塊淡入淡出的主題色
+    （ToolsPanelContent），按鈕自己的不透明底色會瞬間出現，蓋掉淡入淡出。
     pointerover / pressed 也要一併透明，不然滑過選中的工具高亮會消失。
   -->
   <Style Selector="ToggleButton.tool:checked /template/ ContentPresenter#PART_ContentPresenter">
