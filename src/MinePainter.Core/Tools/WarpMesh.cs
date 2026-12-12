@@ -69,6 +69,66 @@ public sealed record WarpMesh(SKPoint[] Points, SKRect Frame)
         return start with { Points = next };
     }
 
+    /// <summary>
+    /// 曲面上最靠近 <paramref name="p"/> 的 (u,v)；p 不在曲面範圍內回 null。
+    /// 取樣找最近點（49×49），只在按下那一刻算一次。
+    /// </summary>
+    public (float U, float V)? Locate(SKPoint p)
+    {
+        using var outline = new SKPath();
+        const int edge = 16;
+        outline.MoveTo(Evaluate(0, 0));
+        for (var i = 1; i <= edge; i++) outline.LineTo(Evaluate(i / (float)edge, 0));
+        for (var i = 1; i <= edge; i++) outline.LineTo(Evaluate(1, i / (float)edge));
+        for (var i = edge - 1; i >= 0; i--) outline.LineTo(Evaluate(i / (float)edge, 1));
+        for (var i = edge - 1; i > 0; i--) outline.LineTo(Evaluate(0, i / (float)edge));
+        outline.Close();
+        if (!outline.Contains(p.X, p.Y)) return null;
+
+        const int n = 48;
+        var best = (U: 0.5f, V: 0.5f);
+        var bestDistance = float.MaxValue;
+        for (var j = 0; j <= n; j++)
+        for (var i = 0; i <= n; i++)
+        {
+            var q = Evaluate(i / (float)n, j / (float)n);
+            var d = (q.X - p.X) * (q.X - p.X) + (q.Y - p.Y) * (q.Y - p.Y);
+            if (d >= bestDistance) continue;
+            bestDistance = d;
+            best = (i / (float)n, j / (float)n);
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 直接抓著曲面上 (u,v) 那一點拖（Photoshop 彎曲在圖上直接拖的行為）：位移依各控制點對那一點的
+    /// 影響力分下去，分完之後那一點恰好移動 delta。四角不動 —— 抓的是內容，外框的角留在原地才好控制。
+    /// </summary>
+    public static WarpMesh Pull(WarpMesh start, float u, float v, SKPoint delta)
+    {
+        Span<float> bu = stackalloc float[4];
+        Span<float> bv = stackalloc float[4];
+        Bernstein(u, bu);
+        Bernstein(v, bv);
+        var sum = 0f;
+        for (var i = 0; i < 16; i++)
+        {
+            if (IsCorner(i)) continue;
+            var w = bu[i % 4] * bv[i / 4];
+            sum += w * w;
+        }
+        if (sum < 1e-6f) return start; // 正好抓在角上：那是角點把手的事
+
+        var next = (SKPoint[])start.Points.Clone();
+        for (var i = 0; i < 16; i++)
+        {
+            if (IsCorner(i)) continue;
+            var k = bu[i % 4] * bv[i / 4] / sum;
+            next[i] = new SKPoint(next[i].X + delta.X * k, next[i].Y + delta.Y * k);
+        }
+        return start with { Points = next };
+    }
+
     public WarpMesh Translated(float dx, float dy) => this with { Points = QuadGeometry.Translated(Points, dx, dy) };
 
     /// <summary>輸入與輸出一起平移（文字物件整個搬家：來源框也跟著走）。</summary>

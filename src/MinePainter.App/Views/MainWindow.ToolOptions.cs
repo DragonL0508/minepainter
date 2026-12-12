@@ -246,7 +246,7 @@ public partial class MainWindow
         Toasts.Show(mode switch
         {
             TransformMode.Perspective => "透視：拖四角（Shift＝只動一角）；Enter 套用、Esc 還原",
-            TransformMode.Warp => "扭曲：拖網格上的 16 個控制點；Enter 套用、Esc 還原",
+            TransformMode.Warp => "扭曲：直接在圖上拖，把那個地方拉過去（也可以拖控制點）；Ctrl＋拖＝整個移動；Enter 套用、Esc 還原",
             _ => "自由變形：拖角縮放、右鍵旋轉；Enter 套用、Esc 還原",
         });
         RefreshUiState();

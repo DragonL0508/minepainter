@@ -402,4 +402,22 @@ public class TextFrameSanityTests
         Assert.True(b.Width < ink.Width * 2 && b.Height < ink.Height * 4, $"bounds {b} vs ink {ink}");
         Assert.True(f.Width < ink.Width * 1.5f && f.Height < ink.Height * 2, $"frame {f} vs ink {ink}");
     }
+
+    [Fact]
+    public void 直接抓著圖上一點拖_那一點跟著游標走_四角不動()
+    {
+        var mesh = WarpMesh.Flat(new SKRect(0, 0, 300, 300));
+        var press = new SKPoint(100, 180);
+        var uv = mesh.Locate(press);
+        Assert.NotNull(uv);
+        Assert.Null(mesh.Locate(new SKPoint(400, 100))); // 圖外：不抓
+
+        var before = mesh.Evaluate(uv.Value.U, uv.Value.V);
+        var pulled = WarpMesh.Pull(mesh, uv.Value.U, uv.Value.V, new SKPoint(40, -25));
+        var after = pulled.Evaluate(uv.Value.U, uv.Value.V);
+        Assert.Equal(before.X + 40, after.X, 2);
+        Assert.Equal(before.Y - 25, after.Y, 2);
+        foreach (var corner in new[] { 0, 3, 12, 15 })
+            Assert.Equal(mesh.Points[corner], pulled.Points[corner]);
+    }
 }

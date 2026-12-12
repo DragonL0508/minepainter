@@ -63,6 +63,7 @@ public sealed class HandleDragController
     private WarpMesh? _startWarp;
     private SKPoint _meshPress;
     private bool _freeCorner; // 透視模式按住 Shift：該角自由拖（PS 的「扭曲」）
+    private (float U, float V)? _pull; // 彎曲模式抓著圖上某一點拖（不是控制點）
 
     /// <summary>四角／彎曲模式下的把手命中與拖曳開始；沒命中回 false。</summary>
     private bool BeginMeshDrag(TransformSession transform, EditorSession session, SKPoint p, float tolerance,
@@ -73,7 +74,9 @@ public sealed class HandleDragController
         if (transform.Warp is { } warp)
         {
             var index = forcedIndex >= 0 ? forcedIndex : warp.HitPoint(p, tolerance);
-            if (index < 0) return false;
+            // 沒點中控制點但點在圖上：抓著那一點拉。按住 Ctrl 放行給外層＝移動整張網格
+            _pull = index < 0 && !modifiers.HasFlag(ToolModifiers.Ctrl) ? warp.Locate(p) : null;
+            if (index < 0 && _pull == null) return false;
             _startWarp = warp;
             _corner = index;
         }
@@ -509,7 +512,10 @@ public sealed class HandleDragController
                 {
                     if (Math.Abs(delta.X) >= Math.Abs(delta.Y)) delta.Y = 0; else delta.X = 0;
                 }
-                if (!transform.SetWarp(WarpMesh.Drag(_startWarp, _corner, delta))) break;
+                var dragged = _pull is { } uv
+                    ? WarpMesh.Pull(_startWarp, uv.U, uv.V, delta)
+                    : WarpMesh.Drag(_startWarp, _corner, delta);
+                if (!transform.SetWarp(dragged)) break;
                 transform.Apply(preview: true);
                 session.RefreshSelectionHandles();
                 break;
