@@ -61,13 +61,30 @@ internal sealed class TextShaper : IDisposable
     /// </summary>
     public void BuildLine(string line, float x, float baseline, List<SKTextBlob> into)
     {
+        foreach (var (typeface, piece, px) in Placed(line, x))
+            if (SKTextBlob.Create(piece, FontFor(typeface), new SKPoint(px, baseline)) is { } blob) into.Add(blob);
+    }
+
+    /// <summary>同 <see cref="BuildLine"/> 的排法，產出的是字形輪廓（文字轉為路徑）。</summary>
+    public void AppendLinePath(string line, float x, float baseline, SKPath into)
+    {
+        foreach (var (typeface, piece, px) in Placed(line, x))
+        {
+            // 2.88 的 SKFont 沒有 GetTextPath；量測 paint 與繪製同設定（字級、合成粗體／斜體）
+            using var glyphs = MeasurePaintFor(typeface).GetTextPath(piece, px, baseline);
+            into.AddPath(glyphs);
+        }
+    }
+
+    /// <summary>一行拆成「一段字、用哪個字面、筆起點 x」：繪製與取輪廓共用，位置才會一模一樣。</summary>
+    private IEnumerable<(SKTypeface Typeface, string Piece, float X)> Placed(string line, float x)
+    {
         var spaced = Math.Abs(_letterSpacing) > 0.0001f;
         foreach (var (typeface, segment) in Runs(line))
         {
-            var font = FontFor(typeface);
             if (!spaced)
             {
-                if (SKTextBlob.Create(segment, font, new SKPoint(x, baseline)) is { } blob) into.Add(blob);
+                yield return (typeface, segment, x);
                 x += Measure(typeface, segment);
                 continue;
             }
@@ -75,7 +92,7 @@ internal sealed class TextShaper : IDisposable
             foreach (var rune in segment.EnumerateRunes())
             {
                 var glyph = rune.ToString();
-                if (SKTextBlob.Create(glyph, font, new SKPoint(x, baseline)) is { } blob) into.Add(blob);
+                yield return (typeface, glyph, x);
                 x += Measure(typeface, glyph) + _letterSpacing;
             }
         }

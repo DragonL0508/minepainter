@@ -159,7 +159,7 @@ public sealed class PenTool : ITool
     private static float Dist(SKPoint a, SKPoint b) => SKPoint.Distance(a, b);
 
     /// <summary>對側把手：方向相反、長度維持原本的（PS 平滑點的行為）。</summary>
-    private static SKPoint Mirror(SKPoint center, SKPoint handle, float keepLength)
+    internal static SKPoint Mirror(SKPoint center, SKPoint handle, float keepLength)
     {
         var dx = handle.X - center.X;
         var dy = handle.Y - center.Y;

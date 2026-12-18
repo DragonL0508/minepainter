@@ -14,6 +14,13 @@ public sealed class FillTool : ITool
     public void OnPointerDown(ToolPointerEvent e, EditorSession session)
     {
         if (session.Document.ActiveLayer is not RasterLayer layer) return;
+        // 輪廓物件沒有像素可倒：油漆桶點它＝換填色
+        if (layer.HitTest(e.DocPosition) is Vectors.PathElement path)
+        {
+            VectorCommands.ReplaceElement(session.Document, session.History, layer, path,
+                path with { Color = session.Foreground }, "路徑填色");
+            return;
+        }
         if (layer.IsTextLayer)
         {
             session.Notify("文字圖層不能直接繪製；要畫請先「圖層文字平面化」");

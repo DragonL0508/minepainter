@@ -181,6 +181,10 @@
                       ToolTip.Tip="把本圖層的文字物件烙成像素（之後不能再編輯文字內容）">
               <MenuItem.Icon><mi:MaterialIcon Kind="FormatText" Width="16" Height="16" /></MenuItem.Icon>
             </MenuItem>
+            <MenuItem Header="文字轉為路徑(_P)" Click="OnTextToPathClicked" Tag="layer.textToPath"
+                      ToolTip.Tip="把本圖層的文字換成輪廓，用節點工具拉每一個點改字形（之後不能再編輯文字內容）">
+              <MenuItem.Icon><mi:MaterialIcon Kind="VectorCurve" Width="16" Height="16" /></MenuItem.Icon>
+            </MenuItem>
             <Separator />
             <MenuItem Header="水平翻轉" Click="OnFlipLayerHorizontalClicked" Tag="layer.flipH">
               <MenuItem.Icon><mi:MaterialIcon Kind="FlipHorizontal" Width="16" Height="16" /></MenuItem.Icon>

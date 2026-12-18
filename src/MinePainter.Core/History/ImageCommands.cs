@@ -286,6 +286,9 @@ public static class ImageCommands
             RebasePixelSource(layer, transformed, GeometryTransform.Matrix(op, srcSize));
             foreach (var element in layer.Elements.ToList())
             {
+                // 輪廓是形狀不是字：整個跟著翻
+                if (element is PathElement path)
+                    layer.ReplaceElement(path.Mapped(q => GeometryTransform.MapForward(op, q, srcSize)));
                 if (element is not TextElement text) continue;
                 layer.ReplaceElement(text with { Position = GeometryTransform.MapForward(op, text.Position, srcSize) });
             }

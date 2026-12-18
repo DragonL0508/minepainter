@@ -40,6 +40,7 @@ public sealed class ToolsPanelContent : UserControl
             ("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓"),
             ("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
             ("text", MaterialIconKind.FormatText, "文字 (T)"),
+            ("node", MaterialIconKind.VectorPoint, "節點 (A)：拉輪廓的錨點改字形（先「圖層 → 文字轉為路徑」）；點選或框選錨點再拖曳，Shift 加選／鎖水平垂直，拖把手調曲線"),
         ],
     ];
 

@@ -529,6 +529,56 @@ public sealed record TextElement : VectorElement
         }
     }
 
+    /// <summary>
+    /// 文字 → 輪廓物件（同 Id、同位置、同填色）。排版與 <see cref="RenderCore"/> 同一套
+    /// （改那邊的行距／對齊／底線算法，這裡要跟著改）；旋轉、ScaleX、透視／彎曲都烙進點座標。
+    /// 沒有墨（空字串、全空白）回傳 null。
+    /// 元素自帶的外框／陰影／光暈／漸層不帶過去：那些欄位只有舊檔有，開檔時就搬成圖層效果了。
+    /// </summary>
+    public PathElement? ToOutline()
+    {
+        using var shaper = CreateShaper();
+        var lines = Text.Split('\n');
+        var widths = lines.Select(shaper.MeasureLine).ToArray();
+        var maxWidth = widths.Max();
+
+        var metrics = shaper.PrimaryFont.Metrics;
+        var underlineY = metrics.UnderlinePosition ?? FontSize * 0.1f;
+        var strikeY = metrics.StrikeoutPosition ?? -FontSize * 0.3f;
+        var lineThickness = Math.Max(1f,
+            metrics.UnderlineThickness ?? metrics.StrikeoutThickness ?? FontSize / 18f);
+
+        using var glyphs = new SKPath();
+        using var rules = new SKPath();
+        var baseline = -metrics.Ascent;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var x = Alignment switch
+            {
+                TextAlign.Center => (maxWidth - widths[i]) / 2,
+                TextAlign.Right => maxWidth - widths[i],
+                _ => 0f,
+            };
+            shaper.AppendLinePath(lines[i], x, baseline, glyphs);
+            if (widths[i] > 0)
+            {
+                if (Underline) rules.AddRect(SKRect.Create(x, baseline + underlineY, widths[i], lineThickness));
+                if (Strikethrough) rules.AddRect(SKRect.Create(x, baseline + strikeY, widths[i], lineThickness));
+            }
+            baseline += LineHeight;
+        }
+
+        // 底線／刪除線要與字形「聯集」成一個外形：直接疊上去的話，繞行方向相反的重疊處
+        // 在 Winding 規則下會互相抵銷，變成一個洞
+        using var merged = rules.IsEmpty ? null : glyphs.Op(rules, SKPathOp.Union);
+        var contours = PathElement.ContoursFrom(merged ?? glyphs, p =>
+        {
+            var doc = LayoutToDoc(p.X, p.Y);
+            return HasDeform ? Deform!.MapPoint(doc) : doc;
+        });
+        return contours.Length == 0 ? null : new PathElement { Id = Id, Contours = contours, Color = Color };
+    }
+
     public override VectorElement Translated(float dx, float dy) =>
         this with
         {

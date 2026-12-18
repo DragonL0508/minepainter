@@ -25,6 +25,12 @@ public static class MppFormat
     /// <summary>有圖層帶「原始高清來源」時的版本：舊版程式讀了會拿到空圖層，寧可擋下來。</summary>
     public const int PixelSourceFormatVersion = 2;
 
+    /// <summary>
+    /// 有輪廓物件（文字轉為路徑）的檔案。同樣只有真的用到才升：舊版程式不認得這種物件，
+    /// 讓它在版本檢查就說「請更新程式」，比讀到一半丟「未知物件類型」清楚。
+    /// </summary>
+    public const int PathFormatVersion = 3;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -148,7 +154,7 @@ public static class MppFormat
 
     public sealed class Element
     {
-        public string Type { get; set; } = ""; // text | shape
+        public string Type { get; set; } = ""; // text | shape | path
         public Guid Id { get; set; }
 
         // text
@@ -201,7 +207,10 @@ public static class MppFormat
         public uint? FillColor { get; set; }
         public float? StrokeWidth { get; set; }
 
-        public uint? Color { get; set; } // text color / shape stroke color
+        /// <summary>path：每條封閉輪廓一個陣列，每個錨點 6 個值（點、進入把手、離開把手的 x,y）。</summary>
+        public float[][]? Contours { get; set; }
+
+        public uint? Color { get; set; } // text color / shape stroke color / path fill
     }
 
     // ---- Save ----
@@ -234,6 +243,8 @@ public static class MppFormat
             };
             // 只有真的寫了原始高清來源才升版本，一般檔案照舊是 v1（舊版程式仍讀得到）
             if (sources.Count > 0) manifest.FormatVersion = PixelSourceFormatVersion;
+            if (doc.Descendants().Any(n => n is RasterLayer r && r.Elements.Any(e => e is PathElement)))
+                manifest.FormatVersion = PathFormatVersion;
         }
 
         var total = rasters.Count + sources.Count + 2; // 縮圖合成 + 縮圖寫入各算一步
@@ -497,6 +508,19 @@ public static class MppFormat
             Color = (uint)s.StrokeColor,
             StrokeWidth = s.StrokeWidth,
         },
+        PathElement path => new Element
+        {
+            Type = "path",
+            Id = path.Id,
+            Color = (uint)path.Color,
+            Contours =
+            [
+                .. path.Contours.Select(c => c.Anchors.SelectMany(a => new[]
+                {
+                    a.Point.X, a.Point.Y, a.HandleIn.X, a.HandleIn.Y, a.HandleOut.X, a.HandleOut.Y,
+                }).ToArray()),
+            ],
+        },
         _ => throw new NotSupportedException($"未知向量元素：{el.GetType().Name}"),
     };
 
@@ -555,7 +579,7 @@ public static class MppFormat
             manifest = JsonSerializer.Deserialize<Manifest>(stream, JsonOptions)
                 ?? throw new InvalidDataException("manifest.json 解析失敗。");
         }
-        if (manifest.FormatVersion > PixelSourceFormatVersion)
+        if (manifest.FormatVersion > PathFormatVersion)
             throw new InvalidDataException($"檔案版本 {manifest.FormatVersion} 過新，請更新程式。");
 
         var doc = new Document(manifest.Width, manifest.Height);
@@ -980,6 +1004,20 @@ public static class MppFormat
             FillColor = el.FillColor is { } f ? new SKColor(f) : null,
             StrokeColor = new SKColor(el.Color ?? 0xFF000000),
             StrokeWidth = el.StrokeWidth ?? 0f,
+        },
+        "path" => new PathElement
+        {
+            Id = el.Id,
+            Color = new SKColor(el.Color ?? 0xFF000000),
+            Contours =
+            [
+                .. (el.Contours ?? []).Select(values => new PenPath(
+                    [
+                        .. values.Chunk(6).Where(a => a.Length == 6).Select(a => new PenAnchor(
+                            new SKPoint(a[0], a[1]), new SKPoint(a[2], a[3]), new SKPoint(a[4], a[5]))),
+                    ],
+                    Closed: true, Finished: true)),
+            ],
         },
         _ => throw new InvalidDataException($"未知物件類型：{el.Type}"),
     };

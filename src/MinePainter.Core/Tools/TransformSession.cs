@@ -41,6 +41,15 @@ public sealed class TransformSession : IDisposable
                 return IsQuadChanged ? text.Deformed(QuadGeometry.QuadToQuad(_quadStart, _quad)) : text;
             return text;
         }
+        // 輪廓物件沒有「輸出端變形」這回事：透視／彎曲直接烙進點座標
+        if (IsMeshMode && item.MeshStartElements != null &&
+            item.MeshStartElements.TryGetValue(start.Id, out var pathStart) && pathStart is PathElement path)
+        {
+            if (_warp is { } warp) return IsWarpChanged ? path.Mapped(warp.MapPoint) : path;
+            if (_quad != null && _quadStart != null)
+                return IsQuadChanged ? path.Mapped(QuadGeometry.QuadToQuad(_quadStart, _quad).MapPoint) : path;
+            return path;
+        }
         if (_stripDeform && start is TextElement t) start = t.WithoutDeform();
         return start.TransformedBy(m, sx, sy, DeltaRotation);
     }

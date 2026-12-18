@@ -93,6 +93,24 @@ public partial class MainWindow
         });
 
     /// <summary>
+    /// 文字轉為路徑：本層文字換成可拉節點的輪廓（單一步 undo），並直接切到節點工具 ——
+    /// 會按這個就是要拉字形（使用者 2026-12-19：做縮圖要拉字體的筆畫）。
+    /// </summary>
+    private void OnTextToPathClicked(object? sender, RoutedEventArgs e) =>
+        RunCommand(s =>
+        {
+            if (s.Document.ActiveLayer is not RasterLayer layer ||
+                VectorCommands.TextToPath(s.Document, s.History, layer) == 0)
+            {
+                Toasts.Show("這個圖層沒有文字可以轉成路徑");
+                return;
+            }
+            s.SelectedElement = null; // 文字的選取框不能還掛著
+            SelectTool("node");
+            Toasts.Show("已轉為路徑：框選錨點再拖曳就能拉字形（不能再改字，Ctrl+Z 可復原）");
+        });
+
+    /// <summary>
     /// 分離選取的文字：正在畫布上編輯文字、且框選了一段 → 先落地這次編輯，再把那一段拆成獨立圖層
     /// （前／中／後收進一個群組，像素位置不變）。
     /// 這是我們對「一段文字多種樣式」的作法：不做混合樣式，改用分開的圖層各自調（使用者 2026-09-06 明示）。

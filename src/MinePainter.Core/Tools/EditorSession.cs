@@ -188,6 +188,21 @@ public sealed partial class EditorSession : IDisposable
 
     private volatile Vectors.PenPath? _penPath;
 
+    /// <summary>節點工具的畫面狀態（render thread 直接讀）。只有節點工具作用中、且作用中圖層有輪廓物件時非 null。</summary>
+    public NodeEdit? NodeEdit
+    {
+        get => _nodeEdit;
+        set => _nodeEdit = value;
+    }
+
+    private volatile NodeEdit? _nodeEdit;
+
+    /// <summary>節點工具作用中時，把它的畫面狀態重新對上文件（換圖層、undo／redo 之後）。</summary>
+    private void SyncNodeEdit()
+    {
+        if (ReferenceEquals(_activeTool, Node)) Node.Sync(this);
+    }
+
     /// <summary>
     /// 依目前狀態重算把手框。改變選取／選中物件的路徑會自動呼叫；
     /// 拖曳浮動內容時因為改的是 FloatingSelection 內部的 TargetRect，需要手動呼叫一次。
@@ -463,6 +478,7 @@ public sealed partial class EditorSession : IDisposable
     public TextTool Text { get; }
     public ShapeTool Shape { get; }
     public PenTool Pen { get; }
+    public NodeTool Node { get; }
     public SkinHeadTool SkinHead { get; }
 
     /// <summary>
@@ -482,6 +498,8 @@ public sealed partial class EditorSession : IDisposable
             _activeTool = value;
             // 手勢旗標不跨工具（拖到一半被切走時放開事件收不到，框會永遠藏著）
             if (changed) _selectionGestureActive = false;
+            // 節點的錨點只在節點工具下顯示
+            if (ReferenceEquals(value, Node)) Node.Sync(this); else NodeEdit = null;
             // 「收掉的框」跨工具維持收著：使用者已經明示不要那個框了，
             // 去畫個筆刷再切回來又冒出來只會覺得自己白清了。要它回來就點一下圖層內容。
             RefreshSelectionHandles(); // 圖層內容框只在移動工具下顯示，切工具要重算
@@ -530,6 +548,8 @@ public sealed partial class EditorSession : IDisposable
         Text = new TextTool();
         Shape = new ShapeTool();
         Pen = new PenTool();
+        Node = new NodeTool();
+        History.Changed += SyncNodeEdit;
         SkinHead = new SkinHeadTool();
         ActiveTool = Brush;
     }
@@ -570,6 +590,7 @@ public sealed partial class EditorSession : IDisposable
     {
         DropSelectionOnTextLayer();
         LayerFrameDismissed = false;
+        SyncNodeEdit();
     }
 
     public void Dispose()

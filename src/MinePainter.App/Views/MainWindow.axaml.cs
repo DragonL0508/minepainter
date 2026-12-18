@@ -573,6 +573,7 @@ public partial class MainWindow : Window
             "text" => session.Text,
             "shape" or "line" => session.Shape,
             "pen" => session.Pen,
+            "node" => session.Node,
             "skinhead" => session.SkinHead,
             _ => session.Brush,
         };

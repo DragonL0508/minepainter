@@ -697,13 +697,40 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
 
         if (_showPenPath && _session.PenPath is { IsEmpty: false } pen)
             DrawPenPath(canvas, pen, screenPx);
+
+        if (_session.NodeEdit is { } node)
+            DrawNodeEdit(canvas, node, screenPx);
+    }
+
+    /// <summary>節點工具：每條輪廓照鋼筆路徑的樣子畫（選中的錨點實心），再疊上框選矩形。</summary>
+    private static void DrawNodeEdit(SKCanvas canvas, Core.Tools.NodeEdit node, float screenPx)
+    {
+        for (var c = 0; c < node.Element.Contours.Length; c++)
+        {
+            var index = c;
+            var contour = node.Element.Contours[c];
+            if (node.Active is { } active && active.Contour == c) contour = contour.WithActive(active.Anchor);
+            DrawPenPath(canvas, contour, screenPx, i => node.Selected.Contains((index, i)));
+        }
+
+        if (node.Marquee is { } marquee)
+        {
+            using var dash = SKPathEffect.CreateDash([4f * screenPx, 4f * screenPx], 0);
+            using var paint = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke, StrokeWidth = screenPx,
+                Color = new SKColor(0x2A, 0x9D, 0xF4), PathEffect = dash, IsAntialias = true,
+            };
+            canvas.DrawRect(marquee, paint);
+        }
     }
 
     /// <summary>
     /// 鋼筆工作路徑：曲線（白底＋主題藍雙層，任何底色都看得見）、錨點方塊（選中＝實心）、
     /// 選中錨點的把手（細線＋小圓）。全部維持螢幕固定大小。
     /// </summary>
-    private static void DrawPenPath(SKCanvas canvas, Core.Vectors.PenPath pen, float screenPx)
+    private static void DrawPenPath(SKCanvas canvas, Core.Vectors.PenPath pen, float screenPx,
+        Func<int, bool>? selected = null)
     {
         var accent = new SKColor(0x2A, 0x9D, 0xF4);
         using var curve = pen.ToSKPath();
@@ -746,7 +773,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         {
             var p = pen.Anchors[i].Point;
             var box = SKRect.Create(p.X - hs, p.Y - hs, hs * 2, hs * 2);
-            canvas.DrawRect(box, i == pen.Active ? fillActive : fill);
+            canvas.DrawRect(box, i == pen.Active || selected?.Invoke(i) == true ? fillActive : fill);
             canvas.DrawRect(box, over);
         }
 

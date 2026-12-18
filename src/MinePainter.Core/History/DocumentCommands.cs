@@ -40,6 +40,9 @@ public static class DocumentCommands
                 // 物件跟著搬位置（文字本身不旋轉，維持可讀）
                 foreach (var element in layer.Elements.ToList())
                 {
+                    // 輪廓是形狀不是字：整個跟著轉／翻
+                    if (element is PathElement path)
+                        layer.ReplaceElement(path.Mapped(q => GeometryTransform.MapForward(op, q, srcSize)));
                     if (element is not TextElement text) continue;
                     var p = GeometryTransform.MapForward(op, text.Position, srcSize);
                     layer.ReplaceElement(text with { Position = p });
@@ -177,10 +180,7 @@ public static class DocumentCommands
                             layer.SetPixelSource(source);
                         }
                         foreach (var element in layer.Elements.ToList())
-                        {
-                            if (element is TextElement text)
-                                layer.ReplaceElement(text.Translated(rect.Left, rect.Top));
-                        }
+                            layer.ReplaceElement(element.Translated(rect.Left, rect.Top));
                         layer.ElementCache.MarkAllDirty();
                     }
                     d.SetSize(oldSize.Width, oldSize.Height);
@@ -226,10 +226,7 @@ public static class DocumentCommands
         layer.ReplaceSurface(cropped, disposeOld: false); // 舊的留給 undo
         layer.Offset = SKPointI.Empty;
         foreach (var element in layer.Elements.ToList())
-        {
-            if (element is TextElement text)
-                layer.ReplaceElement(text.Translated(-rect.Left, -rect.Top));
-        }
+            layer.ReplaceElement(element.Translated(-rect.Left, -rect.Top));
         layer.ElementCache.MarkAllDirty();
 
         if (source == null) return;

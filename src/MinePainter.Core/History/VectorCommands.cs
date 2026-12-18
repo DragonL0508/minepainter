@@ -96,6 +96,33 @@ public static class VectorCommands
     }
 
     /// <summary>
+    /// 文字轉為路徑：本層的文字物件換成同位置的輪廓物件（<see cref="TextElement.ToOutline"/>），一步 undo。
+    /// 之後不能再改字，換來節點工具能拉每一個點。回傳轉了幾個（0＝這層沒有可轉的文字）。
+    /// </summary>
+    public static int TextToPath(Document doc, HistoryManager history, RasterLayer layer)
+    {
+        var changes = new List<(TextElement Before, PathElement After)>();
+        lock (doc.SyncRoot)
+        {
+            foreach (var text in layer.Elements.OfType<TextElement>().ToList())
+                if (text.ToOutline() is { } outline) changes.Add((text, outline));
+            foreach (var (_, after) in changes) layer.ReplaceElement(after);
+        }
+        if (changes.Count == 0) return 0;
+
+        history.Push(new ActionHistoryEntry("文字轉為路徑", doc.Bounds,
+            undo: _ =>
+            {
+                foreach (var (before, _) in changes) layer.ReplaceElement(before);
+            },
+            redo: _ =>
+            {
+                foreach (var (_, after) in changes) layer.ReplaceElement(after);
+            }));
+        return changes.Count;
+    }
+
+    /// <summary>
     /// 「建立時未進 history」的新元素（文字單擊建立）落地：
     /// 以最終內容替換（若 UI 尚未套用），並補單一步 undo（undo = 整個元素消失）。
     /// </summary>

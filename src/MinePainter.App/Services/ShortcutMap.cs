@@ -76,6 +76,7 @@ public static class ShortcutMap
         new("layer.duplicate", "圖層", "複製圖層", new KeyGesture(Key.D, KeyModifiers.Control | KeyModifiers.Shift)),
         new("layer.mergeDown", "圖層", "向下合併", new KeyGesture(Key.M, KeyModifiers.Control)),
         new("layer.flattenText", "圖層", "圖層文字平面化", null),
+        new("layer.textToPath", "圖層", "文字轉為路徑", null),
         new("layer.import", "圖層", "從檔案匯入圖層", null),
         new("layer.flipH", "圖層", "水平翻轉圖層", null),
         new("layer.flipV", "圖層", "垂直翻轉圖層", null),
@@ -118,6 +119,7 @@ public static class ShortcutMap
         new("tool.shape", "工具", "形狀", new KeyGesture(Key.O)),
         new("tool.line", "工具", "直線", new KeyGesture(Key.U)),
         new("tool.pen", "工具", "鋼筆", new KeyGesture(Key.P)),
+        new("tool.node", "工具", "節點", new KeyGesture(Key.A)),
         new("tool.skinhead", "工具", "玩家頭像", null),
         new("pen.removeLastPoint", "工具", "鋼筆：退回上一個錨點", new KeyGesture(Key.Back)),
 
