@@ -16,7 +16,6 @@ internal sealed class PsdByteReader
     }
 
     public int Position { get; set; }
-    public int Remaining => _data.Length - Position;
 
     public byte Byte() => _data[Take(1)];
     public ushort UInt16() => BinaryPrimitives.ReadUInt16BigEndian(_data.AsSpan(Take(2)));

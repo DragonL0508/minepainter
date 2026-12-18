@@ -667,12 +667,16 @@ public static class LayerCommands
             var tileDoc = new SKRectI(
                 tileRect.Left + target.Offset.X, tileRect.Top + target.Offset.Y,
                 tileRect.Right + target.Offset.X, tileRect.Bottom + target.Offset.Y);
-            var touched = source.Surface.Tiles.Keys.Any(s =>
+            // 落在這格上的來源 tile（最多 4 格）；全掃的話兩張 4K 滿版圖層合併是六萬多次建圖，都在鎖內
+            var srcTiles = new List<(TileIndex Idx, Tile Tile)>(4);
+            foreach (var s in TileIndex.CoveringRect(new SKRectI(
+                         tileDoc.Left - source.Offset.X, tileDoc.Top - source.Offset.Y,
+                         tileDoc.Right - source.Offset.X, tileDoc.Bottom - source.Offset.Y)))
             {
-                var r = s.ToPixelRect();
-                return new SKRectI(r.Left + source.Offset.X, r.Top + source.Offset.Y,
-                    r.Right + source.Offset.X, r.Bottom + source.Offset.Y).IntersectsWith(tileDoc);
-            }) || sourceElements.Concat(targetElements).Any(el => el.Bounds.IntersectsWith(tileDoc));
+                if (source.Surface.GetTileForRead(s) is { } st) srcTiles.Add((s, st));
+            }
+            var touched = srcTiles.Count > 0
+                || sourceElements.Concat(targetElements).Any(el => el.Bounds.IntersectsWith(tileDoc));
             if (!touched) continue; // 沒東西落在這格：別建空 tile（會白進 undo）
 
             var tile = target.Surface.GetTileForWrite(idx);
@@ -697,7 +701,7 @@ public static class LayerCommands
                 drawInto.Translate(-tileRect.Left - target.Offset.X, -tileRect.Top - target.Offset.Y);   // 與 canvas 同一套座標
             }
             else canvas.SaveLayer(paint);
-            foreach (var (srcIdx, srcTile) in source.Surface.Tiles)
+            foreach (var (srcIdx, srcTile) in srcTiles)
             {
                 var srcRect = srcIdx.ToPixelRect();
                 using var pixmap = srcTile.AsPixmap();

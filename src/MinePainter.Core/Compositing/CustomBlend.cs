@@ -46,8 +46,7 @@ public static class CustomBlend
                 fixed (uint* bp = backdrop)
                 fixed (uint* sp = source)
                 {
-                    using var snapshot = surface.Snapshot();
-                    if (!snapshot.ReadPixels(info, (IntPtr)bp, target.Width * 4, target.Left, target.Top)) return;
+                    if (!surface.ReadPixels(info, (IntPtr)bp, target.Width * 4, target.Left, target.Top)) return;
                     if (!src.ReadPixels(info, (IntPtr)sp, target.Width * 4, target.Left - x, target.Top - y)) return;
                 }
             }

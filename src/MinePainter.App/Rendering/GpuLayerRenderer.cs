@@ -77,9 +77,6 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
     /// <summary>診斷／測試：上一幀貼了幾張 LOD 貼圖（一張抵 2^L×2^L 格）。</summary>
     public int LastLodTiles { get; private set; }
 
-    /// <summary>診斷／測試：上一幀有幾個文字物件是貼快照畫的（見 <see cref="RotatedTextCache"/>）。</summary>
-    public int LastCachedTextDraws { get; private set; }
-
     /// <summary>
     /// 依檢視縮放比選 LOD 階：scale ≤ 1/2^L 就用第 L 階，最高 <see cref="MaxLodLevel"/> 階。
     ///
@@ -126,7 +123,6 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         if (!CanHandle(session)) return false;
         LastTiles = 0;
         LastLodTiles = 0;
-        LastCachedTextDraws = 0;
         LastSourceCopies = 0;
         LastLodBuilds = 0;
         _frame++;
@@ -291,7 +287,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         var isolate = !group.IsPassThrough || group.Opacity < 1f || group.BlendMode != BlendMode.Normal;
         if (isolate)
         {
-            using var paint = LayerPaint(group, null);
+            using var paint = LayerPaint(group);
             canvas.SaveLayer(paint);
         }
         DrawGroup(canvas, session, group, visibleDoc);
@@ -317,7 +313,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
                       (strokeHere && stroke.IsEraser);
         if (isolate)
         {
-            using var paint = plain ? new SKPaint() : LayerPaint(raster, null);
+            using var paint = plain ? new SKPaint() : LayerPaint(raster);
             canvas.SaveLayer(paint);
         }
 
@@ -344,11 +340,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
             foreach (var element in raster.Elements)
             {
                 if (raster.IsElementHidden(element.Id)) continue;
-                if (gesture && element is TextElement text && _rotatedText.TryDraw(canvas, text))
-                {
-                    LastCachedTextDraws++;
-                    continue;
-                }
+                if (gesture && element is TextElement text && _rotatedText.TryDraw(canvas, text)) continue;
                 element.Render(canvas);
             }
         }
@@ -406,11 +398,10 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         }
     }
 
-    private SKPaint LayerPaint(LayerNode node, SKImageFilter? filter) => new()
+    private SKPaint LayerPaint(LayerNode node) => new()
     {
         Color = new SKColor(255, 255, 255, (byte)(node.Opacity * 255)),
         BlendMode = node.BlendMode.ToSkia(),
-        ImageFilter = filter,
     };
 
     private void DrawTiles(SKCanvas canvas, RasterLayer raster, TileSurface surface, SKRectI visibleDoc, float opacity)

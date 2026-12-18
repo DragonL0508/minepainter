@@ -20,24 +20,6 @@ public sealed class DropFilesDialog : ModalDialog
 
     public DropFilesDialog(IReadOnlyList<string> names, bool canAddLayers) : base("拖入的檔案", 400)
     {
-        Button Make(string text, Choice choice, bool primary = false, bool enabled = true)
-        {
-            var b = new Button
-            {
-                Content = text,
-                Padding = new Avalonia.Thickness(14, 6),
-                FontSize = 12,
-                IsEnabled = enabled,
-            };
-            if (primary) b.Classes.Add("accent");
-            b.Click += (_, _) =>
-            {
-                Result = choice;
-                Close();
-            };
-            return b;
-        }
-
         var shown = names.Count <= 4 ? names : names.Take(3).Append($"…共 {names.Count} 個檔案").ToList();
         var body = new StackPanel
         {
@@ -62,10 +44,12 @@ public sealed class DropFilesDialog : ModalDialog
             },
         };
 
+        var addLayers = MakeButton("加入圖層", () => Result = Choice.AddLayers);
+        addLayers.IsEnabled = canAddLayers;
         SetBody(body, ButtonRow(
-            Make("開啟", Choice.Open, primary: true),
-            Make("加入圖層", Choice.AddLayers, enabled: canAddLayers),
-            Make("取消", Choice.Cancel)));
+            MakeButton("開啟", () => Result = Choice.Open, primary: true),
+            addLayers,
+            MakeButton("取消", () => Result = Choice.Cancel)));
     }
 
     /// <summary>Enter = 開啟。</summary>

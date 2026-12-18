@@ -74,13 +74,15 @@ public static class HardEdgeCut
         {
             if (bin[start] == 0 || label[start] != 0) continue;
             current++;
+            // 成員只有「面積不到 minArea 要丟掉」時才用得到：主體動輒幾百萬像素，不必整座記下來
             var members = new List<int>();
+            var area = 0;
             stack.Push(start);
             label[start] = current;
             while (stack.Count > 0)
             {
                 var i = stack.Pop();
-                members.Add(i);
+                if (area++ < minArea) members.Add(i);
                 var x = i % w;
                 var y = i / w;
                 if (x > 0 && bin[i - 1] != 0 && label[i - 1] == 0) { label[i - 1] = current; stack.Push(i - 1); }
@@ -88,7 +90,7 @@ public static class HardEdgeCut
                 if (y > 0 && bin[i - w] != 0 && label[i - w] == 0) { label[i - w] = current; stack.Push(i - w); }
                 if (y < h - 1 && bin[i + w] != 0 && label[i + w] == 0) { label[i + w] = current; stack.Push(i + w); }
             }
-            if (members.Count < minArea)
+            if (area < minArea)
                 foreach (var i in members) bin[i] = 0;
         }
     }
@@ -100,16 +102,19 @@ public static class HardEdgeCut
         for (var i = 0; i < a.Length; i++) a[i] = bin[i] / 255f;
         for (var pass = 0; pass < 2; pass++)
         {
+            var src = a;
             var tmp = new float[a.Length];
-            for (var y = 0; y < h; y++)
-            for (var x = 0; x < w; x++)
+            Parallel.For(0, h, y =>
             {
-                var sum = 0f;
-                for (var dy = -1; dy <= 1; dy++)
-                for (var dx = -1; dx <= 1; dx++)
-                    sum += a[Math.Clamp(y + dy, 0, h - 1) * w + Math.Clamp(x + dx, 0, w - 1)];
-                tmp[y * w + x] = sum / 9f;
-            }
+                for (var x = 0; x < w; x++)
+                {
+                    var sum = 0f;
+                    for (var dy = -1; dy <= 1; dy++)
+                    for (var dx = -1; dx <= 1; dx++)
+                        sum += src[Math.Clamp(y + dy, 0, h - 1) * w + Math.Clamp(x + dx, 0, w - 1)];
+                    tmp[y * w + x] = sum / 9f;
+                }
+            });
             a = tmp;
         }
         // 兩次方框模糊後直邊的過渡約 5 格寬；乘回去讓過渡回到一格內（磨圓的是角，直邊不動）

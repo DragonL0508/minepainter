@@ -44,8 +44,6 @@ public sealed record CurvesAdjustment : IAdjustment
             (a, v) => ((CurvesAdjustment)a) with { MasterCurve = v[0] }),
     ];
 
-    public string[] ChannelNames => Mode == ModeRgb ? ["紅", "綠", "藍"] : ["亮度"];
-
     public CurvesAdjustment WithMode(int mode)
     {
         mode = mode == ModeRgb ? ModeRgb : ModeLuminosity;

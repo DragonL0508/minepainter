@@ -26,12 +26,6 @@ public static class QuadGeometry
         return q.Length == 0 ? SKRect.Empty : new SKRect(l, t, r, b);
     }
 
-    public static SKPoint Center(ReadOnlySpan<SKPoint> q)
-    {
-        var b = Bounds(q);
-        return new SKPoint(b.MidX, b.MidY);
-    }
-
     /// <summary>邊把手位置（4=上 5=右 6=下 7=左 的中點）。</summary>
     public static SKPoint[] EdgeMidpoints(ReadOnlySpan<SKPoint> q) =>
     [

@@ -191,18 +191,22 @@ public static class GuidedFilter
         // 引導 I（直接色 0..1）與輸入 p，先縮小（區塊平均）
         var Ir = new float[n]; var Ig = new float[n]; var Ib = new float[n]; var P = new float[n];
         var cnt = new int[n];
-        for (var y = 0; y < height; y++)
+        // 每個粗格只屬於一個 sy：列與列不共用累加器，格內累加順序（y、x 遞增）不變
+        Parallel.For(0, sh, sy =>
         {
-            var sy = y / s;
-            for (var x = 0; x < width; x++)
+            var yEnd = Math.Min(height, (sy + 1) * s);
+            for (var y = sy * s; y < yEnd; y++)
             {
-                var i = sy * sw + x / s;
-                Unpremul(src[y * width + x], out var rr, out var gg, out var bb);
-                Ir[i] += rr; Ig[i] += gg; Ib[i] += bb;
-                P[i] += mask[y * width + x] / 255f;
-                cnt[i]++;
+                for (var x = 0; x < width; x++)
+                {
+                    var i = sy * sw + x / s;
+                    Unpremul(src[y * width + x], out var rr, out var gg, out var bb);
+                    Ir[i] += rr; Ig[i] += gg; Ib[i] += bb;
+                    P[i] += mask[y * width + x] / 255f;
+                    cnt[i]++;
+                }
             }
-        }
+        });
         for (var i = 0; i < n; i++)
         {
             var c = Math.Max(1, cnt[i]);

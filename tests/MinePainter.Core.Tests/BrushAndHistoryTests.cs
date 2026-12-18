@@ -158,6 +158,30 @@ public class BrushAndHistoryTests
     }
 
     [Fact]
+    public void 對角線筆劃只動畫到的格_外接矩形裡沒畫到的格不複製也不進undo()
+    {
+        using var session = NewSession(1024, 1024);
+        session.Foreground = new SKColor(0, 0, 255);
+        session.Brush.Settings.Radius = 4;
+        session.Brush.Settings.Hardness = 1f;
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        var corner = new TileIndex(3, 0); // 在筆劃外接矩形裡，但筆劃沒經過
+        var cornerBefore = layer.Surface.GetTileForRead(corner);
+
+        PaintStroke(session, new SKPoint(20, 20), new SKPoint(1000, 1000));
+
+        Assert.Equal(new SKColor(0, 0, 255), GetLayerPixel(layer, 500, 500));
+        Assert.True(ReferenceEquals(cornerBefore, layer.Surface.GetTileForRead(corner)),
+            "沒被畫到的格被換了實體：每一筆都會整格複製外接矩形裡所有的格，還全部記進 undo");
+        Assert.Equal(SKColors.White, GetLayerPixel(layer, 900, 100));
+
+        session.Undo();
+        Assert.Equal(SKColors.White, GetLayerPixel(layer, 500, 500));
+        session.Redo();
+        Assert.Equal(new SKColor(0, 0, 255), GetLayerPixel(layer, 500, 500));
+    }
+
+    [Fact]
     public void BrushDoesNotPaintOutsideCanvas()
     {
         // 文件 300×300 不是 tile(256) 的整數倍：最後一排 tile 涵蓋到 512，

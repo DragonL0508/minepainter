@@ -32,10 +32,6 @@ internal static class ScreenColorSampler
         }
     }
 
-    /// <summary>滑鼠左鍵目前是否按著（給「點一下進入吸色模式、再點一下取色」用）。</summary>
-    public static bool IsLeftButtonDown() =>
-        IsSupported && (GetAsyncKeyState(0x01) & 0x8000) != 0;
-
     /// <summary>Esc 目前是否按著（取消吸色模式）。</summary>
     public static bool IsEscapeDown() =>
         IsSupported && (GetAsyncKeyState(0x1B) & 0x8000) != 0;

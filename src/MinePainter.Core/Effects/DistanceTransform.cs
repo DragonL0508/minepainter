@@ -88,17 +88,19 @@ internal static class DistanceTransform
         var d = new float[w * h];
         var docLeft = ctx.Region.Left - pad;
         var docTop = ctx.Region.Top - pad;
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
+        ParallelFor(0, h, y =>
         {
-            var dx = docLeft + x;
-            var dy = docTop + y;
-            var outside = dx < 0 || dy < 0 || dx >= ctx.DocSize.Width || dy >= ctx.DocSize.Height;
-            var p = outside
-                ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
-                : ctx.SrcOrTransparent(x - pad, y - pad);
-            d[y * w + x] = SeedFromCoverage(255 - A(p)); // 種子 = 透明程度
-        }
+            for (var x = 0; x < w; x++)
+            {
+                var dx = docLeft + x;
+                var dy = docTop + y;
+                var outside = dx < 0 || dy < 0 || dx >= ctx.DocSize.Width || dy >= ctx.DocSize.Height;
+                var p = outside
+                    ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
+                    : ctx.SrcOrTransparent(x - pad, y - pad);
+                d[y * w + x] = SeedFromCoverage(255 - A(p)); // 種子 = 透明程度
+            }
+        });
         Propagate(d, w, h);
         return d;
     }

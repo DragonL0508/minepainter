@@ -129,8 +129,10 @@ public partial class LayersPanel : UserControl
         _refreshQueued = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            _refreshQueued = false;
-            Refresh();
+            // 排隊期間已經有人明確 Refresh() 過（RunCommand 等）＝列與縮圖都是新的，不必整份再畫一次
+            //（50 層的文件光縮圖就二十幾毫秒）；屬性視窗照舊再同步一次，時序不變
+            if (_refreshQueued) Refresh();
+            else _propsWindow?.SyncFromModel();
         });
     }
 
@@ -154,6 +156,7 @@ public partial class LayersPanel : UserControl
     /// </summary>
     public void Refresh()
     {
+        _refreshQueued = false; // 要在讀模型之前清：之後才發生的變動會重新排隊，不會漏刷
         var session = _session;
         _suppressUiEvents = true;
 

@@ -11,9 +11,6 @@ internal sealed class GradientRamp
     private readonly bool _radial;
     private readonly SKColor[] _lut = new SKColor[257];
 
-    public GradientRamp(SKRectI box, float angleDeg, bool radial, SKColor start, SKColor end)
-        : this(box, angleDeg, radial, GradientStops.Two(start, end)) { }
-
     public GradientRamp(SKRectI box, float angleDeg, bool radial, GradientStops stops)
     {
         var bw = Math.Max(1, box.Width);

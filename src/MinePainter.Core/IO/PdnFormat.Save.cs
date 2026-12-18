@@ -469,17 +469,29 @@ public static partial class PdnFormat
         WriteUInt32BigEndian(stream, ChunkSize);
 
         var count = (data.Length + ChunkSize - 1) / ChunkSize;
+        // 每塊各自 gzip、互不相干：平行壓，照編號順序寫（位元組與逐塊壓完全一樣）
+        var chunks = new MemoryStream[count];
+        try
+        {
+            Parallel.For(0, count, i =>
+            {
+                var offset = i * ChunkSize;
+                var length = Math.Min(ChunkSize, data.Length - offset);
+                var compressed = new MemoryStream();
+                using (var gzip = new GZipStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+                    gzip.Write(data, offset, length);
+                chunks[i] = compressed;
+            });
+        }
+        catch (AggregateException ex) when (ex.InnerException != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+        }
         for (var i = 0; i < count; i++)
         {
-            var offset = i * ChunkSize;
-            var length = Math.Min(ChunkSize, data.Length - offset);
-            var compressed = new MemoryStream();
-            using (var gzip = new GZipStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
-                gzip.Write(data, offset, length);
-
             WriteUInt32BigEndian(stream, (uint)i);
-            WriteUInt32BigEndian(stream, (uint)compressed.Length);
-            compressed.WriteTo(stream);
+            WriteUInt32BigEndian(stream, (uint)chunks[i].Length);
+            chunks[i].WriteTo(stream);
         }
     }
 

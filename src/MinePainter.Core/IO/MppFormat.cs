@@ -254,24 +254,40 @@ public static class MppFormat
                     JsonSerializer.Serialize(manifestStream, manifest, JsonOptions);
                 }
 
+                // PNG 編碼是存檔的大頭，各層互不相干（快照與 SKImage 都不可變）：一批一批平行編，
+                // 編好的照原順序寫進 ZIP —— 檔案內容與逐層編完全一樣。
+                var jobs = new List<(string Entry, long Bytes, Func<SKData> Encode)>(rasters.Count + sources.Count);
                 foreach (var (entry, snapshot, bounds) in rasters)
-                {
-                    // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
-                    using (var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open())
-                    {
-                        EncodeSnapshotPng(snapshot, bounds, stream);
-                    }
-                    Step();
-                }
-
+                    jobs.Add((entry, (long)bounds.Width * bounds.Height * 4, () => EncodeSnapshotPng(snapshot, bounds)));
                 foreach (var (entry, image) in sources)
+                    jobs.Add((entry, (long)image.Width * image.Height * 4, () => image.Encode(SKEncodedImageFormat.Png, 100)));
+
+                // 一批幾層：核心數的一半（自動備份會在使用者作畫時跑），且同時攤開的點陣圖不超過約 1 GB
+                var largest = jobs.Count == 0 ? 1 : Math.Max(1, jobs.Max(j => j.Bytes));
+                var batchSize = (int)Math.Clamp((1L << 30) / largest, 1, Math.Max(1, Environment.ProcessorCount / 2));
+                for (var first = 0; first < jobs.Count; first += batchSize)
                 {
-                    using (var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open())
+                    var start = first;
+                    var batch = new SKData[Math.Min(batchSize, jobs.Count - start)];
+                    try
                     {
-                        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-                        data.SaveTo(stream);
+                        Parallel.For(0, batch.Length, i => batch[i] = jobs[start + i].Encode());
                     }
-                    Step();
+                    catch (AggregateException ex) when (ex.InnerException != null)
+                    {
+                        // 呼叫端（存檔失敗的訊息）看到的仍是原本的例外
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                    }
+                    for (var i = 0; i < batch.Length; i++)
+                    {
+                        // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
+                        using (var data = batch[i])
+                        using (var stream = zip.CreateEntry(jobs[start + i].Entry, CompressionLevel.NoCompression).Open())
+                        {
+                            data.SaveTo(stream);
+                        }
+                        Step();
+                    }
                 }
 
                 foreach (var (entry, alpha, bounds) in masks)
@@ -484,7 +500,7 @@ public static class MppFormat
         _ => throw new NotSupportedException($"未知向量元素：{el.GetType().Name}"),
     };
 
-    private static void EncodeSnapshotPng(TileSnapshot snapshot, SKRectI bounds, Stream output)
+    private static SKData EncodeSnapshotPng(TileSnapshot snapshot, SKRectI bounds)
     {
         var info = new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
         using var bitmap = new SKBitmap(info);
@@ -500,9 +516,8 @@ public static class MppFormat
                 canvas.DrawImage(img, tileRect.Left - bounds.Left, tileRect.Top - bounds.Top);
             }
         }
-        using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, 100)
+        return bitmap.Encode(SKEncodedImageFormat.Png, 100)
             ?? throw new InvalidOperationException("PNG 編碼失敗。");
-        encoded.SaveTo(output);
     }
 
     private static void WriteThumbnail(ZipArchive zip, SKImage composite)
@@ -600,7 +615,7 @@ public static class MppFormat
                 if (bitmap == null || bitmap.Width != bounds.Width || bitmap.Height != bounds.Height)
                     throw new InvalidDataException("Invalid layer mask dimensions.");
                 for (var y = 0; y < bounds.Height; y++)
-                for (var x = 0; x < bounds.Width; x++) alpha[y * bounds.Width + x] = bitmap.GetPixel(x, y).Alpha;
+                    ReadAlphaRow(bitmap, y, alpha.AsSpan(y * bounds.Width, bounds.Width));
             }
             return new LayerMask(bounds, alpha, node.GroupMaskDefault)
             {
@@ -720,8 +735,8 @@ public static class MppFormat
 
             using var decoded = SKBitmap.Decode(ms)
                 ?? throw new InvalidDataException($"像素資料解碼失敗：{node.PixelsEntry}");
-            using var converted = EnsureBgraPremul(decoded);
-            using var pixmap = converted.PeekPixels();
+            using var converted = ConvertIfNotBgraPremul(decoded);
+            using var pixmap = (converted ?? decoded).PeekPixels();
             layer.Surface.CopyFrom(pixmap, new SKPointI(l, t));
         }
         else if (BuildPixelSource(node, zip) is { } source)
@@ -759,8 +774,8 @@ public static class MppFormat
         ms.Position = 0;
         using var decoded = SKBitmap.Decode(ms);
         if (decoded == null) return null;
-        using var converted = EnsureBgraPremul(decoded);
-        var image = SKImage.FromBitmap(converted);
+        using var converted = ConvertIfNotBgraPremul(decoded);
+        var image = SKImage.FromBitmap(converted ?? decoded);
         if (image == null) return null;
 
         var matrix = new SKMatrix(a, b, c, d, e, f, g, h, i);
@@ -848,12 +863,14 @@ public static class MppFormat
         var mask = new MaskSurface();
         var w = Math.Min(decoded.Width, bounds.Width);
         var h = Math.Min(decoded.Height, bounds.Height);
+        var row = new byte[Math.Max(0, w)];
         for (var y = 0; y < h; y++)
         {
             var docY = bounds.Top + y;
+            ReadAlphaRow(decoded, y, row);
             for (var x = 0; x < w; x++)
             {
-                var a = decoded.GetPixel(x, y).Alpha;
+                var a = row[x];
                 if (a == 0) continue;
                 var docX = bounds.Left + x;
                 var idx = TileIndex.FromPixel(docX, docY);
@@ -863,6 +880,20 @@ public static class MppFormat
         }
         mask.ExtendBounds(bounds);
         return mask;
+    }
+
+    /// <summary>解碼後點陣圖第 y 列的 alpha。8888 直接抄第 4 個位元組；其他色彩型別（灰階 PNG…）才逐像素問 Skia。</summary>
+    private static void ReadAlphaRow(SKBitmap bitmap, int y, Span<byte> into)
+    {
+        if (bitmap.ColorType is SKColorType.Bgra8888 or SKColorType.Rgba8888)
+        {
+            var row = bitmap.GetPixelSpan().Slice(y * bitmap.RowBytes, into.Length * 4);
+            for (var x = 0; x < into.Length; x++) into[x] = row[x * 4 + 3];
+        }
+        else
+        {
+            for (var x = 0; x < into.Length; x++) into[x] = bitmap.GetPixel(x, y).Alpha;
+        }
     }
 
     private static float[] MatrixToArray(SKMatrix m) =>
@@ -978,10 +1009,11 @@ public static class MppFormat
             }
             : null;
 
-    private static SKBitmap EnsureBgraPremul(SKBitmap source)
+    /// <summary>不是 BGRA premul 才轉一份新的（呼叫端 Dispose）；已經是就回 null、直接用原本那張，不多複製整層。</summary>
+    private static SKBitmap? ConvertIfNotBgraPremul(SKBitmap source)
     {
         if (source.ColorType == SKColorType.Bgra8888 && source.AlphaType == SKAlphaType.Premul)
-            return source.Copy(); // 統一擁有權（caller dispose）
+            return null;
 
         var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
         var converted = new SKBitmap(info);

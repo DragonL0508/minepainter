@@ -31,7 +31,6 @@ public sealed class EffectContext
 
     public SKSizeI DocSize { get; }
     public SKColor PrimaryColor { get; init; } = SKColors.Black;
-    public SKColor SecondaryColor { get; init; } = SKColors.White;
     public CancellationToken Cancellation { get; init; }
 
     /// <summary>

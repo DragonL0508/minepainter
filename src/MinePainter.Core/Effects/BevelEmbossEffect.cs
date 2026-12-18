@@ -83,7 +83,7 @@ public sealed record BevelEmbossEffect : IEffect
         var h = ctx.Height + pad * 2;
 
         var height = HeightField(ctx, pad, size);
-        if (soften > 0) height = BoxBlur(BoxBlur(height, w, h, soften), w, h, soften);
+        if (soften > 0) height = DistanceTransform.BoxBlur(DistanceTransform.BoxBlur(height, w, h, soften), w, h, soften);
 
         // 光源向量（螢幕座標 y 往下）：方位角逆時針、高度角抬起
         var az = ctx.FollowedAngleCcw(Angle, RelativeToObject) * MathF.PI / 180f;
@@ -172,34 +172,4 @@ public sealed record BevelEmbossEffect : IEffect
     }
 
     private static float Ramp(float distance, int size) => Math.Clamp((distance + 0.5f) / size, 0f, 1f);
-
-    /// <summary>可分離的方框模糊（邊界取最近值）。</summary>
-    private static float[] BoxBlur(float[] src, int w, int h, int r)
-    {
-        var tmp = new float[w * h];
-        var dst = new float[w * h];
-        var inv = 1f / (2 * r + 1);
-        for (var y = 0; y < h; y++)
-        {
-            var row = y * w;
-            float sum = 0;
-            for (var k = -r; k <= r; k++) sum += src[row + Math.Clamp(k, 0, w - 1)];
-            for (var x = 0; x < w; x++)
-            {
-                tmp[row + x] = sum * inv;
-                sum += src[row + Math.Clamp(x + r + 1, 0, w - 1)] - src[row + Math.Clamp(x - r, 0, w - 1)];
-            }
-        }
-        for (var x = 0; x < w; x++)
-        {
-            float sum = 0;
-            for (var k = -r; k <= r; k++) sum += tmp[Math.Clamp(k, 0, h - 1) * w + x];
-            for (var y = 0; y < h; y++)
-            {
-                dst[y * w + x] = sum * inv;
-                sum += tmp[Math.Clamp(y + r + 1, 0, h - 1) * w + x] - tmp[Math.Clamp(y - r, 0, h - 1) * w + x];
-            }
-        }
-        return dst;
-    }
 }

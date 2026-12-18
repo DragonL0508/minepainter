@@ -136,9 +136,6 @@ public sealed record TextElement : VectorElement
     /// <summary>沒有變形時的 doc 外框（透視／彎曲前；離線算繪文字用）。</summary>
     internal SKRect UndeformedPaddedBounds => MapLocalToDoc(PaddedLocalBounds);
 
-    /// <summary>套用透視／彎曲前的框（把手／對齊用的「使用者看到的框」，變形前版本）。</summary>
-    public SKRect UndeformedFrameBounds => MapLocalToDoc(MeasureInkBounds() ?? LocalBounds);
-
     /// <summary>輸出端再疊一個 doc→doc 單應矩陣（變形框的透視）。</summary>
     public TextElement Deformed(SKMatrix h) => this with { Deform = (Deform ?? TextDeform.None).Then(h) };
 

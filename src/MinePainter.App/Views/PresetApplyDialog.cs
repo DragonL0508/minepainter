@@ -20,23 +20,6 @@ public sealed class PresetApplyDialog : ModalDialog
 
     public PresetApplyDialog(string presetName, string layerName, IReadOnlyList<string> existingEffects) : base("套用預設集", 400)
     {
-        Button Make(string text, Choice choice, bool primary = false)
-        {
-            var b = new Button
-            {
-                Content = text,
-                Padding = new Avalonia.Thickness(14, 6),
-                FontSize = 12,
-            };
-            if (primary) b.Classes.Add("accent");
-            b.Click += (_, _) =>
-            {
-                Result = choice;
-                Close();
-            };
-            return b;
-        }
-
         var shown = existingEffects.Count <= 5
             ? string.Join("、", existingEffects)
             : string.Join("、", existingEffects.Take(4)) + $"…共 {existingEffects.Count} 道";
@@ -62,9 +45,9 @@ public sealed class PresetApplyDialog : ModalDialog
         };
 
         SetBody(body, ButtonRow(
-            Make("覆蓋", Choice.Replace, primary: true),
-            Make("疊加", Choice.Append),
-            Make("取消", Choice.Cancel)));
+            MakeButton("覆蓋", () => Result = Choice.Replace, primary: true),
+            MakeButton("疊加", () => Result = Choice.Append),
+            MakeButton("取消", () => Result = Choice.Cancel)));
     }
 
     /// <summary>Enter = 覆蓋。</summary>

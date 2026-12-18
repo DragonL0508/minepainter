@@ -103,18 +103,6 @@ public static class FontCatalog
         Avalonia.Threading.Dispatcher.UIThread.Post(Step, Avalonia.Threading.DispatcherPriority.Background);
     }
 
-    /// <summary>最接近指定字重的索引（清單不可為空）。</summary>
-    public static int ClosestIndex(FontStyleOption[] options, int weight)
-    {
-        var best = 0;
-        for (var i = 1; i < options.Length; i++)
-        {
-            if (Math.Abs(options[i].Weight - weight) < Math.Abs(options[best].Weight - weight))
-                best = i;
-        }
-        return best;
-    }
-
     /// <summary>
     /// 某些字型 Avalonia 建不出 GlyphTypeface（變數字型集合、名稱含 # 等），直接指定
     /// FontFamily 會在排版時 crash —— 先探測，失敗就退回預設字面（Skia 渲染端自己會 fallback）。

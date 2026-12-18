@@ -426,7 +426,7 @@ public sealed unsafe partial class GpuLayerRenderer
         }
         else
         {
-            using var paint = LayerPaint(group, null);
+            using var paint = LayerPaint(group);
             DrawPsdDeviceImage(target.Canvas, content, paint);
         }
         ReleaseScratch(isolated);

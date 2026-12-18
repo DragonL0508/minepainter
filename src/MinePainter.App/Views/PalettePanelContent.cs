@@ -31,6 +31,7 @@ public sealed class PalettePanelContent : UserControl
     private readonly Button[] _recentButtons = new Button[Columns];
     private bool _suppress;
     private SKColor _color = SKColors.Black;
+    private SKColor? _synced; // 上次整組（含色輪）對齊到的顏色；null＝色輪／明度是使用者拖的，還沒對回去
 
     public event Action<SKColor>? ColorSelected;
 
@@ -327,11 +328,18 @@ public sealed class PalettePanelContent : UserControl
     }
 
     /// <summary>外部（滴管等）同步顏色進來，不回發事件。</summary>
-    public void SetColor(SKColor color) => SetColorInternal(color, notify: false);
+    public void SetColor(SKColor color)
+    {
+        // 畫一筆的全程每次指標移動都會進來：顏色沒變、控制項也都還對齊時，整組重設只是讓色輪白畫、
+        // 色塊的過場一直重啟。色輪剛被拖過（_synced == null）或 Hex 框打到一半時照舊對回去。
+        if (_synced == color && _hex.Text == $"{color.Red:X2}{color.Green:X2}{color.Blue:X2}") return;
+        SetColorInternal(color, notify: false);
+    }
 
     private void SetColorInternal(SKColor color, bool notify, bool syncWheel = true)
     {
         _color = color;
+        _synced = syncWheel ? color : null;
         _suppress = true;
         _r.Value = color.Red;
         _g.Value = color.Green;

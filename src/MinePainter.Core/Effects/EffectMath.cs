@@ -233,9 +233,6 @@ public static class EffectMath
         /// <summary>0..1（不含 1）。</summary>
         public float NextFloat() => (Next() & 0xFFFFFF) / 16777216f;
 
-        /// <summary>-1..1。</summary>
-        public float NextSigned() => NextFloat() * 2f - 1f;
-
         /// <summary>近似常態（Box–Muller 的簡化：三個均勻和）。</summary>
         public float NextGaussian() => (NextFloat() + NextFloat() + NextFloat() - 1.5f) * 2f;
     }

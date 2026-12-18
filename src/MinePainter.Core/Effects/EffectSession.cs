@@ -44,30 +44,13 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
             _regionDoc = SKRectI.Intersect(selection?.Bounds ?? doc.Bounds, doc.Bounds);
             if (_regionDoc.Width <= 0 || _regionDoc.Height <= 0) _regionDoc = SKRectI.Empty;
             _regionLayer = ToLayer(_regionDoc);
-            _selectionMask = selection != null && !IsEmpty ? BuildSelectionMask(selection, _regionDoc) : null;
+            _selectionMask = selection != null && !IsEmpty ? LayerEffectRenderer.ReadMask(selection.Mask, _regionDoc, SKPointI.Empty) : null;
         }
     }
 
     private SKRectI ToLayer(SKRectI doc) => new(
         doc.Left - _layer.Offset.X, doc.Top - _layer.Offset.Y,
         doc.Right - _layer.Offset.X, doc.Bottom - _layer.Offset.Y);
-
-    private static byte[] BuildSelectionMask(SelectionMask selection, SKRectI region)
-    {
-        var mask = new byte[region.Width * region.Height];
-        foreach (var (idx, tile) in selection.Mask.Tiles)
-        {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, region);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                Array.Copy(tile.Alpha, (y - tileRect.Top) * MaskTile.Size + (inter.Left - tileRect.Left),
-                    mask, (y - region.Top) * region.Width + (inter.Left - region.Left), inter.Width);
-            }
-        }
-        return mask;
-    }
 
     /// <summary>建立渲染上下文（來源依 margin 從快照讀出並快取）。可在背景執行緒呼叫。</summary>
     public EffectContext CreateContext(IEffect effect, CancellationToken ct = default)
@@ -103,7 +86,6 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
         return new EffectContext(_regionDoc, srcDoc, pixels, new SKSizeI(doc.Width, doc.Height))
         {
             PrimaryColor = _session.Foreground,
-            SecondaryColor = SKColors.White,
             Cancellation = ct,
         };
     }
@@ -168,6 +150,13 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
                 {
                     var rowLocal = (y - _regionLayer.Top) * w;
                     var tileRow = (y - tileRect.Top) * Tile.Size;
+                    if (_selectionMask == null)
+                    {
+                        // 沒有選取＝整列照搬（這段持有 SyncRoot，愈短愈好）
+                        dst.AsSpan(rowLocal + (inter.Left - _regionLayer.Left), inter.Width)
+                            .CopyTo(new Span<uint>(dstPtr + tileRow + (inter.Left - tileRect.Left), inter.Width));
+                        continue;
+                    }
                     for (var x = inter.Left; x < inter.Right; x++)
                     {
                         var local = rowLocal + (x - _regionLayer.Left);

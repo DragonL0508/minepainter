@@ -18,6 +18,10 @@ public sealed class PointPicker : Control
 {
     private enum DragMode { None, Center, Inner, Outer }
 
+    // 指標每動一下都會指定游標：共用實例，同一個就不觸發屬性變更
+    private static readonly Cursor RingCursor = new(StandardCursorType.SizeAll);
+    private static readonly Cursor CrossCursor = new(StandardCursorType.Cross);
+
     /// <summary>圈邊多少像素內算抓到圈（十字附近永遠是搬中心）。</summary>
     private const double RingGrab = 7;
 
@@ -64,7 +68,7 @@ public sealed class PointPicker : Control
     public PointPicker()
     {
         Height = 120;
-        Cursor = new Cursor(StandardCursorType.Cross);
+        Cursor = CrossCursor;
     }
 
     private Rect Frame
@@ -248,7 +252,7 @@ public sealed class PointPicker : Control
         {
             // 游標提示：圈上是移動箭頭，其他地方是十字
             var onRing = HitTest(e.GetPosition(this)) != DragMode.Center;
-            Cursor = new Cursor(onRing ? StandardCursorType.SizeAll : StandardCursorType.Cross);
+            Cursor = onRing ? RingCursor : CrossCursor;
             return;
         }
         if (_drag == DragMode.Center) Apply(e.GetPosition(this), notify: true);

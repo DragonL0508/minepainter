@@ -15,6 +15,13 @@ internal static class DiscBlur
 
         const int bandH = 64;
         var stride = w + 1;
+        // 每一帶都把用到的列整段重寫，所以四塊緩衝共用就好：
+        // 每帶各 new 一次的話，4K、半徑 50 一次渲染要配置三百多 MB 的 LOH
+        var bandRows = Math.Min(h, bandH) + 2 * r;
+        var pb = new int[bandRows * stride];
+        var pg = new int[bandRows * stride];
+        var pr = new int[bandRows * stride];
+        var pa = new int[bandRows * stride];
         for (var y0 = 0; y0 < h; y0 += bandH)
         {
             ct.ThrowIfCancellationRequested();
@@ -22,10 +29,6 @@ internal static class DiscBlur
             var rowsFrom = y0 - r;
             var rowsTo = y1 + r;
             var rows = rowsTo - rowsFrom;
-            var pb = new int[rows * stride];
-            var pg = new int[rows * stride];
-            var pr = new int[rows * stride];
-            var pa = new int[rows * stride];
 
             Parallel.For(0, rows, new ParallelOptions { CancellationToken = ct }, i =>
             {

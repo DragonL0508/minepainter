@@ -318,19 +318,6 @@ public sealed class NewDocumentWindow : ModalDialog
             "隨時可以用「影像 → 轉成完整解析度」切回一般模式。";
     }
 
-    private static Control LabeledRow(string label, Control control)
-    {
-        var text = new TextBlock
-        {
-            Text = label,
-            FontSize = 12,
-            Width = 52,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        DockPanel.SetDock(text, Dock.Left);
-        return new DockPanel { Children = { text, control } };
-    }
-
     private static Control Row(Control first, Control second) => new StackPanel
     {
         Orientation = Orientation.Horizontal,

@@ -424,7 +424,25 @@ public static partial class PsdFormat
     {
         // 負數：合成影像的第一個多出來的通道是透明度
         info.I16(-layers.Count);
-        var channelData = new List<byte[]>();
+
+        // 通道壓縮彼此獨立、佔匯出大半時間：先平行壓完，下面照原順序取用
+        var jobs = new List<(byte[] Samples, SKRectI Rect)>();
+        foreach (var layer in layers)
+        {
+            foreach (var (id, samples) in layer.Channels)
+                jobs.Add((samples, id == -2 && layer.Mask != null ? layer.Mask.Bounds : layer.Rect));
+        }
+        var channelData = new byte[jobs.Count][];
+        try
+        {
+            Parallel.For(0, jobs.Count, i =>
+                channelData[i] = EncodeChannel(jobs[i].Samples, jobs[i].Rect.Width, jobs[i].Rect.Height, psb));
+        }
+        catch (AggregateException ex) when (ex.InnerException != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+        }
+        var next = 0;
 
         foreach (var layer in layers)
         {
@@ -434,13 +452,10 @@ public static partial class PsdFormat
             info.I32(layer.Rect.Right);
 
             info.U16(layer.Channels.Count);
-            foreach (var (id, samples) in layer.Channels)
+            foreach (var (id, _) in layer.Channels)
             {
-                var channelRect = id == -2 && layer.Mask != null ? layer.Mask.Bounds : layer.Rect;
-                var encoded = EncodeChannel(samples, channelRect.Width, channelRect.Height, psb);
                 info.I16(id);
-                info.LengthField(encoded.Length, psb);
-                channelData.Add(encoded);
+                info.LengthField(channelData[next++].Length, psb);
             }
 
             info.Ascii("8BIM");

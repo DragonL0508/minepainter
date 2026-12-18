@@ -398,7 +398,6 @@ public partial class MainWindow
             return;
         }
 
-        var hasText = SelectedText != null;
         _frameResetButton.IsEnabled = session.CanResetTransform;
         _frameResetButton.Opacity = _frameResetButton.IsEnabled ? 1.0 : 0.4;
         _frameSplitButton.IsVisible = _canvasEditBox is { } editBox && editBox.SelectionStart != editBox.SelectionEnd;

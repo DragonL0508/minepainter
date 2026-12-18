@@ -207,10 +207,6 @@ public sealed class Compositor : IDisposable
         if (_cache.TryGetValue(idx, out image))
         {
             if (image != null) _touch[idx] = Interlocked.Increment(ref _touchClock);
-            lock (_dirtyGate)
-            {
-                if (!_dirty.ContainsKey(idx)) return true;
-            }
             return true; // dirty 但有舊圖：先給舊圖，新圖合成完會通知
         }
 

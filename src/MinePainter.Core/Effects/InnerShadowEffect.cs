@@ -66,13 +66,16 @@ public sealed record InnerShadowEffect : IEffect
 
         // 位移後的形狀（畫布外／來源外視為透明）
         var shifted = new byte[w * h];
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
+        var source = ctx.Src;
+        Parallel.For(0, h, y =>
         {
-            var sx = x - ox;
-            var sy = y - oy;
-            shifted[y * w + x] = (uint)sx < (uint)w && (uint)sy < (uint)h ? (byte)A(ctx.Src[sy * w + sx]) : (byte)0;
-        }
+            for (var x = 0; x < w; x++)
+            {
+                var sx = x - ox;
+                var sy = y - oy;
+                shifted[y * w + x] = (uint)sx < (uint)w && (uint)sy < (uint)h ? (byte)A(source[sy * w + sx]) : (byte)0;
+            }
+        });
         if (choke > 0) shifted = Erode(shifted, w, h, choke);
 
         // 陰影 = 原形狀 ∧ ¬位移形狀，上色後模糊
@@ -112,30 +115,34 @@ public sealed record InnerShadowEffect : IEffect
     {
         var tmp = new byte[w * h];
         var dst = new byte[w * h];
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
+        Parallel.For(0, h, y =>
         {
-            byte m = 255;
-            for (var i = -r; i <= r; i++)
+            for (var x = 0; x < w; x++)
             {
-                var xx = x + i;
-                var v = (uint)xx < (uint)w ? alpha[y * w + xx] : (byte)0;
-                if (v < m) m = v;
+                byte m = 255;
+                for (var i = -r; i <= r; i++)
+                {
+                    var xx = x + i;
+                    var v = (uint)xx < (uint)w ? alpha[y * w + xx] : (byte)0;
+                    if (v < m) m = v;
+                }
+                tmp[y * w + x] = m;
             }
-            tmp[y * w + x] = m;
-        }
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
+        });
+        Parallel.For(0, h, y =>
         {
-            byte m = 255;
-            for (var i = -r; i <= r; i++)
+            for (var x = 0; x < w; x++)
             {
-                var yy = y + i;
-                var v = (uint)yy < (uint)h ? tmp[yy * w + x] : (byte)0;
-                if (v < m) m = v;
+                byte m = 255;
+                for (var i = -r; i <= r; i++)
+                {
+                    var yy = y + i;
+                    var v = (uint)yy < (uint)h ? tmp[yy * w + x] : (byte)0;
+                    if (v < m) m = v;
+                }
+                dst[y * w + x] = m;
             }
-            dst[y * w + x] = m;
-        }
+        });
         return dst;
     }
 }

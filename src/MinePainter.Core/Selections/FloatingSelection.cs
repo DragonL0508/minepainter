@@ -154,25 +154,7 @@ public sealed class FloatingSelection : IDisposable
         SKImage? originalPixels = null)
     {
         var docBounds = selection.Bounds;
-        if (docBounds.Width <= 0 || docBounds.Height <= 0) return null;
-
-        var info = new SKImageInfo(docBounds.Width, docBounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        if (surface == null) return null;
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Transparent);
-
-        // 1) 先把圖層像素畫進來（doc 座標 → 影像座標）
-        canvas.Save();
-        canvas.Translate(-docBounds.Left, -docBounds.Top);
-        DrawLayerPixels(layer, canvas, docBounds);
-        canvas.Restore();
-
-        // 2) 以選取遮罩裁切（DstIn：只留選取內）
-        ApplySelectionMask(selection, canvas, docBounds);
-        canvas.Flush();
-
-        var lifted = surface.Snapshot();
+        var lifted = RenderSelected(layer, selection); // 1) 圖層像素 2) 以選取遮罩裁切
         if (lifted == null) return null;
 
         // 續接：呼叫端手上有「落地前的原始像素」（上一輪縮放落地、中間沒動別的）——
@@ -298,20 +280,23 @@ public sealed class FloatingSelection : IDisposable
     /// <summary>受影響的 doc 範圍（原位置 ∪ 目前位置）。</summary>
     public SKRectI AffectedBounds => SKRectI.Union(SourceBounds, TargetBounds);
 
-    internal static void DrawLayerPixels(RasterLayer layer, SKCanvas canvas, SKRectI docRect)
-    {
-        var layerRect = new SKRectI(
-            docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
-            docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
+    internal static void DrawLayerPixels(RasterLayer layer, SKCanvas canvas, SKRectI docRect) =>
+        DrawSurface(layer.Surface, layer.Offset, canvas, docRect);
 
-        foreach (var idx in TileIndex.CoveringRect(layerRect))
+    /// <summary>把一張表面（位移 <paramref name="offset"/>）落在 <paramref name="docRect"/> 內的 tile 畫到 canvas（doc 座標）。</summary>
+    internal static void DrawSurface(TileSurface source, SKPointI offset, SKCanvas canvas, SKRectI docRect)
+    {
+        var rect = new SKRectI(
+            docRect.Left - offset.X, docRect.Top - offset.Y,
+            docRect.Right - offset.X, docRect.Bottom - offset.Y);
+        foreach (var idx in TileIndex.CoveringRect(rect))
         {
-            var tile = layer.Surface.GetTileForRead(idx);
+            var tile = source.GetTileForRead(idx);
             if (tile == null) continue;
             using var pixmap = tile.AsPixmap();
             using var img = SKImage.FromPixels(pixmap);
             var tileRect = idx.ToPixelRect();
-            canvas.DrawImage(img, tileRect.Left + layer.Offset.X, tileRect.Top + layer.Offset.Y);
+            canvas.DrawImage(img, tileRect.Left + offset.X, tileRect.Top + offset.Y);
         }
     }
 
@@ -375,7 +360,9 @@ public sealed class FloatingSelection : IDisposable
             var tileRect = layerIdx.ToPixelRect();
             canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
 
-            foreach (var (maskIdx, maskTile) in selection.Mask.Tiles)
+            var tileDoc = SKRectI.Create(
+                tileRect.Left + layer.Offset.X, tileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
+            foreach (var (maskIdx, maskTile) in selection.Mask.TilesIn(tileDoc))
             {
                 var maskRect = maskIdx.ToPixelRect();
                 fixed (byte* ptr = maskTile.Alpha)

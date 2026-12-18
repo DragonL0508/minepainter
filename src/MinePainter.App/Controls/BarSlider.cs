@@ -196,7 +196,7 @@ public sealed class BarSlider : Control
         // 白底黑字：落在填滿區內的字畫黑色；未填滿區維持主題文字色
         //（深色主題的底條是深色，黑字會看不見）—— 同一段字各畫一次、以填滿邊界互補裁切
         var value = new FormattedText(
-            Value.ToString(Decimals > 0 ? "F" + Decimals : "0") + Suffix,
+            FormatValue(Value),
             System.Globalization.CultureInfo.CurrentCulture,
             FlowDirection.LeftToRight,
             Typeface.Default,

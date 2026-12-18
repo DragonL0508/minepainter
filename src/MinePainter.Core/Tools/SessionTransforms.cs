@@ -74,22 +74,10 @@ internal sealed class SessionTransforms(EditorSession session)
         switch (target)
         {
             case RasterLayer r: layers.Add(r); break;
-            case GroupLayer g: CollectRasters(g, layers); break;
+            case GroupLayer g: layers.AddRange(DocumentCommands.RasterLayers(g)); break;
             default: return null;
         }
         return layers;
-
-        static void CollectRasters(GroupLayer group, List<RasterLayer> into)
-        {
-            foreach (var child in group.Children)
-            {
-                switch (child)
-                {
-                    case RasterLayer r: into.Add(r); break;
-                    case GroupLayer g: CollectRasters(g, into); break;
-                }
-            }
-        }
     }
 
     /// <summary>

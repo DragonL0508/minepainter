@@ -183,7 +183,7 @@ internal sealed class PsdLayerStyle
     }
 
     /// <summary>Photoshop 漸層：色節點位置 0..4096；透明度節點另存（Trns），這裡只取顏色。</summary>
-    private static GradientStops? ReadStops(PsdDescriptor grad, bool reverse)
+    internal static GradientStops? ReadStops(PsdDescriptor grad, bool reverse)
     {
         var colors = grad.List("Clrs");
         if (colors == null) return null;

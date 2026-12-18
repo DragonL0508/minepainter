@@ -293,40 +293,6 @@ public partial class MainWindow
     private double _stressMaxMs;
     private int _gc0, _gc2;
 
-    // ---- 整窗 layout 計時（MINEPAINTER_DEBUG_PERF 用；根節點的 Measure/Arrange 就是整棵樹）----
-    private static readonly bool PerfEnabled = Environment.GetEnvironmentVariable("MINEPAINTER_DEBUG_PERF") is { Length: > 0 };
-    private double _measureMs, _arrangeMs, _measureMax;
-    private int _measureCount;
-
-    protected override Size MeasureOverride(Size availableSize)
-    {
-        if (!PerfEnabled) return base.MeasureOverride(availableSize);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = base.MeasureOverride(availableSize);
-        var ms = sw.Elapsed.TotalMilliseconds;
-        _measureMs += ms;
-        _measureMax = Math.Max(_measureMax, ms);
-        _measureCount++;
-        return r;
-    }
-
-    protected override Size ArrangeOverride(Size finalSize)
-    {
-        if (!PerfEnabled) return base.ArrangeOverride(finalSize);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = base.ArrangeOverride(finalSize);
-        _arrangeMs += sw.Elapsed.TotalMilliseconds;
-        return r;
-    }
-
-    private string TakeLayoutPerf()
-    {
-        var text = $"measure={_measureMs:F0}ms/{_measureCount}x(max {_measureMax:F0}) arrange={_arrangeMs:F0}ms";
-        _measureMs = _arrangeMs = _measureMax = 0;
-        _measureCount = 0;
-        return text;
-    }
-
     /// <summary>MINEPAINTER_DEBUG_PERF 有設時，把一段流程各步的毫秒寫進同一個記錄檔（沒設就全是空操作）。</summary>
     private static class PerfTrace
     {

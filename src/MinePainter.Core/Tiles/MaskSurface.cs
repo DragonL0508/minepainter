@@ -38,6 +38,18 @@ public sealed class MaskSurface
     public IReadOnlyDictionary<TileIndex, MaskTile> Tiles => _tiles;
 
     /// <summary>
+    /// 與矩形（doc 座標）相交的遮罩格。把遮罩蓋到某一格圖層 tile 上時用這個，不要掃 <see cref="Tiles"/>：
+    /// 一格 256×256 最多跨 4 格遮罩，全掃的話「圖層格數 × 遮罩格數」在 4K 全選是六萬多次建圖。
+    /// </summary>
+    public IEnumerable<KeyValuePair<TileIndex, MaskTile>> TilesIn(SKRectI rect)
+    {
+        foreach (var idx in TileIndex.CoveringRect(rect))
+        {
+            if (_tiles.TryGetValue(idx, out var tile)) yield return new(idx, tile);
+        }
+    }
+
+    /// <summary>
     /// 以「取大值」把 dab 遮罩蓋上（wash 語意：同筆劃重疊不會加深）。
     /// dab 為 dabW×dabH 的 8-bit 覆蓋度，左上角放在 topLeft（doc 座標）。
     /// clip 非 null 時逐像素乘上其覆蓋度（選取遮罩裁切）。

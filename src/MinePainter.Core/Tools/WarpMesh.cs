@@ -44,13 +44,6 @@ public sealed record WarpMesh(SKPoint[] Points, SKRect Frame)
         }
     }
 
-    public WarpMesh WithPoint(int index, SKPoint p)
-    {
-        var next = (SKPoint[])Points.Clone();
-        next[index] = p;
-        return this with { Points = next };
-    }
-
     /// <summary>
     /// 拖控制點：角點帶著它的兩個切線把手一起走（PS 行為），其他點各自獨立。
     /// 一律從起始網格換算（不累積）。

@@ -74,15 +74,10 @@ public sealed class TileSurface : IDisposable
 
             for (var y = 0; y < Tile.Size; y++)
             {
-                var row = p + y * Tile.Size;
-                int rowLeft = -1, rowRight = -1;
-                for (var x = 0; x < Tile.Size; x++)
-                {
-                    if (row[x] == 0) continue; // premultiplied：全零 = 全透明
-                    if (rowLeft < 0) rowLeft = x;
-                    rowRight = x;
-                }
+                var row = new ReadOnlySpan<uint>(p + y * Tile.Size, Tile.Size);
+                var rowLeft = row.IndexOfAnyExcept(0u); // premultiplied：全零 = 全透明
                 if (rowLeft < 0) continue;
+                var rowRight = row.LastIndexOfAnyExcept(0u);
 
                 l = Math.Min(l, origin.Left + rowLeft);
                 r = Math.Max(r, origin.Left + rowRight + 1);

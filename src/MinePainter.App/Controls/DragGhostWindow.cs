@@ -155,7 +155,6 @@ public sealed class DragGhostWindow : Window
 
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x20;
-    private const int WsExLayered = 0x80000;
     private const int WsExNoActivate = 0x08000000;
     private const int WsExToolWindow = 0x80;
 
@@ -167,7 +166,6 @@ public sealed class DragGhostWindow : Window
             var style = GetWindowLongPtr(handle.Handle, GwlExStyle).ToInt64();
             // 殘影固定偏在游標右下 14px，游標不會壓到它，不需要 WS_EX_LAYERED 那套穿透（會讓 DWM 合成的透明視窗畫不出來）
             style |= WsExTransparent | WsExNoActivate | WsExToolWindow;
-            _ = WsExLayered;
             SetWindowLongPtr(handle.Handle, GwlExStyle, new IntPtr(style));
         }
         catch (Exception)

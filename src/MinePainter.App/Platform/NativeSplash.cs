@@ -62,7 +62,6 @@ internal static unsafe class NativeSplash
     private static Thread? _thread;
     private static int _state; // 0 = 顯示中, 1 = 要求退場, 2 = 立刻銷毀
     private static int _holdMs = MinShowMs;
-    private static readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static readonly TaskCompletionSource _fadeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static WndProcDelegate? _wndProc; // 防止 delegate 被 GC
 
@@ -72,7 +71,6 @@ internal static unsafe class NativeSplash
         if (!OperatingSystem.IsWindows())
         {
             _fadeStarted.TrySetResult();
-            _closed.TrySetResult();
             return;
         }
         // 開發驗證用：MINEPAINTER_DEBUG_SPLASH_HOLD=<毫秒> 讓啟動畫面停久一點（截圖用）
@@ -89,9 +87,6 @@ internal static unsafe class NativeSplash
     /// <summary>退場動畫開始淡出的那一刻完成（主視窗在此時開始 Show，剛好在淡出結束時接上）。</summary>
     public static Task FadeOutStarted => _fadeStarted.Task;
 
-    /// <summary>視窗真正銷毀後完成。</summary>
-    public static Task Closed => _closed.Task;
-
     /// <summary>立刻銷毀（主視窗建構失敗時用，不播退場）。</summary>
     public static void Kill() => Interlocked.Exchange(ref _state, 2);
 
@@ -104,7 +99,6 @@ internal static unsafe class NativeSplash
         finally
         {
             _fadeStarted.TrySetResult();
-            _closed.TrySetResult();
         }
     }
 

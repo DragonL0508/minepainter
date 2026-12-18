@@ -50,10 +50,9 @@ public sealed class SelectionMask
     /// <summary>取 (x,y) 的選取覆蓋度（doc 座標）。</summary>
     public byte CoverageAt(int x, int y)
     {
+        // 逐像素被呼叫（裁切至選取、去背、還原筆刷）：格內位置＝低 8 位元（MaskTile.Size = 256，負座標也成立）
         var tile = Mask.GetForRead(TileIndex.FromPixel(x, y));
-        if (tile == null) return 0;
-        var rect = TileIndex.FromPixel(x, y).ToPixelRect();
-        return tile.Alpha[(y - rect.Top) * MaskTile.Size + (x - rect.Left)];
+        return tile == null ? (byte)0 : tile.Alpha[(y & (MaskTile.Size - 1)) * MaskTile.Size + (x & (MaskTile.Size - 1))];
     }
 
     /// <summary>

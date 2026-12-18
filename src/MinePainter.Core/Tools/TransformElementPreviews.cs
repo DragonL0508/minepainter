@@ -84,7 +84,7 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
             canvas.Translate(-region.Left, -region.Top);
-            if (withEffects) DrawDisplayTiles(layer, canvas, region);
+            if (withEffects) Selections.FloatingSelection.DrawSurface(layer.DisplaySurface, layer.EffectOffset, canvas, region);
             else foreach (var el in layer.Elements) el.Render(canvas);
             canvas.Flush();
 
@@ -105,24 +105,6 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
             bounds = bounds.IsEmpty ? b : SKRectI.Union(bounds, b);
         }
         return bounds;
-    }
-
-    /// <summary>把圖層的顯示用 tile（有效果堆疊時＝效果快取）畫到 canvas（doc 座標）。</summary>
-    private static void DrawDisplayTiles(RasterLayer layer, SKCanvas canvas, SKRectI docRect)
-    {
-        var surface = layer.DisplaySurface;
-        var layerRect = new SKRectI(
-            docRect.Left - layer.EffectOffset.X, docRect.Top - layer.EffectOffset.Y,
-            docRect.Right - layer.EffectOffset.X, docRect.Bottom - layer.EffectOffset.Y);
-        foreach (var idx in Tiles.TileIndex.CoveringRect(layerRect))
-        {
-            var tile = surface.GetTileForRead(idx);
-            if (tile == null) continue;
-            using var pixmap = tile.AsPixmap();
-            using var img = SKImage.FromPixels(pixmap);
-            var tileRect = idx.ToPixelRect();
-            canvas.DrawImage(img, tileRect.Left + layer.EffectOffset.X, tileRect.Top + layer.EffectOffset.Y);
-        }
     }
 
     /// <summary>

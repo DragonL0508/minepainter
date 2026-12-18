@@ -121,6 +121,38 @@ public abstract class ModalDialog : Window
         return b;
     }
 
+    /// <summary>選項型對話框的按鈕（樣式同上）：按下先記下選擇再關窗，不動 <see cref="Confirmed"/>。</summary>
+    protected Button MakeButton(string text, Action onClick, bool primary = false)
+    {
+        var b = new Button
+        {
+            Content = text,
+            Padding = new Thickness(14, 6),
+            FontSize = 12,
+        };
+        if (primary) b.Classes.Add("accent");
+        b.Click += (_, _) =>
+        {
+            onClick();
+            Close();
+        };
+        return b;
+    }
+
+    /// <summary>表單的一列：左邊固定寬的標籤、右邊控制項佔滿。</summary>
+    protected static Control LabeledRow(string label, Control control)
+    {
+        var text = new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            Width = 52,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(text, Dock.Left);
+        return new DockPanel { Children = { text, control } };
+    }
+
     protected static Control ButtonRow(params Button[] buttons)
     {
         var row = new StackPanel

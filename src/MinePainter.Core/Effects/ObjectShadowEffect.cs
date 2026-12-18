@@ -78,55 +78,66 @@ public sealed record ObjectShadowEffect : IEffect
         var w = ctx.SrcWidth;
         var h = ctx.SrcHeight;
         var alpha = new byte[w * h];
-        foreach (var (ox, oy) in ExtrusionOffsets(offsetX, offsetY, thickness))
+        var src = ctx.Src;
+        var offsets = ExtrusionOffsets(offsetX, offsetY, thickness);
+        // 每列只由一條執行緒寫（取最大值與位移的順序無關）：厚度大時是幾十趟整片掃描，單執行緒會卡
+        Parallel.For(0, h, y =>
         {
-            for (var y = 0; y < h; y++)
-            for (var x = 0; x < w; x++)
+            var row = y * w;
+            for (var k = 0; k < offsets.Count; k++)
             {
-                var sx = x - ox;
+                var (ox, oy) = offsets[k];
                 var sy = y - oy;
-                if ((uint)sx >= (uint)w || (uint)sy >= (uint)h) continue;
-                var a = (byte)A(ctx.Src[sy * w + sx]);
-                if (a > alpha[y * w + x]) alpha[y * w + x] = a;
+                if ((uint)sy >= (uint)h) continue;
+                var srcRow = sy * w - ox;
+                var x1 = Math.Min(w, w + ox);
+                for (var x = Math.Max(0, ox); x < x1; x++)
+                {
+                    var a = (byte)A(src[srcRow + x]);
+                    if (a > alpha[row + x]) alpha[row + x] = a;
+                }
             }
-        }
+        });
 
         if (spread > 0)
         {
             // 外擴：分離的最大值濾波（水平 + 垂直）
             var tmp = new byte[w * h];
-            for (var y = 0; y < h; y++)
-            for (var x = 0; x < w; x++)
+            Parallel.For(0, h, y =>
             {
-                byte m = 0;
-                for (var i = -spread; i <= spread; i++)
+                for (var x = 0; x < w; x++)
                 {
-                    var xx = x + i;
-                    if ((uint)xx >= (uint)w) continue;
-                    if (alpha[y * w + xx] > m) m = alpha[y * w + xx];
+                    byte m = 0;
+                    for (var i = -spread; i <= spread; i++)
+                    {
+                        var xx = x + i;
+                        if ((uint)xx >= (uint)w) continue;
+                        if (alpha[y * w + xx] > m) m = alpha[y * w + xx];
+                    }
+                    tmp[y * w + x] = m;
                 }
-                tmp[y * w + x] = m;
-            }
-            for (var y = 0; y < h; y++)
-            for (var x = 0; x < w; x++)
+            });
+            Parallel.For(0, h, y =>
             {
-                byte m = 0;
-                for (var i = -spread; i <= spread; i++)
+                for (var x = 0; x < w; x++)
                 {
-                    var yy = y + i;
-                    if ((uint)yy >= (uint)h) continue;
-                    if (tmp[yy * w + x] > m) m = tmp[yy * w + x];
+                    byte m = 0;
+                    for (var i = -spread; i <= spread; i++)
+                    {
+                        var yy = y + i;
+                        if ((uint)yy >= (uint)h) continue;
+                        if (tmp[yy * w + x] > m) m = tmp[yy * w + x];
+                    }
+                    alpha[y * w + x] = m;
                 }
-                alpha[y * w + x] = m;
-            }
+            });
         }
 
+        // 上色只看 alpha 這個 byte：256 格查表（lut[0] = 0 ＝ 沒有陰影）
+        var lut = new uint[256];
+        for (var a = 1; a < 256; a++) lut[a] = FromColor(color, (int)(a * opacity * color.Alpha / 255f));
         var result = new uint[w * h];
-        for (var i = 0; i < result.Length; i++)
-        {
-            if (alpha[i] == 0) continue;
-            result[i] = FromColor(color, (int)(alpha[i] * opacity * color.Alpha / 255f));
-        }
+        for (var i = 0; i < result.Length; i++) result[i] = lut[alpha[i]];
         if (blur > 0) result = GaussianBlur(result, w, h, blur, ctx.Cancellation);
         return result;
     }

@@ -610,12 +610,11 @@ public static class LayerEffectRenderer
             : 0f;
 
     /// <summary>
-    /// 效果堆疊的來源像素：點陣圖層＝基底像素＋這層的物件；群組＝整組合成起來的樣子。
+    /// 群組的效果堆疊來源像素＝整組合成起來的樣子（點陣圖層走 RasterEffectSource，不經過這裡）。
     /// 在 Document.SyncRoot 內呼叫。
     /// </summary>
     private static uint[] ReadSourceLocked(LayerNode layer, SKRectI rect, GroupPixelReader? groupReader)
     {
-        if (layer is RasterLayer raster) return ReadPixelsWithElements(raster, rect);
         if (layer is not GroupLayer group) return new uint[Math.Max(0, rect.Width * rect.Height)];
         // 沒給讀取器（烙印、預覽、測試直接呼叫）就用離線版：不含進行中的筆劃／浮動內容
         return (groupReader ?? Compositing.Compositor.StaticGroupSourceLocked)(group, rect);
@@ -832,7 +831,7 @@ public static class LayerEffectRenderer
     /// 把遮罩讀成圖層座標範圍的 byte 陣列。<paramref name="offset"/>＝圖層座標 → 遮罩座標的位移
     /// （<see cref="LayerEffect.MaskAnchor"/>：遮罩建立當時的圖層位移，不是現在的）。
     /// </summary>
-    private static byte[] ReadMask(MaskSurface mask, SKRectI layerRect, SKPointI offset)
+    internal static byte[] ReadMask(MaskSurface mask, SKRectI layerRect, SKPointI offset)
     {
         var result = new byte[layerRect.Width * layerRect.Height];
         var docRect = new SKRectI(layerRect.Left + offset.X, layerRect.Top + offset.Y,

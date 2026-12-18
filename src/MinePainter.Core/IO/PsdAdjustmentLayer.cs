@@ -283,17 +283,8 @@ internal static class PsdAdjustmentLayer
         var reader = new PsdByteReader(block);
         reader.UInt32();
         var desc = PsdDescriptor.Read(reader);
-        if (desc.Child("Grad") is not { } grad || grad.List("Clrs") is not { } colors) return null;
-        var reverse = desc.Bool("Rvrs") == true;
-        var stops = new List<GradientStop>();
-        foreach (var item in colors)
-        {
-            if (item is not PsdDescriptor stop || stop.Color("Clr ") is not { } color) continue;
-            var t = (float)Math.Clamp((stop.Number("Lctn") ?? 0) / 4096.0, 0, 1);
-            stops.Add(new GradientStop(reverse ? 1 - t : t, color));
-        }
-        if (stops.Count < 2) return null;
-        stops.Sort((a, b) => a.Position.CompareTo(b.Position));
-        return (new GradientStops(stops), (float)(desc.Number("Angl") ?? 90), desc.Enum("Type") == "Rdl");
+        if (desc.Child("Grad") is not { } grad
+            || PsdLayerStyle.ReadStops(grad, desc.Bool("Rvrs") == true) is not { } stops) return null;
+        return (stops, (float)(desc.Number("Angl") ?? 90), desc.Enum("Type") == "Rdl");
     }
 }

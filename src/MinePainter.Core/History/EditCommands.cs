@@ -124,7 +124,9 @@ public static class EditCommands
                 if (selection is { IsEmpty: false } mask)
                 {
                     // 用遮罩的覆蓋度當筆刷，軟邊界自然保留
-                    foreach (var (maskIdx, maskTile) in mask.Mask.Tiles)
+                    var tileDoc = SKRectI.Create(
+                        tileRect.Left + layer.Offset.X, tileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
+                    foreach (var (maskIdx, maskTile) in mask.Mask.TilesIn(tileDoc))
                     {
                         var maskRect = maskIdx.ToPixelRect();
                         if (!maskRect.IntersectsWith(docRect)) continue;

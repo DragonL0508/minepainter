@@ -8,8 +8,10 @@ public readonly record struct TileIndex(int X, int Y)
     /// <summary>此 tile 覆蓋的文件像素範圍。</summary>
     public SKRectI ToPixelRect() => SKRectI.Create(X * Tile.Size, Y * Tile.Size, Tile.Size, Tile.Size);
 
-    public static TileIndex FromPixel(int px, int py) =>
-        new((int)Math.Floor(px / (double)Tile.Size), (int)Math.Floor(py / (double)Tile.Size));
+    /// <summary>像素所在的格。算術右移對負數也等於 floor(px / 256)；這裡在逐像素路徑上，不走 double 除法。</summary>
+    public static TileIndex FromPixel(int px, int py) => new(px >> TileShift, py >> TileShift);
+
+    private const int TileShift = 8;
 
     /// <summary>枚舉與像素矩形相交的所有 tile 格。</summary>
     public static IEnumerable<TileIndex> CoveringRect(SKRectI rect)

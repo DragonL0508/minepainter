@@ -124,9 +124,6 @@ public sealed class RasterLayer : LayerNode, IDisposable
     /// <summary>物件層的 tile 快取（compositor 專用）。</summary>
     internal GroupCache ElementCache { get; } = new();
 
-    /// <summary>幾何操作後需要整層重畫。</summary>
-    internal void InvalidateElementCache() => ElementCache.MarkAllDirty();
-
     /// <summary>
     /// 暫時不渲染的物件（畫布內編輯 overlay 顯示期間避免重影）。
     /// 在 Document.SyncRoot 內設定。

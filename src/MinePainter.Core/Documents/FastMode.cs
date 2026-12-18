@@ -51,11 +51,4 @@ public static class FastMode
         var h = Math.Max(1, (int)Math.Round(height * scale));
         return (w, h);
     }
-
-    /// <summary>代理畫布相對專案解析度縮了多少（1 = 沒縮）。</summary>
-    public static double ProxyScale(int width, int height)
-    {
-        var (w, _) = ProxySize(width, height);
-        return width <= 0 ? 1 : w / (double)width;
-    }
 }

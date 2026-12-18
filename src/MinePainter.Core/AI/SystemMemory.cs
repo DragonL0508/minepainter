@@ -8,17 +8,6 @@ namespace MinePainter.Core.AI;
 /// </summary>
 public static class SystemMemory
 {
-    /// <summary>目前可用的實體記憶體；查不到回 0。</summary>
-    public static ulong AvailablePhysicalBytes
-    {
-        get
-        {
-            if (!OperatingSystem.IsWindows()) return 0;
-            var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-            return GlobalMemoryStatusEx(ref status) ? status.AvailPhys : 0;
-        }
-    }
-
     /// <summary>實體記憶體總量；查不到回 0。</summary>
     public static ulong TotalPhysicalBytes
     {

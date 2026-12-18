@@ -227,7 +227,7 @@ public sealed class MoveTool : ITool
                 _layer = single; // 單一圖層才有覆疊快路徑
                 break;
             case GroupLayer group:
-                CollectRasterLayers(group, _moveLayers);
+                _moveLayers.AddRange(History.DocumentCommands.RasterLayers(group));
                 _movingGroup = true;
                 break;
         }
@@ -258,18 +258,6 @@ public sealed class MoveTool : ITool
         _lastMoveDelta = SKPointI.Empty;
         _layerDetachTried = false;
         _mode = Mode.Layer;
-    }
-
-    private static void CollectRasterLayers(GroupLayer group, List<RasterLayer> into)
-    {
-        foreach (var child in group.Children)
-        {
-            switch (child)
-            {
-                case RasterLayer r: into.Add(r); break;
-                case GroupLayer g: CollectRasterLayers(g, into); break;
-            }
-        }
     }
 
     internal static IReadOnlyList<(LayerNode Layer, LayerMask Mask)> SnapshotMasks(LayerNode? root)
@@ -693,7 +681,7 @@ public sealed class MoveTool : ITool
         switch (doc.ActiveLayer)
         {
             case RasterLayer single: layers.Add(single); break;
-            case GroupLayer group: CollectRasterLayers(group, layers); break;
+            case GroupLayer group: layers.AddRange(History.DocumentCommands.RasterLayers(group)); break;
         }
         if (layers.Count == 0) return false;
 

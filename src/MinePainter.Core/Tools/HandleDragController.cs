@@ -32,6 +32,7 @@ public sealed class HandleDragController
     private int _corner;
     private SKRect _startRect;
     private SelectionMask? _startSelection;
+    private SKRect? _lastSelectionTarget; // 上一次算過的目標矩形（吸附到像素後常常連續好幾次都一樣）
     private float _transformPad; // 變形框顯示用的效果外擴量（TargetRect 本身不含）
     // 按下點與把手真正位置的差：把手有命中容差，開始變形時框也可能換一個（內容框 → 續接框），
     // 直接把角設到指標位置，內容會在第一步「跳一下」（2026-09-17 使用者回報）。整趟拖曳都扣掉它。
@@ -435,6 +436,7 @@ public sealed class HandleDragController
             _startRect = rect;
             SetGrab(p, rect, corner);
             _startSelection = selection;
+            _lastSelectionTarget = null;
             return true;
         }
 
@@ -498,6 +500,8 @@ public sealed class HandleDragController
             {
                 var target = SelectionMask.SnapToPixels(
                     MoveTool.ResizeRect(_startRect, _corner, Ungrab(p), keepAspect));
+                if (target == _lastSelectionTarget) break; // 同樣的輸入＝同樣的遮罩
+                _lastSelectionTarget = target;
                 var resized = _startSelection.TransformedTo(target, session.Document.Bounds);
                 if (resized != null)
                     session.Selection = resized; // 拖曳期間即時更新（不進 history）；把手框自動跟上
@@ -603,6 +607,4 @@ public sealed class HandleDragController
                 break;
         }
     }
-
-    private static SKRect ToRect(SKRectI r) => new(r.Left, r.Top, r.Right, r.Bottom);
 }

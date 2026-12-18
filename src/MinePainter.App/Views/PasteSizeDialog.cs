@@ -21,23 +21,6 @@ public sealed class PasteSizeDialog : ModalDialog
 
     public PasteSizeDialog(SKSizeI image, SKSizeI canvas) : base("貼上的影像大於畫布", 420)
     {
-        Button Make(string text, Choice choice, bool primary = false)
-        {
-            var b = new Button
-            {
-                Content = text,
-                Padding = new Avalonia.Thickness(14, 6),
-                FontSize = 12,
-            };
-            if (primary) b.Classes.Add("accent");
-            b.Click += (_, _) =>
-            {
-                Result = choice;
-                Close();
-            };
-            return b;
-        }
-
         var body = new StackPanel
         {
             Spacing = 6,
@@ -53,9 +36,9 @@ public sealed class PasteSizeDialog : ModalDialog
         };
 
         SetBody(body, ButtonRow(
-            Make("延展畫布大小", Choice.ExpandCanvas, primary: true),
-            Make("維持畫布大小", Choice.KeepCanvas),
-            Make("取消", Choice.Cancel)));
+            MakeButton("延展畫布大小", () => Result = Choice.ExpandCanvas, primary: true),
+            MakeButton("維持畫布大小", () => Result = Choice.KeepCanvas),
+            MakeButton("取消", () => Result = Choice.Cancel)));
     }
 
     /// <summary>Enter = 預設鍵（延展畫布），與 paint.net 一致。</summary>

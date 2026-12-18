@@ -72,16 +72,28 @@ internal static partial class TileCompositing
         return full.Snapshot();
     }
 
-    /// <summary>走像素路徑的調整：快照讀成 premul BGRA、就地套、包成新影像（呼叫端 Dispose）。</summary>
-    private static unsafe SKImage ApplyPixelAdjustment(SKImage snap, Adjustments.IAdjustment adjustment)
+    /// <summary>
+    /// 走像素路徑的調整：一格讀成 premul BGRA、就地套、包成新影像（呼叫端 Dispose）。
+    /// 直接從 surface 讀（合成用的 surface 一律是一格大小，同 ReadCompositePixels），緩衝從池子借 ——
+    /// 先 Snapshot 再讀會多複製一整格，256KB 的陣列每格 new 一塊又直接進 LOH。
+    /// </summary>
+    private static unsafe SKImage ApplyPixelAdjustment(SKSurface surface, Adjustments.IAdjustment adjustment)
     {
-        var info = new SKImageInfo(snap.Width, snap.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        var pixels = new uint[snap.Width * snap.Height];
-        fixed (uint* ptr = pixels)
+        const int count = Tile.Size * Tile.Size;
+        var pool = System.Buffers.ArrayPool<uint>.Shared;
+        var pixels = pool.Rent(count);
+        try
         {
-            snap.ReadPixels(info, (IntPtr)ptr, info.RowBytes, 0, 0);
-            adjustment.ApplyPixels(pixels, pixels.Length);
-            return SKImage.FromPixelCopy(info, (IntPtr)ptr, info.RowBytes);
+            fixed (uint* ptr = pixels)
+            {
+                surface.ReadPixels(Tile.Info, (IntPtr)ptr, Tile.RowBytes, 0, 0);
+                adjustment.ApplyPixels(pixels, count);
+                return SKImage.FromPixelCopy(Tile.Info, (IntPtr)ptr, Tile.RowBytes);
+            }
+        }
+        finally
+        {
+            pool.Return(pixels);
         }
     }
 
@@ -115,7 +127,6 @@ internal static partial class TileCompositing
                     // 套在目前累積的內容（= 同群組內、其下方兄弟的合成結果）上。
                     // Opacity 作為調整強度：filtered 以該 alpha 疊回原圖。
                     canvas.Flush();
-                    using var snap = surface.Snapshot();
                     var full = adj.Opacity >= 1f;
                     using var paint = new SKPaint
                     {
@@ -125,10 +136,11 @@ internal static partial class TileCompositing
                     if (adj.Adjustment.RequiresPixelPath)
                     {
                         // 色彩濾鏡做不到的調整（3D LUT）：讀出來逐像素算，再當一張圖畫回去
-                        using var filtered = ApplyPixelAdjustment(snap, adj.Adjustment);
+                        using var filtered = ApplyPixelAdjustment(surface, adj.Adjustment);
                         canvas.DrawImage(filtered, 0, 0, paint);
                         break;
                     }
+                    using var snap = surface.Snapshot();
                     using var filter = adj.Adjustment.CreateColorFilter();
                     paint.ColorFilter = filter;
                     canvas.DrawImage(snap, 0, 0, paint);
@@ -165,7 +177,7 @@ internal static partial class TileCompositing
 
                     if (!strokeHere && elementTile == null && !floatingHere && !CustomBlend.IsCustom(raster.BlendMode))
                     {
-                        drew |= CompositeRaster(raster, canvas, tileRect);
+                        drew |= CompositeRasterContent(raster, canvas, tileRect, raster.Opacity);
                         break;
                     }
 
@@ -335,9 +347,6 @@ internal static partial class TileCompositing
         layer.ElementCache.MarkClean(idx);
         return tile;
     }
-
-    private static bool CompositeRaster(RasterLayer layer, SKCanvas canvas, SKRectI tileRect) =>
-        CompositeRasterContent(layer, canvas, tileRect, layer.Opacity);
 
     private static bool CompositeRasterContent(RasterLayer layer, SKCanvas canvas, SKRectI tileRect, float opacity)
     {

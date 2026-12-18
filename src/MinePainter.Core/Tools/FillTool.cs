@@ -70,7 +70,9 @@ public sealed class FillTool : ITool
             var layerTileRect = layerIdx.ToPixelRect();
             canvas.Translate(-layerTileRect.Left - layer.Offset.X, -layerTileRect.Top - layer.Offset.Y);
 
-            foreach (var (maskIdx, maskTile) in mask.Mask.Tiles)
+            var tileDoc = SKRectI.Create(
+                layerTileRect.Left + layer.Offset.X, layerTileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
+            foreach (var (maskIdx, maskTile) in mask.Mask.TilesIn(tileDoc))
             {
                 var maskRect = maskIdx.ToPixelRect();
                 fixed (byte* ptr = maskTile.Alpha)

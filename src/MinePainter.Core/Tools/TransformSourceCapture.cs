@@ -18,7 +18,7 @@ internal static class TransformSourceCapture
         switch (target)
         {
             case RasterLayer r: layers.Add(r); break;
-            case GroupLayer g: Collect(g, layers); break;
+            case GroupLayer g: layers.AddRange(History.DocumentCommands.RasterLayers(g)); break;
             default:
                 reason = "此圖層類型無法變形";
                 return null;
@@ -109,7 +109,7 @@ internal static class TransformSourceCapture
         switch (target)
         {
             case RasterLayer r: layers.Add(r); break;
-            case GroupLayer g: Collect(g, layers); break;
+            case GroupLayer g: layers.AddRange(History.DocumentCommands.RasterLayers(g)); break;
             default: return null;
         }
         if (layers.Count != resume.Items.Length) return null;
@@ -145,18 +145,6 @@ internal static class TransformSourceCapture
         }
 
         return items;
-    }
-
-    private static void Collect(GroupLayer group, List<RasterLayer> into)
-    {
-        foreach (var child in group.Children)
-        {
-            switch (child)
-            {
-                case RasterLayer r: into.Add(r); break;
-                case GroupLayer g: Collect(g, into); break;
-            }
-        }
     }
 
     private static void DisposeItems(List<TransformItem> items)

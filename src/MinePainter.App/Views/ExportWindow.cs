@@ -147,17 +147,4 @@ public sealed class ExportWindow : ModalDialog
             ? "JPEG 不支援透明：透明區域會鋪上白色底。"
             : "PNG 為無損壓縮，透明區域會保留。";
     }
-
-    private static Control LabeledRow(string label, Control control)
-    {
-        var text = new TextBlock
-        {
-            Text = label,
-            FontSize = 12,
-            Width = 52,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        DockPanel.SetDock(text, Dock.Left);
-        return new DockPanel { Children = { text, control } };
-    }
 }

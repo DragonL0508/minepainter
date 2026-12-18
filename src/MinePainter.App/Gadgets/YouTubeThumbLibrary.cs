@@ -67,9 +67,14 @@ public static class YouTubeThumbLibrary
     /// <summary>已經是 480×270 的就原封不動用（正常情況），否則當場補轉一次。</summary>
     private static byte[]? Normalize(byte[] raw)
     {
+        // 只讀檔頭就知道尺寸；合規的（正常情況）不必整張解碼
+        using (var codec = SKCodec.Create(new SKMemoryStream(raw)))
+        {
+            if (codec == null) return null;
+            if (codec.Info is { Width: Width, Height: Height }) return raw;
+        }
         using var bitmap = SKBitmap.Decode(raw);
-        if (bitmap == null) return null;
-        return bitmap is { Width: Width, Height: Height } ? raw : Encode(bitmap);
+        return bitmap == null ? null : Encode(bitmap);
     }
 
     /// <summary>

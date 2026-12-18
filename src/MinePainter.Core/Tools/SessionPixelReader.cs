@@ -65,7 +65,7 @@ internal static class SessionPixelReader
     {
         if (node.EffectsRendered)
         {
-            DrawSurface(node.FxCache.Surface, node.EffectOffset, canvas, docRect);
+            FloatingSelection.DrawSurface(node.FxCache.Surface, node.EffectOffset, canvas, docRect);
             return;
         }
 
@@ -83,22 +83,6 @@ internal static class SessionPixelReader
             case GroupLayer group:
                 DrawGroupPixels(group, canvas, docRect);
                 break;
-        }
-    }
-
-    private static void DrawSurface(TileSurface source, SKPointI offset, SKCanvas canvas, SKRectI docRect)
-    {
-        var rect = new SKRectI(
-            docRect.Left - offset.X, docRect.Top - offset.Y,
-            docRect.Right - offset.X, docRect.Bottom - offset.Y);
-        foreach (var idx in TileIndex.CoveringRect(rect))
-        {
-            var tile = source.GetTileForRead(idx);
-            if (tile == null) continue;
-            using var pixmap = tile.AsPixmap();
-            using var img = SKImage.FromPixels(pixmap);
-            var tileRect = idx.ToPixelRect();
-            canvas.DrawImage(img, tileRect.Left + offset.X, tileRect.Top + offset.Y);
         }
     }
 

@@ -25,23 +25,6 @@ public sealed class FastModeOpenDialog : ModalDialog
     {
         Result = defaultChoice;
 
-        Button Make(string text, Choice choice, bool primary)
-        {
-            var b = new Button
-            {
-                Content = text,
-                Padding = new Avalonia.Thickness(14, 6),
-                FontSize = 12,
-            };
-            if (primary) b.Classes.Add("accent");
-            b.Click += (_, _) =>
-            {
-                Result = choice;
-                Close();
-            };
-            return b;
-        }
-
         var body = new StackPanel
         {
             Spacing = 6,
@@ -58,7 +41,7 @@ public sealed class FastModeOpenDialog : ModalDialog
             },
         };
 
-        SetBody(body, ButtonRow([.. buttons.Select(b => Make(b.Text, b.Choice, b.Primary))]));
+        SetBody(body, ButtonRow([.. buttons.Select(b => MakeButton(b.Text, () => Result = b.Choice, b.Primary))]));
         _default = defaultChoice;
     }
 

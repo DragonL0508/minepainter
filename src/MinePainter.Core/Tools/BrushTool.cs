@@ -172,15 +172,27 @@ public class BrushTool : ITool, IBrushCursorTool
 
         foreach (var layerIdx in TileIndex.CoveringRect(strokeLayer))
         {
+            var layerTileRect = layerIdx.ToPixelRect();
+            var tileDoc = SKRectI.Create(
+                layerTileRect.Left + layer.Offset.X, layerTileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
+
+            // 筆劃外接矩形裡沒被畫到的格不要 GetTileForWrite：快照在，每格都會整格複製、還被當成「有變」
+            // 記進 undo（4K 上一條對角線就是 64 MB）。只保留原本順手回收全透明格的行為。
+            if (!buffer.Mask.TilesIn(tileDoc).Any())
+            {
+                if (layer.Surface.GetTileForRead(layerIdx) is { } idle && idle.IsBlank())
+                    layer.Surface.RemoveTile(layerIdx);
+                continue;
+            }
+
             var layerTile = layer.Surface.GetTileForWrite(layerIdx);
             using var surface = SKSurface.Create(Tile.Info, layerTile.Pixels, Tile.RowBytes);
             var canvas = surface.Canvas;
 
-            var layerTileRect = layerIdx.ToPixelRect();
             // canvas 座標 = 圖層 tile 內部；把 doc 座標的 mask 對位過來
             canvas.Translate(-layerTileRect.Left - layer.Offset.X, -layerTileRect.Top - layer.Offset.Y);
 
-            foreach (var (maskIdx, maskTile) in buffer.Mask.Tiles)
+            foreach (var (maskIdx, maskTile) in buffer.Mask.TilesIn(tileDoc))
             {
                 var maskRect = maskIdx.ToPixelRect(); // doc 座標
                 fixed (byte* ptr = maskTile.Alpha)

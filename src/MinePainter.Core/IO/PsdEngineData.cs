@@ -38,7 +38,6 @@ internal static class PsdEngineData
     }
 
     public static double? Number(object? root, params object[] path) => Path(root, path) as double?;
-    public static bool? Bool(object? root, params object[] path) => Path(root, path) as bool?;
     public static string? Text(object? root, params object[] path) => Path(root, path) as string;
     public static Dictionary<string, object?>? Dict(object? root, params object[] path) => Path(root, path) as Dictionary<string, object?>;
     public static List<object?>? List(object? root, params object[] path) => Path(root, path) as List<object?>;

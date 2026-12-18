@@ -145,13 +145,6 @@ public sealed class TransformSession : IDisposable
         return true;
     }
 
-    /// <summary>四角回到進入四角模式時的位置（「重設」鈕）。</summary>
-    public void ResetQuad()
-    {
-        if (_quad == null || _quadStart == null) return;
-        _quad = (SKPoint[])_quadStart.Clone();
-    }
-
     /// <summary>四角模式且四角已偏離起點。</summary>
     public bool IsQuadChanged => _quad != null && _quadStart != null && !QuadGeometry.NearlyEqual(_quad, _quadStart);
 
@@ -196,12 +189,6 @@ public sealed class TransformSession : IDisposable
         if (QuadGeometry.NearlyEqual(mesh.Points, _warp.Points, 0.001f)) return false;
         _warp = mesh;
         return true;
-    }
-
-    public void ResetWarp()
-    {
-        if (_warp == null || _warpStart == null) return;
-        _warp = _warpStart;
     }
 
     /// <summary>四角或彎曲模式（把手框不是矩形）。</summary>

@@ -136,17 +136,4 @@ public sealed class YouTubePreviewWindow : ModalDialog
         combo.SelectedIndex = 0;
         return combo;
     }
-
-    private static Control LabeledRow(string label, Control control)
-    {
-        var text = new TextBlock
-        {
-            Text = label,
-            FontSize = 12,
-            Width = 52,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        DockPanel.SetDock(text, Dock.Left);
-        return new DockPanel { Children = { text, control } };
-    }
 }

@@ -293,38 +293,4 @@ public static class VectorCommands
         if (line.Length == 0) return DefaultTextLayerName;
         return line.Length > 24 ? line[..24] + "…" : line;
     }
-
-    /// <summary>
-    /// 物件要放的圖層 = 目前作用中的圖層。
-    /// 沒有作用中圖層（例如選到群組）時，才新增一個並設為作用中。
-    /// </summary>
-    public static RasterLayer EnsureTargetLayer(Document doc, HistoryManager history)
-    {
-        if (doc.ActiveLayer is RasterLayer existing) return existing;
-
-        var active = doc.ActiveLayer;
-        var parent = active as GroupLayer ?? active?.Parent ?? doc.Root;
-        var index = active != null && active.Parent != null && active is not GroupLayer
-            ? parent.IndexOf(active) + 1
-            : parent.Children.Count;
-
-        var layer = new RasterLayer { Name = $"圖層 {CountLayers(doc.Root) + 1}" };
-        LayerCommands.InsertLayer(doc, history, parent, index, layer);
-        lock (doc.SyncRoot)
-        {
-            doc.ActiveLayer = layer;
-        }
-        return layer;
-    }
-
-    private static int CountLayers(GroupLayer group)
-    {
-        var count = 0;
-        foreach (var child in group.Children)
-        {
-            count++;
-            if (child is GroupLayer g) count += CountLayers(g);
-        }
-        return count;
-    }
 }

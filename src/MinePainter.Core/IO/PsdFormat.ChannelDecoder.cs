@@ -140,11 +140,10 @@ public static partial class PsdFormat
         {
             var result = new byte[raw.Length / 2];
             if (width <= 0) width = result.Length;
-            for (var i = 0; i < result.Length; i++)
+            for (int i = 0, x = 0, y = 0; i < result.Length; i++, x++)
             {
+                if (x == width) { x = 0; y++; } // x、y ＝ i % width、i / width
                 var value = BinaryPrimitives.ReadUInt16BigEndian(raw.AsSpan(i * 2));
-                var x = i % width;
-                var y = i / width;
                 // value/257 的整數部分是底，餘數（0..256）與門檻（0..255，平均 128）比：超過就進位
                 var scaled = value * 255;          // 0..16711425
                 var floor = scaled / 65535;        // 0..255
