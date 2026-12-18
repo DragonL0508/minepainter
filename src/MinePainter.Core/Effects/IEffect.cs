@@ -100,6 +100,7 @@ public static class EffectRegistry
 
         new("edgeDetect", "風格化", "邊緣偵測", () => new EdgeDetectEffect()),
         new("emboss", "風格化", "浮雕", () => new EmbossEffect()),
+        new("glitch", "風格化", "故障", () => new GlitchEffect()),
         new("outline", "風格化", "外框", () => new OutlineEffect()),
         new("relief", "風格化", "浮雕效果", () => new ReliefEffect()),
     ];

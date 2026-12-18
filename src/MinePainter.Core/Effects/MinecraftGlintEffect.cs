@@ -59,7 +59,7 @@ public sealed record MinecraftGlintEffect : IEffect
         var red = Color.Red / 255f;
         var green = Color.Green / 255f;
         var blue = Color.Blue / 255f;
-        var origin = ContentOrigin(ctx);
+        var origin = ctx.ContentOrigin();
 
         ctx.ForRows(y =>
         {
@@ -88,28 +88,6 @@ public sealed record MinecraftGlintEffect : IEffect
                     Shine(b, blue, amount), Shine(g, green, amount), Shine(r, red, amount), alpha);
             }
         });
-    }
-
-    private static SKPointI ContentOrigin(EffectContext ctx)
-    {
-        var left = ctx.SrcWidth;
-        var top = ctx.SrcHeight;
-        for (var y = 0; y < ctx.SrcHeight; y++)
-        {
-            ctx.Cancellation.ThrowIfCancellationRequested();
-            // 只需找比目前原點更靠左的像素；第一次找到內容的那列就是 top。
-            for (var x = 0; x < left; x++)
-            {
-                if (A(ctx.Src[y * ctx.SrcWidth + x]) == 0) continue;
-                left = x;
-                top = Math.Min(top, y);
-                break;
-            }
-            if (left == 0) break;
-        }
-        return left < ctx.SrcWidth
-            ? new SKPointI(ctx.SrcRect.Left + left, ctx.SrcRect.Top + top)
-            : new SKPointI(ctx.SrcRect.Left, ctx.SrcRect.Top);
     }
 
     private static float Texture(float x, float y)

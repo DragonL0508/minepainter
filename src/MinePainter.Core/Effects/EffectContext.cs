@@ -185,6 +185,33 @@ public sealed class EffectContext
         }
     }
 
+    /// <summary>
+    /// 內容（不透明像素）外框的左上角，與 <see cref="Region"/> 同一套座標；整片透明時回來源左上角。
+    /// 圖樣要「長在物件上」的效果（附魔光澤、故障）拿它當原點：快速模式輸出會把圖層 Offset 烙進像素，
+    /// 用圖層座標定位的話輸出的圖樣會跟畫面上看到的錯開。要掃完整來源，效果的來源得是整層。
+    /// </summary>
+    public SKPointI ContentOrigin()
+    {
+        var left = SrcWidth;
+        var top = SrcHeight;
+        for (var y = 0; y < SrcHeight; y++)
+        {
+            Cancellation.ThrowIfCancellationRequested();
+            // 只需找比目前原點更靠左的像素；第一次找到內容的那列就是 top。
+            for (var x = 0; x < left; x++)
+            {
+                if (EffectMath.A(Src[y * SrcWidth + x]) == 0) continue;
+                left = x;
+                top = Math.Min(top, y);
+                break;
+            }
+            if (left == 0) break;
+        }
+        return left < SrcWidth
+            ? new SKPointI(SrcRect.Left + left, SrcRect.Top + top)
+            : new SKPointI(SrcRect.Left, SrcRect.Top);
+    }
+
     /// <summary>目標區中心（目標座標），供以中心為準的效果使用。</summary>
     public (float X, float Y) Center(float offsetX = 0f, float offsetY = 0f) =>
         (Width / 2f + offsetX * Width / 2f, Height / 2f + offsetY * Height / 2f);
