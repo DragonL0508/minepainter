@@ -54,8 +54,10 @@ public class BrushTool : ITool, IBrushCursorTool
 
         var doc = session.Document;
         SKRectI dirty;
+        bool effectOnly;
         lock (doc.SyncRoot)
         {
+            effectOnly = _erasing && IsEffectOnly(layer, e.DocPosition);
             _beforeSnapshot = layer.Surface.Snapshot();
             // 擦之前先備好還原基準（同一輪連續擦除共用一份，見 EraseBaseline）
             if (_erasing) session.EraseBaseline.BeginErase(layer, session.History);
@@ -71,11 +73,30 @@ public class BrushTool : ITool, IBrushCursorTool
         }
         _targetLayer = layer;
         _strokeActive = true;
+        // 2026-12-19 回報「文字平面化後橡皮擦擦不掉」：平面化只把文字變成像素，效果堆疊還活著，
+        // 而橡皮擦擦的是效果之前的原圖 ——「故障」推出來的碎片、外框、陰影底下原圖是空的，
+        // 拖的時候預覽看似擦掉、放開效果重算又長回來。擋不了（筆刷半徑內可能有真的像素），至少講清楚。
+        if (effectOnly)
+            session.Notify("這裡是圖層效果畫出來的，原圖是空的，橡皮擦擦不到；要照畫面擦，先在「效果堆疊」按「烙印」");
         // 筆劃還在 StrokeBuffer 裡、圖層像素一個都沒動：只要重新合成（合成器把筆劃疊上去），
         // 不能走 Invalidate —— 那會把效果快取標髒，效果堆疊每動一下滑鼠就整段重算一次，
         // 而合成器要等效果算完才肯合成，效果多的專案畫起來就一頓一頓的（2026-09-07 回報）。
         // 祖先群組的快取仍要標髒，InvalidateComposite 有做。
         layer.InvalidateComposite(dirty);
+    }
+
+    /// <summary>
+    /// 起筆點畫面上有東西、但那是效果畫的（基底像素是空的）。
+    /// shortcut: 只看起筆點那一個像素, 有人被「原圖有墨、但效果把它搬到別處」騙到時再改成比對整個筆刷範圍
+    /// </summary>
+    private static bool IsEffectOnly(RasterLayer layer, SKPoint docPos)
+    {
+        if (!layer.EffectsRendered) return false;
+        var x = (int)MathF.Floor(docPos.X) - layer.Offset.X;
+        var y = (int)MathF.Floor(docPos.Y) - layer.Offset.Y;
+        var pixel = new SKRectI(x, y, x + 1, y + 1);
+        return Effects.LayerEffectRenderer.ReadPixels(layer.Surface, pixel)[0] >> 24 == 0
+               && Effects.LayerEffectRenderer.ReadPixels(layer.DisplaySurface, pixel)[0] >> 24 != 0;
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session)
