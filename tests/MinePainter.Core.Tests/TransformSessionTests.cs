@@ -243,7 +243,7 @@ public class TransformSessionTests
         t.RotationDeg = 25f;
         t.Apply(preview: true);
         Assert.Equal(0, layer.Surface.TileCount);
-        var mapped = t.Overlay!.Matrix.MapPoint(new SKPoint(150, 150));
+        var mapped = t.Overlay!.Items[0].Matrix.MapPoint(new SKPoint(150, 150));
 
         // 手勢結束：High 蓋章寫回 tile，殘影標記 HandingOver 等合成器追上
         t.EndGesture();

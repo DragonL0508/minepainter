@@ -260,8 +260,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         if (overlay.Warp is { } warp)
         {
             // 彎曲：矩陣之後再套貝茲網格（三角網格貼圖，拖曳中同樣只換網格不重合成）
-            var wm = overlay.Matrix;
-            foreach (var (_, image, src, _) in overlay.Items)
+            foreach (var (_, image, src, wm) in overlay.Items)
                 warp.Draw(canvas, image, src, wm, SKFilterQuality.Low);
             return;
         }

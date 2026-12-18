@@ -14,19 +14,25 @@ namespace MinePainter.Core.Tools;
 public sealed class TransformResume
 {
     internal LayerNode Target { get; }
-    internal (RasterLayer Layer, SKImage Pixels, SKRectI SrcBounds)[] Items { get; }
-    internal SKMatrix PreMatrix { get; }
+    /// <summary>PreMatrix＝這一層「原始像素 → 目前樣子」的映射（doc 座標，已含圖層之後的平移）。逐層各一份。</summary>
+    internal (RasterLayer Layer, LayerPixelSource Source, SKMatrix PreMatrix)[] Items { get; }
+
+    /// <summary>
+    /// 每一層的 PreMatrix 都相同（同一次變形留下的）：有共同的原始框，「重設」可以把前段整個丟掉。
+    /// false＝各層各自變形／搬動過才編成群組，丟掉前段會讓它們全部疊回各自的原位。
+    /// </summary>
+    internal bool SamePre { get; }
     internal SKRect TargetRect { get; }
     internal float RotationDeg { get; }
     internal SKSize OriginalSize { get; }
 
     internal TransformResume(LayerNode target,
-        (RasterLayer Layer, SKImage Pixels, SKRectI SrcBounds)[] items,
-        SKMatrix preMatrix, SKRect targetRect, float rotationDeg, SKSize originalSize)
+        (RasterLayer Layer, LayerPixelSource Source, SKMatrix PreMatrix)[] items,
+        bool samePre, SKRect targetRect, float rotationDeg, SKSize originalSize)
     {
         Target = target;
         Items = items;
-        PreMatrix = preMatrix;
+        SamePre = samePre;
         TargetRect = targetRect;
         RotationDeg = rotationDeg;
         OriginalSize = originalSize;

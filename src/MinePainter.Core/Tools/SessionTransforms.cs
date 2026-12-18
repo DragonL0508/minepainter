@@ -94,45 +94,82 @@ internal sealed class SessionTransforms(EditorSession session)
     {
         if (RasterLayersOf(target) is not { Count: > 0 } layers) return null;
 
-        var items = new (RasterLayer, SKImage, SKRectI)[layers.Count];
-        LayerPixelSource? first = null;
-        SKPointI delta = default;
+        // 映射逐層各算各的：各自變形過、或複製後搬開才編成群組的圖層，來源與位移都不一樣。
+        // 以前整組共用第一層的映射，複本就被蓋到原件的位置上（2026-12-19 使用者回報「複製的物件消失」）
+        var items = new (RasterLayer, LayerPixelSource, SKMatrix)[layers.Count];
+        var samePre = true;
+        var sameRotation = true;
         for (var i = 0; i < layers.Count; i++)
         {
             var layer = layers[i];
             if (layer.ValidPixelSource is not { } src) return null;
-            if (first == null)
-            {
-                first = src;
-                // 來源建立之後圖層被整層平移過：差值疊到框與映射上（像素還是同一份）
-                delta = new SKPointI(layer.Offset.X - src.BaseOffset.X, layer.Offset.Y - src.BaseOffset.Y);
-            }
-            items[i] = (layer, src.Pixels, src.Bounds);
+            // 來源建立之後圖層被整層平移過：差值疊到映射上（像素還是同一份）
+            var d = new SKPointI(layer.Offset.X - src.BaseOffset.X, layer.Offset.Y - src.BaseOffset.Y);
+            var pre = d == SKPointI.Empty
+                ? src.Matrix
+                : SKMatrix.Concat(SKMatrix.CreateTranslation(d.X, d.Y), src.Matrix);
+            items[i] = (layer, src, pre);
+            if (i == 0) continue;
+            samePre &= pre.Values.AsSpan().SequenceEqual(items[0].Item3.Values);
+            sameRotation &= src.RotationDeg == items[0].Item2.RotationDeg;
         }
-        if (first == null) return null;
 
-        var matrix = first.Matrix;
-        var rect = first.TargetRect;
-        if (delta != SKPointI.Empty)
-        {
-            matrix = SKMatrix.Concat(SKMatrix.CreateTranslation(delta.X, delta.Y), matrix);
-            rect = new SKRect(rect.Left + delta.X, rect.Top + delta.Y,
-                rect.Right + delta.X, rect.Bottom + delta.Y);
-        }
-        // 來源記的框是「整張原圖」落在畫布上的位置，使用者看到（也抓著）的是貼著實際內容的框：
-        // 素材四周有透明邊、或去背之後內容縮了，兩個框就不一樣大 —— 一開始縮放框就換了一個，
-        // 看起來是「放大的時候跳一下」（2026-09-17 使用者回報）。沒旋轉時框只是縮放的參考矩形，
-        // 換成內容框映射照樣成立；「原始尺寸」按同比例換算，重設與 Shift 等比才對得上。
-        var originalSize = first.OriginalSize;
-        if (first.RotationDeg == 0f && rect.Width > 0.5f && rect.Height > 0.5f &&
-            VisibleContentRect(layers) is { } visible)
+        var first = items[0].Item2;
+        var rotation = sameRotation ? first.RotationDeg : 0f;
+        // 框一律從「現在這幾層」算，不直接拿來源記的 TargetRect：那是當時一起變形的那一整組的框，
+        // 群組成員刪過、或從群組單拉一層出來，框就還停在舊的那一大塊（2026-12-19 使用者回報）。
+        // 沒旋轉＝貼著實際內容的框。來源記的是「整張原圖」落在畫布上的位置，素材四周有透明邊、
+        // 或去背之後內容縮了，兩個框就不一樣大，一開始縮放會「跳一下」（2026-09-17 使用者回報）。
+        var frame = rotation == 0f && VisibleContentRect(layers) is { } visible
+            ? visible
+            : RotatedFrame(items, rotation);
+        if (frame.Width < 0.5f || frame.Height < 0.5f) return null;
+
+        // 「原始尺寸」按框的比例換算，重設與 Shift 等比才對得上；前段各不相同就沒有共同的原始尺寸
+        var originalSize = frame.Size;
+        var stored = first.TargetRect;
+        if (samePre && stored.Width > 0.5f && stored.Height > 0.5f)
         {
             originalSize = new SKSize(
-                originalSize.Width * visible.Width / rect.Width,
-                originalSize.Height * visible.Height / rect.Height);
-            rect = visible;
+                first.OriginalSize.Width * frame.Width / stored.Width,
+                first.OriginalSize.Height * frame.Height / stored.Height);
         }
-        return new TransformResume(target, items, matrix, rect, first.RotationDeg, originalSize);
+        return new TransformResume(target, items, samePre, frame, rotation, originalSize);
+    }
+
+    /// <summary>
+    /// 轉了 <paramref name="rotation"/> 度的框：各層原始像素的框依自己的映射落到畫面上之後，
+    /// 在那個角度下的外框；每層再用它自己記的框夾一次（那個框可能貼著內容、比整張原圖小）。
+    /// 回傳未旋轉的矩形 —— 框＝它繞自己的中心轉 rotation 度。
+    /// </summary>
+    private static SKRect RotatedFrame((RasterLayer Layer, LayerPixelSource Source, SKMatrix Pre)[] items, float rotation)
+    {
+        var unrotate = SKMatrix.CreateRotationDegrees(-rotation);
+        SKRect? acc = null;
+        foreach (var (layer, src, pre) in items)
+        {
+            var box = SKMatrix.Concat(unrotate, pre).MapRect(
+                new SKRect(src.Bounds.Left, src.Bounds.Top, src.Bounds.Right, src.Bounds.Bottom));
+            if (src.RotationDeg == rotation)
+            {
+                var stored = src.TargetRect;
+                var center = unrotate.MapPoint(
+                    stored.MidX + layer.Offset.X - src.BaseOffset.X,
+                    stored.MidY + layer.Offset.Y - src.BaseOffset.Y);
+                var clipped = SKRect.Intersect(box, SKRect.Create(
+                    center.X - stored.Width / 2f, center.Y - stored.Height / 2f, stored.Width, stored.Height));
+                if (clipped.Width > 0 && clipped.Height > 0) box = clipped;
+            }
+            acc = acc is { } a
+                ? new SKRect(Math.Min(a.Left, box.Left), Math.Min(a.Top, box.Top),
+                    Math.Max(a.Right, box.Right), Math.Max(a.Bottom, box.Bottom))
+                : box;
+        }
+
+        var frame = acc ?? SKRect.Empty;
+        var mid = SKMatrix.CreateRotationDegrees(rotation).MapPoint(frame.MidX, frame.MidY);
+        frame.Offset(mid.X - frame.MidX, mid.Y - frame.MidY);
+        return frame;
     }
 
     /// <summary>

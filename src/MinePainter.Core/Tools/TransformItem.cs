@@ -22,6 +22,12 @@ internal sealed class TransformItem
     /// </summary>
     public bool OwnsPixels = true;
 
+    /// <summary>續接：原始像素 → 本 session 開始時的樣子（doc 座標）。逐層各一份，群組裡各層的前段可以不同。</summary>
+    public SKMatrix PreMatrix = SKMatrix.Identity;
+
+    /// <summary>續接時借來的那份來源：取消時原封掛回，undo 放回去的也是它。</summary>
+    public LayerPixelSource? Borrowed;
+
     /// <summary>進入四角／彎曲模式時的文字物件（已含矩形模式的變形）：網格變形疊在它們的輸出端。</summary>
     public Dictionary<Guid, VectorElement>? MeshStartElements;
 

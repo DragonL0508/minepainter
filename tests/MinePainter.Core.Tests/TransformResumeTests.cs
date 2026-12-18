@@ -117,6 +117,97 @@ public class TransformResumeTests
     }
 
 
+    /// <summary>
+    /// 複製一個變形過的圖層、把複本搬開、兩層編成群組再拉群組的變形框：
+    /// 兩層各有各的原始來源與位移，不能共用第一層的映射 —— 以前複本會被蓋到原件的位置上，
+    /// 看起來就是「複製的那個消失了」（2026-12-19 使用者回報）。
+    /// </summary>
+    [Fact]
+    public void GroupTransform_OfLayerAndItsMovedCopy_KeepsEachInItsOwnPlace()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));
+        var doc = session.Document;
+        var original = new RasterLayer { Name = "原件" };
+        lock (doc.SyncRoot)
+        {
+            original.Surface.Fill(new SKRectI(100, 100, 164, 164), SKColors.Red);
+            doc.Root.Add(original);
+            doc.ActiveLayer = original;
+        }
+        session.ActiveTool = session.Move;
+
+        // 先縮小落地：這層帶著原始高清來源
+        var t1 = session.BeginTransform()!;
+        t1.TargetRect = SKRect.Create(100, 100, 32, 32);
+        t1.Apply(preview: false);
+        session.CommitTransform();
+
+        var copy = LayerCommands.DuplicateLayer(doc, session.History, original)!;
+        lock (doc.SyncRoot) copy.Offset = new SKPointI(copy.Offset.X + 100, copy.Offset.Y);
+        var group = LayerCommands.GroupNodes(doc, session.History, [original, copy])!;
+        lock (doc.SyncRoot) doc.ActiveLayer = group;
+
+        // 群組的框是 (100,100)-(232,132)，以左上為基準拉成 1.5 倍
+        var t2 = session.BeginTransform()!;
+        Assert.Equal(SKRect.Create(100, 100, 132, 32), t2.TargetRect);
+        t2.TargetRect = SKRect.Create(100, 100, 198, 48);
+        t2.Apply(preview: false);
+        session.CommitTransform();
+
+        Assert.Equal(SKColors.Red, Px(original, 124, 124));
+        Assert.Equal(0, Px(original, 274, 124).Alpha);
+        Assert.Equal(SKColors.Red, Px(copy, 274, 124)); // 複本還在自己的位置（200 → 250 起）
+        Assert.Equal(0, Px(copy, 124, 124).Alpha);      // 沒有疊到原件上
+        // 仍然是從原始高清重取樣，來源沒丟
+        Assert.NotNull(original.ValidPixelSource);
+        Assert.NotNull(copy.ValidPixelSource);
+
+        // undo 退回群組變形前：兩層各在原位、來源也接回去
+        Assert.True(session.Undo());
+        Assert.Equal(SKColors.Red, Px(original, 110, 110));
+        Assert.Equal(SKColors.Red, Px(copy, 210, 110));
+        Assert.NotNull(copy.ValidPixelSource);
+    }
+
+    /// <summary>
+    /// 群組旋轉落地後，每一層記的都是「整個群組」的框。刪掉其他成員再變形，
+    /// 框要貼著剩下的那一層，不是還停在舊的那一大塊（2026-12-19 使用者回報）。
+    /// </summary>
+    [Fact]
+    public void GroupTransform_AfterDeletingMembers_FramesWhatIsLeft()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));
+        var doc = session.Document;
+        var left = new RasterLayer { Name = "左" };
+        var right = new RasterLayer { Name = "右" };
+        lock (doc.SyncRoot)
+        {
+            left.Surface.Fill(new SKRectI(100, 200, 164, 264), SKColors.Red);
+            right.Surface.Fill(new SKRectI(300, 200, 364, 264), SKColors.Blue);
+            doc.Root.Add(left);
+            doc.Root.Add(right);
+        }
+        var group = LayerCommands.GroupNodes(doc, session.History, [left, right])!;
+        lock (doc.SyncRoot) doc.ActiveLayer = group;
+        session.ActiveTool = session.Move;
+
+        var t1 = session.BeginTransform()!;
+        t1.RotationDeg = 30f;
+        t1.Apply(preview: false);
+        session.CommitTransform();
+
+        LayerCommands.RemoveLayer(doc, session.History, right);
+        lock (doc.SyncRoot) doc.ActiveLayer = group;
+
+        var t2 = session.BeginTransform()!;
+        Assert.True(t2.IsResumed);
+        Assert.Equal(30f, t2.RotationDeg);
+        // 剩下的是一塊 64×64 轉了 30°：框就是那 64×64，不是原本 264 寬的群組框
+        Assert.InRange(t2.TargetRect.Width, 63f, 65f);
+        Assert.InRange(t2.TargetRect.Height, 63f, 65f);
+        session.CancelTransform();
+    }
+
     [Fact]
     public void Transform_ShrinkCommit_SaveReload_ThenEnlargeBack_IsLossless()
     {

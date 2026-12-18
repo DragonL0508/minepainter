@@ -74,10 +74,10 @@ public sealed class TransformSession : IDisposable
     private readonly IReadOnlyList<(LayerNode Layer, LayerMask Mask)> _startMasks;
     private bool _disposed;
 
-    // 續接（見 TransformResume）：原始像素 → 上一輪落地結果 的映射（doc 座標）。
+    // 續接（見 TransformResume）：各層有自己的「原始像素 → 上一輪落地結果」映射（TransformItem.PreMatrix）。
     // 像素一律以「原始像素 × Pre × 本輪矩陣」重取樣；文字物件與框只吃本輪矩陣（它們本來就在落地結果上）。
-    private SKMatrix _preMatrix = SKMatrix.Identity;
-    private bool _preIsIdentity = true;
+    // _resumed＝各層的 Pre 是同一個，「重設」可以把它整段丟掉（見 TransformResume.SamePre）。
+    private bool _resumed;
     private float _baseRotation;     // 續接時開始的角度（IsIdentity / 相對旋轉的基準）
 
     // ---- 四角模式（透視／扭曲，Photoshop「編輯 → 變形 → 透視／扭曲」）----
@@ -233,7 +233,7 @@ public sealed class TransformSession : IDisposable
         if (_disposed) return;
         var frame = FrameRect;
         var center = new SKPoint(frame.MidX, frame.MidY);
-        var pixelMatrixBefore = PixelMatrix; // 下面會丟掉前段，先記住原始像素目前落在哪
+        var pixelMatrixBefore = PixelMatrixOf(_items[0]); // 下面會丟掉前段，先記住原始像素目前落在哪
 
         _quad = null; _quadStart = null; _stampedQuad = null;
         _warp = null; _warpStart = null; _stampedWarp = null;
@@ -261,8 +261,8 @@ public sealed class TransformSession : IDisposable
                 // 續接的框貼著實際內容（SessionTransforms.BuildResumeFromLayers），不一定是整張原圖的框；
                 // 重設後的框是整張原圖，中心要用「原圖中心目前落在哪」，不然內容會偏一段
                 center = pixelMatrixBefore.MapPoint(original.MidX, original.MidY);
-                _preMatrix = SKMatrix.Identity;
-                _preIsIdentity = true;
+                foreach (var item in _items) item.PreMatrix = SKMatrix.Identity;
+                _resumed = false;
                 _baseRotation = 0f;
                 SourceRect = original;
                 ResetSize = original.Size;
@@ -305,10 +305,7 @@ public sealed class TransformSession : IDisposable
         /// </summary>
         public required (RasterLayer Layer, SKImage Image, SKRectI SrcBounds, SKMatrix Matrix)[] Items { get; init; }
 
-        /// <summary>像素快照用的矩陣（彎曲網格貼圖仍以它為基準）。</summary>
-        public required SKMatrix Matrix { get; init; }
-
-        /// <summary>彎曲模式：矩陣之後再套這張網格（WarpMesh.Draw）；null＝只有矩陣。</summary>
+        /// <summary>彎曲模式：各項的矩陣之後再套這張網格（WarpMesh.Draw）；null＝只有矩陣。</summary>
         public WarpMesh? Warp { get; init; }
 
         /// <summary>手勢已結束、蓋章已寫入：等合成器把 <see cref="HandoverRegion"/> 畫完才收掉（不閃）。</summary>
@@ -355,7 +352,7 @@ public sealed class TransformSession : IDisposable
     public SKSize ResetSize { get; private set; }
 
     /// <summary>本 session 是從上一輪落地結果續接的（像素仍以最初的原始像素重取樣）。</summary>
-    public bool IsResumed => !_preIsIdentity;
+    public bool IsResumed => _resumed;
 
     /// <summary>變形的目標（作用中圖層或群組；續接點要對得上同一個）。</summary>
     public LayerNode Target { get; }
@@ -416,8 +413,9 @@ public sealed class TransformSession : IDisposable
         }
     }
 
-    /// <summary>原始像素（TransformItem.SrcBounds）→ 目前狀態 的映射：續接時多乘一段上一輪的結果。</summary>
-    private SKMatrix PixelMatrix => _preIsIdentity ? Matrix : SKMatrix.Concat(Matrix, _preMatrix);
+    /// <summary>這一層的原始像素（TransformItem.SrcBounds）→ 目前狀態 的映射：續接時多乘一段它自己上一輪的結果。</summary>
+    private SKMatrix PixelMatrixOf(TransformItem item) =>
+        item.PreMatrix.IsIdentity ? Matrix : SKMatrix.Concat(Matrix, item.PreMatrix);
 
     /// <summary>像素矩陣是不是整數平移（蓋章可用 None 取樣，逐位元無損）。</summary>
     private static bool IsIntegerTranslation(SKMatrix m) =>
@@ -454,8 +452,7 @@ public sealed class TransformSession : IDisposable
         if (items == null) return null;
         var session = new TransformSession(doc, target, items, resume.TargetRect)
         {
-            _preMatrix = resume.PreMatrix,
-            _preIsIdentity = false,
+            _resumed = resume.SamePre,
             _baseRotation = resume.RotationDeg,
             RotationDeg = resume.RotationDeg,
             ResetSize = resume.OriginalSize,
@@ -476,12 +473,7 @@ public sealed class TransformSession : IDisposable
 
         // 彎曲不是矩陣、整數平移本來就無損 —— 兩種都沒有「保留原始」的價值，
         // 但像素已經被重蓋過，舊的來源對不上了，得清掉。
-        var pm = PixelMatrix;
-        if (_warp != null && IsWarpChanged || IsIntegerTranslation(pm))
-        {
-            foreach (var item in _items) item.Layer.SetPixelSource(null);
-            return;
-        }
+        var warped = _warp != null && IsWarpChanged;
 
         // 落地後 layer.Offset = BaseOffset + OffsetDelta，而 Matrix 是從（含位移的）TargetRect 算的，
         // 兩者指向同一個 doc 位置 —— 下一輪以 BaseOffset = 目前 Offset 蓋章，Pre 直接用 PixelMatrix 即可。
@@ -492,13 +484,14 @@ public sealed class TransformSession : IDisposable
         foreach (var item in _items)
         {
             var layer = item.Layer;
-            if (item.Pixels is not { } pixels)
+            var pm = PixelMatrixOf(item);
+            if (warped || IsIntegerTranslation(pm) || item.Pixels is not { } pixels)
             {
                 layer.SetPixelSource(null);
                 continue;
             }
             // 借用中的那份就是同一張影像：先 Detach 讓舊來源別把它釋放掉
-            layer.PixelSource?.Detach();
+            item.Borrowed?.Detach();
             layer.SetPixelSource(new LayerPixelSource(pixels, item.SrcBounds, pm, layer.Offset,
                 rect, rotation, ResetSize, layer.Surface.Revision));
             item.Pixels = null;      // 擁有權移交給圖層
@@ -507,24 +500,10 @@ public sealed class TransformSession : IDisposable
     }
 
     /// <summary>
-    /// 落地前各層「變形前」的原始來源（續接時借來的那份，重建成不擁有像素的描述）；沒有的是 null。
-    /// 要在 <see cref="PublishPixelSources"/> 之前拿 —— 那裡會把 item.Pixels 交出去。
+    /// 落地前各層「變形前」的原始來源（續接時借來的那份）；沒有的是 null。
+    /// 落地時影像的擁有權會交給新掛上去的那份（<see cref="PublishPixelSources"/> 把這份 Detach）。
     /// </summary>
-    internal LayerPixelSource?[] SourcesBeforeCommit()
-    {
-        var result = new LayerPixelSource?[_items.Count];
-        if (_preIsIdentity) return result;
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var item = _items[i];
-            if (item.OwnsPixels || item.Pixels is not { } pixels) continue;
-            var source = new LayerPixelSource(pixels, item.SrcBounds, _preMatrix, item.BaseOffset,
-                SourceRect, _baseRotation, ResetSize, 0);
-            source.Detach(); // 影像的擁有者是落地後掛上去的那份
-            result[i] = source;
-        }
-        return result;
-    }
+    internal LayerPixelSource?[] SourcesBeforeCommit() => [.. _items.Select(i => i.Borrowed)];
 
     /// <summary>
     /// 讓 undo／redo 連原始來源一起換（README 鐵律 5）。以前變形的步驟只有像素差異，
@@ -550,15 +529,12 @@ public sealed class TransformSession : IDisposable
     /// </summary>
     internal void RepublishBorrowedSources()
     {
-        if (_disposed || _preIsIdentity) return;
+        if (_disposed) return;
         foreach (var item in _items)
         {
-            var layer = item.Layer;
-            if (item.OwnsPixels || item.Pixels is not { } pixels) continue;
-            layer.PixelSource?.Detach();
-            layer.SetPixelSource(new LayerPixelSource(pixels, item.SrcBounds, _preMatrix, item.BaseOffset,
-                SourceRect, _baseRotation, ResetSize, layer.Surface.Revision));
-            item.Pixels = null;
+            if (item.Borrowed is not { } source) continue;
+            source.Revision = item.Layer.Surface.Revision;
+            item.Layer.SetPixelSource(source);
         }
     }
 
@@ -660,12 +636,11 @@ public sealed class TransformSession : IDisposable
     private void PublishOverlay(bool handingOver, SKRectI elementRegion = default)
     {
         // 只有文字的圖層沒有像素，代表它的是手勢開始時拍的那張物件快照（見 CaptureElementPreviews）
-        var pixelMatrix = PixelMatrix;
         var elementMatrix = Matrix;
         var items = _items
             .Select(i => (i.Layer, Image: i.Pixels ?? i.ElementPreview,
                 Bounds: i.Pixels != null ? i.SrcBounds : i.ElementPreviewBounds,
-                Matrix: i.Pixels != null ? pixelMatrix : SKMatrix.Concat(elementMatrix, i.PreviewInverse)))
+                Matrix: i.Pixels != null ? PixelMatrixOf(i) : SKMatrix.Concat(elementMatrix, i.PreviewInverse)))
             .Where(t => t.Image != null)
             .Select(t => (t.Layer, t.Image!, t.Bounds, t.Matrix))
             .ToArray();
@@ -690,7 +665,6 @@ public sealed class TransformSession : IDisposable
         _overlay = new GestureOverlay
         {
             Items = items,
-            Matrix = PixelMatrix,
             Warp = _warp,
             HandingOver = handingOver,
             HandoverRegion = region,
@@ -853,7 +827,6 @@ public sealed class TransformSession : IDisposable
         _stampedQuad = _quad == null ? null : (SKPoint[])_quad.Clone();
         _stampedWarp = _warp;
         var m = Matrix;
-        var pm = PixelMatrix;
         lock (_doc.SyncRoot)
             foreach (var (node, mask) in _startMasks)
             {
@@ -861,14 +834,16 @@ public sealed class TransformSession : IDisposable
                 node.Mask = mask.Transformed(m, _warp);
                 node.InvalidateComposite(_doc.Bounds);
             }
-        // 無損＝像素矩陣（含續接的前段）是整數平移：None 取樣、逐位元不變。
-        // 續接時本輪就算是純平移，前段仍帶縮放/旋轉，得照常重取樣。彎曲一律重取樣。
-        var lossless = _warp == null && IsIntegerTranslation(pm);
-        _stampedHigh = lossless || !preview;
+        _stampedHigh = true;
         _pixelsStamped = true;
 
         foreach (var item in _items)
         {
+            // 無損＝像素矩陣（含續接的前段）是整數平移：None 取樣、逐位元不變。
+            // 續接時本輪就算是純平移，前段仍帶縮放/旋轉，得照常重取樣。彎曲一律重取樣。
+            var pm = PixelMatrixOf(item);
+            var lossless = _warp == null && IsIntegerTranslation(pm);
+            _stampedHigh &= lossless || !preview;
             var newStamp = SKRectI.Empty;
             lock (_doc.SyncRoot)
             {

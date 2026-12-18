@@ -121,7 +121,7 @@ internal static class TransformSourceCapture
         var items = new List<TransformItem>();
         lock (doc.SyncRoot)
         {
-            foreach (var (layer, pixels, srcBounds) in resume.Items)
+            foreach (var (layer, source, pre) in resume.Items)
             {
                 if (layer.Document == null) { DisposeItems(items); return null; }
                 var content = layer.Surface.ExactContentBounds();
@@ -133,13 +133,15 @@ internal static class TransformSourceCapture
                 items.Add(new TransformItem
                 {
                     Layer = layer,
-                    Pixels = pixels,
-                    SrcBounds = srcBounds,
+                    Pixels = source.Pixels,
+                    SrcBounds = source.Bounds,
                     BaseOffset = layer.Offset,
                     Before = layer.Surface.Snapshot(),
                     StartElements = layer.HasElements ? layer.Elements.ToArray() : Array.Empty<VectorElement>(),
                     LastStamp = current,
                     OwnsPixels = false, // 像素是圖層 LayerPixelSource 那份，session 只是借用
+                    PreMatrix = pre,
+                    Borrowed = source,
                 });
             }
         }
