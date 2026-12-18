@@ -230,4 +230,37 @@ public class PixelSourceSurvivalTests
         session.History.Redo();
         Assert.Same(source, layer.ValidPixelSource);
     }
+
+    /// <summary>
+    /// 落地時圖層的原始來源與覆疊殘影曾經拿同一張 SKImage：殘影幾幀後退役，圖層掛著的就是一張
+    /// 已釋放的圖，之後按 Delete（2026-12-18）或拉彎曲變形（2026-12-19）就是 AccessViolation。
+    /// </summary>
+    [Fact]
+    public void 貼上縮小落地_殘影退役後原始來源還活著()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(Proxy, Proxy, SKColors.Transparent));
+        var layer = Assert.IsType<RasterLayer>(session.Document.ActiveLayer);
+
+        using var original = Original512();
+        Assert.True(session.PasteImage(SKImage.FromBitmap(original), SKPointI.Empty));
+        session.Floating!.TargetRect = SKRect.Create(0, 0, Proxy, Proxy);
+        session.CommitFloating();
+        Assert.NotNull(session.Ghost); // 前提：走覆疊路徑，落地後才有殘影
+        var source = layer.ValidPixelSource;
+        Assert.NotNull(source);
+
+        // 合成器追上 → 殘影退役 → render thread 過三幀後釋放
+        var deadline = Environment.TickCount64 + 5000;
+        while (Environment.TickCount64 < deadline && session.Ghost != null)
+        {
+            foreach (var idx in TileIndex.CoveringRect(session.Document.Bounds))
+                session.Compositor.TryGetTile(idx, out _);
+            session.CollectOverlayGhost();
+            Thread.Sleep(10);
+        }
+        Assert.Null(session.Ghost);
+        for (var i = 0; i < 5; i++) session.Compositor.CollectRetired();
+
+        Assert.True(source.Pixels.Handle != IntPtr.Zero, "圖層的原始來源被殘影一起釋放了");
+    }
 }

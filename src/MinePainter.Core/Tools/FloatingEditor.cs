@@ -223,9 +223,14 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             }
             else if (keepSource)
             {
+                // 走覆疊時，下面的殘影（_leaveGhost）也會接手 floating.Pixels、幾幀後退役釋放 ——
+                // 兩邊拿同一張的話，圖層掛著的來源就跟著被釋放，之後任何讀它的操作都是 AccessViolation
+                // （2026-12-18 按 Delete、12-19 拉彎曲變形兩次閃退）。來源拿自己的一份；複製不成就不留來源。
                 var src = floating.SourceBounds;
-                sourceAfter = new LayerPixelSource(floating.DetachPixels(), src, floating.TransformMatrix, layer.Offset,
-                    targetRect, 0f, new SKSize(src.Width, src.Height), 0);
+                var pixels = overlaid ? CopyImage(floating.Pixels) : floating.DetachPixels();
+                if (pixels != null)
+                    sourceAfter = new LayerPixelSource(pixels, src, floating.TransformMatrix, layer.Offset,
+                        targetRect, 0f, new SKSize(src.Width, src.Height), 0);
             }
             if (sourceAfter != null)
             {
