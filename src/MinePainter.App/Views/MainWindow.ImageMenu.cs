@@ -294,8 +294,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 圖層 → AI 去背：直接用設定頁的參數送 remove.bg，寫進圖層（先平面化；一步 undo）。
-    /// 有選取範圍就只處理範圍內、範圍外清掉。沒填 API Key 先帶去設定頁。
+    /// 圖層 → AI 去背：沒裝模型先跳安裝畫面，裝完直接開始（先平面化；一步 undo）。
+    /// 有選取範圍就只處理範圍內、範圍外清掉。
     /// </summary>
     private async void OnRemoveBackgroundClicked(object? sender, RoutedEventArgs e)
     {
@@ -306,48 +306,14 @@ public partial class MainWindow
             Toasts.Show("請先選擇一個點陣圖層");
             return;
         }
-        var settings = Services.AppSettings.Instance;
-        if (settings.RemoveBgApiKeys.All(string.IsNullOrWhiteSpace))
+        if (!Core.AI.SubjectModel.IsInstalled)
         {
-            Toasts.Show("請先填 API Key");
-            await OpenSettingsAsync(Settings.SettingsWindow.Page.BackgroundRemoval);
-            if (settings.RemoveBgApiKeys.All(string.IsNullOrWhiteSpace)) return;
-            session = CommitPending();
-            if (session?.Document.ActiveLayer is not RasterLayer stillLayer) return;
-            layer = stillLayer;
+            var install = new BackgroundRemovalInstallWindow();
+            await install.ShowDialog(this);
+            if (!install.Confirmed) return;
         }
-        var remote = new RemoveBgOptions(settings.RemoveBgApiKeys.Where(k => !string.IsNullOrWhiteSpace(k)).ToList(),
-            settings.RemoveBgPreview ? RemoveBgSize.Preview : RemoveBgSize.Auto);
-        await RunBackgroundRemovalAsync(session, layer, remote, "AI 去背");
-    }
-
-    /// <summary>圖層 → 演算去背：本機 GrabCut，不上網、不用 key。</summary>
-    private async void OnRemoveBackgroundLocalClicked(object? sender, RoutedEventArgs e)
-    {
-        var session = CommitPending();
-        if (session == null) return;
-        if (session.Document.ActiveLayer is not RasterLayer layer)
-        {
-            Toasts.Show("請先選擇一個點陣圖層");
-            return;
-        }
-        await RunBackgroundRemovalAsync(session, layer, null, "演算去背");
-    }
-
-    private async Task RunBackgroundRemovalAsync(EditorSession session, RasterLayer layer, RemoveBgOptions? remote, string title)
-    {
-        var settings = Services.AppSettings.Instance;
-        var options = new BackgroundRemovalOptions
-        {
-            RemoveBg = remote,
-            SolidCore = settings.RemoveBgSolidCore,
-            Contrast = settings.RemoveBgContrast,
-            Shift = settings.RemoveBgShift,
-            HardEdge = settings.RemoveBgHardEdgeCut,
-            Selection = session.Selection is { IsEmpty: false } sel ? sel : null,
-        };
         session.SelectedElement = null; // 平面化後物件不存在，把手框不能還指著它
-        var dialog = new BackgroundRemovalWindow(session, layer, options, title);
+        var dialog = new BackgroundRemovalWindow(session, layer);
         await dialog.ShowDialog(this);
         if (dialog.Error != null) Toasts.Show("去背失敗：" + dialog.Error);
         else if (dialog.Applied) Toasts.Show("去背完成");

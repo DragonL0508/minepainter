@@ -76,30 +76,6 @@ public sealed class AppSettings
     /// <summary>使用者在「檔案關聯」按過「全部移除」；啟動時不再自動登記。</summary>
     public bool FileAssociationsOptOut { get; set; }
 
-    /// <summary>舊欄位（單一 key）；載入時併進 <see cref="RemoveBgApiKeys"/>，之後不再寫。</summary>
-    public string? RemoveBgApiKey { get; set; }
-
-    /// <summary>remove.bg 的 API Key，可多組：一組沒點數／失效／被限流就換下一組。明文存放。</summary>
-    public List<string> RemoveBgApiKeys { get; set; } = new();
-
-    /// <summary>remove.bg 用預覽解析度（免費額度）而不是自動（最高解析度、扣點）。</summary>
-    public bool RemoveBgPreview { get; set; }
-
-    /// <summary>去背後內部填實：離邊界夠遠的內部一律不透明，半透明只留在邊緣。</summary>
-    public bool RemoveBgSolidCore { get; set; } = true;
-
-    /// <summary>去背遮罩對比 0..100。</summary>
-    public int RemoveBgContrast { get; set; }
-
-    /// <summary>去背邊緣收縮（負）／擴張（正）px。</summary>
-    public int RemoveBgShift { get; set; }
-
-    /// <summary>
-    /// 去背後硬邊切出：沒有半透明毛邊、邊緣去背景色汙染（預設關；預設照 remove.bg 的結果原樣）。
-    /// 欄位名從 RemoveBgHardEdge 換掉，是為了讓舊設定檔裡存的 true 失效、大家都回到新的預設；舊鍵讀檔時會被忽略。
-    /// </summary>
-    public bool RemoveBgHardEdgeCut { get; set; }
-
     /// <summary>主視窗啟動時最大化（預設是）。</summary>
     public bool WindowMaximized { get; set; } = true;
 
@@ -137,14 +113,8 @@ public sealed class AppSettings
         {
             if (File.Exists(FilePath))
             {
-                var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath))
                     ?? new AppSettings();
-                if (!string.IsNullOrWhiteSpace(loaded.RemoveBgApiKey))
-                {
-                    if (!loaded.RemoveBgApiKeys.Contains(loaded.RemoveBgApiKey)) loaded.RemoveBgApiKeys.Insert(0, loaded.RemoveBgApiKey);
-                    loaded.RemoveBgApiKey = null;
-                }
-                return loaded;
             }
         }
         catch

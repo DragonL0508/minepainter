@@ -295,11 +295,8 @@ public class BackgroundRemovalAndFeatherTests
         using var path = new SKPath();
         path.AddRect(SKRect.Create(150, 150, 100, 100));
 
-        var ok = BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions
-        {
-            RemoveBg = new RemoveBgOptions("unused"), // 沒內容就不會上傳
-            Selection = SelectionMask.FromPath(path, doc.Bounds),
-        });
+        var ok = BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground,
+            SelectionMask.FromPath(path, doc.Bounds));
         Assert.False(ok);
         Assert.Equal(255, AlphaAt(layer, 60, 60));
         Assert.False(session.History.CanUndo);

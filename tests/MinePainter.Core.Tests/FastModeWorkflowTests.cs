@@ -69,8 +69,8 @@ public class FastModeWorkflowTests
         session.CommitTransform();
         Assert.NotNull(layer.ValidPixelSource);
 
-        // 3. 去背（本機演算）
-        Assert.True(BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions()));
+        // 3. 去背
+        Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
         Assert.NotNull(layer.ValidPixelSource);
         var soft = SoftEdgePixels(doc, Output / 2);
         Assert.True(soft <= 8, $"去背後輸出的圓邊有 {soft} 個半透明像素 —— 是拿代理放大的");
@@ -92,7 +92,7 @@ public class FastModeWorkflowTests
         using var original = Disc(Output);
         var layer = ImageCommands.ImportImageLayer(session, original, "圖");
 
-        Assert.True(BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions()));
+        Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
         LayerEffectCommands.Add(doc, session.History, layer, LayerEffect.Create(new GaussianBlurEffect { Radius = 0 }));
         Assert.True(LayerEffectCommands.Bake(session, layer));
 
@@ -111,7 +111,7 @@ public class FastModeWorkflowTests
 
         // 先套效果再去背：去背前會先平面化效果，原始來源也要跟著平面化而不是丟掉
         LayerEffectCommands.Add(doc, session.History, layer, LayerEffect.Create(new GaussianBlurEffect { Radius = 0 }));
-        Assert.True(BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions()));
+        Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
 
         Assert.NotNull(layer.ValidPixelSource);
         var soft = SoftEdgePixels(doc, Output / 2);
@@ -138,7 +138,7 @@ public class FastModeWorkflowTests
         Assert.NotNull(source);
         Assert.Equal(Output, source.Bounds.Width);
 
-        Assert.True(BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions()));
+        Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
         Assert.NotNull(layer.ValidPixelSource);
         var soft = SoftEdgePixels(doc, Output / 2);
         Assert.True(soft <= 8, $"輸出的圓邊有 {soft} 個半透明像素 —— 是拿代理放大的");

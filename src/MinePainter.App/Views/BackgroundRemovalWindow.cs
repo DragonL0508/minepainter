@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Threading;
+using MinePainter.Core.AI;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tools;
@@ -14,7 +15,6 @@ public sealed class BackgroundRemovalWindow : ModalDialog
 {
     private readonly EditorSession _session;
     private readonly RasterLayer _layer;
-    private readonly BackgroundRemovalOptions _options;
     private readonly TextBlock _status = new()
     {
         FontSize = 12,
@@ -30,12 +30,11 @@ public sealed class BackgroundRemovalWindow : ModalDialog
     /// <summary>失敗訊息（null = 沒失敗或使用者取消）。</summary>
     public string? Error { get; private set; }
 
-    public BackgroundRemovalWindow(EditorSession session, RasterLayer layer, BackgroundRemovalOptions options, string title)
-        : base(title, 360)
+    public BackgroundRemovalWindow(EditorSession session, RasterLayer layer)
+        : base("AI 去背", 360)
     {
         _session = session;
         _layer = layer;
-        _options = options;
 
         _status.Text = "處理中…";
 
@@ -79,7 +78,8 @@ public sealed class BackgroundRemovalWindow : ModalDialog
         _started = true;
 
         var ct = _cts.Token;
-        _ = Task.Run(() => BackgroundRemovalCommand.Run(_session, _layer, _options, ct), ct)
+        var selection = _session.Selection;
+        _ = Task.Run(() => BackgroundRemovalCommand.Run(_session, _layer, SubjectModel.Segment, selection, ct), ct)
             .ContinueWith(t =>
             {
                 Dispatcher.UIThread.Post(() =>

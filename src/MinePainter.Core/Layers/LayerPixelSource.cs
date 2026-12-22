@@ -142,55 +142,6 @@ public sealed class LayerPixelSource : IDisposable
     }
 
     /// <summary>
-    /// 把「原始像素座標」的遮罩直接乘到原圖上（區域外一律透明）。快速模式的去背在來源解析度算出遮罩，
-    /// 用這個套回去，邊緣就是來源解析度的邊緣，不是代理畫布放大來的。Revision 未對齊，呼叫端要設。
-    /// </summary>
-    internal unsafe LayerPixelSource MaskedInSourceSpace(SKRectI region, byte[] mask, CancellationToken ct = default)
-    {
-        using var bitmap = SKBitmap.FromImage(Pixels);
-        var premul = bitmap.ColorType == SKColorType.Bgra8888 && bitmap.AlphaType == SKAlphaType.Premul
-            ? bitmap
-            : Convert(bitmap);
-        try
-        {
-            var w = premul.Width;
-            var px = (uint*)premul.GetPixels();
-            for (var y = 0; y < premul.Height; y++)
-            {
-                if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
-                var row = px + y * w;
-                var inRow = y >= region.Top && y < region.Bottom;
-                for (var x = 0; x < w; x++)
-                {
-                    ref var p = ref row[x];
-                    if (p == 0) continue;
-                    if (!inRow || x < region.Left || x >= region.Right)
-                    {
-                        p = 0;
-                        continue;
-                    }
-                    var m = mask[(y - region.Top) * region.Width + (x - region.Left)];
-                    if (m != 255) p = ScalePremul(p, m);
-                }
-            }
-            var image = SKImage.FromBitmap(premul) ?? throw new InvalidOperationException("複製原始像素失敗");
-            return new LayerPixelSource(image, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
-        }
-        finally
-        {
-            if (!ReferenceEquals(premul, bitmap)) premul.Dispose();
-        }
-
-        static SKBitmap Convert(SKBitmap raw)
-        {
-            var bmp = new SKBitmap(new SKImageInfo(raw.Width, raw.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
-            using var canvas = new SKCanvas(bmp);
-            canvas.DrawBitmap(raw, 0, 0);
-            return bmp;
-        }
-    }
-
-    /// <summary>
     /// 把原圖某一塊的像素整塊換掉（premul），區域外一律透明 —— 硬邊去背在來源解析度算好顏色與 alpha 之後用這個寫回。
     /// Revision 未對齊，呼叫端要設。
     /// </summary>

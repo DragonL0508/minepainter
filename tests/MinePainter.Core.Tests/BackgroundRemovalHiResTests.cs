@@ -73,23 +73,6 @@ public class BackgroundRemovalHiResTests
     }
 
     [Fact]
-    public void MaskedInSourceSpace_MultipliesAlphaAndClearsOutsideRegion()
-    {
-        var (session, layer, bitmap) = ProxyLayer(200, 50);
-        using (session)
-        using (bitmap)
-        {
-            var region = new SKRectI(50, 50, 150, 150);
-            var mask = new byte[100 * 100];
-            Array.Fill(mask, (byte)128);
-            using var masked = layer.ValidPixelSource!.MaskedInSourceSpace(region, mask);
-            using var pixels = SKBitmap.FromImage(masked.Pixels);
-            Assert.Equal(128, pixels.GetPixel(100, 100).Alpha);
-            Assert.Equal(0, pixels.GetPixel(10, 10).Alpha);
-        }
-    }
-
-    [Fact]
     public void FastMode_RemovalComputesMaskAtSourceResolution()
     {
         const int original = 512, proxy = 128;
@@ -97,7 +80,7 @@ public class BackgroundRemovalHiResTests
         using (session)
         using (bitmap)
         {
-            Assert.True(BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions()));
+            Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
 
             var after = layer.ValidPixelSource;
             Assert.NotNull(after);

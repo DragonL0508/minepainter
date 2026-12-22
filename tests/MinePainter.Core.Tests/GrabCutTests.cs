@@ -231,26 +231,4 @@ public class GrabCutTests
         session.RectSelect.OnPointerUp(new ToolPointerEvent(new SKPoint(100, 100), 1f), session);
         Assert.Null(session.Selection);
     }
-
-    /// <summary>演算去背：不上網，圓留下、背景清掉，一步 undo。</summary>
-    [Fact]
-    public void Command_LocalRemoval_KeepsCircleClearsBackground()
-    {
-        const int w = 256, h = 256;
-        var doc = ImageCodec.CreateBlankDocument(w, h, SKColors.Transparent);
-        using var session = new EditorSession(doc);
-        var layer = (RasterLayer)doc.ActiveLayer!;
-        lock (doc.SyncRoot) WritePixels(layer, NoisyScene(w, h, new SKPoint(128, 128), 60), w, h);
-
-        var ok = BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions { RemoveBg = null });
-        Assert.True(ok);
-        Assert.Equal(255, AlphaAt(layer, 128, 128));
-        Assert.Equal(255, AlphaAt(layer, 90, 128));
-        Assert.Equal(0, AlphaAt(layer, 20, 20));
-        Assert.Equal(0, AlphaAt(layer, 128, 30));
-        Assert.Equal("AI 去背", session.History.UndoLabel);
-
-        session.Undo();
-        Assert.Equal(255, AlphaAt(layer, 20, 20));
-    }
 }

@@ -208,14 +208,8 @@
               </MenuItem>
             </MenuItem>
             <Separator />
-            <MenuItem Header="去背(_B)">
-              <MenuItem.Icon><mi:MaterialIcon Kind="ImageFilterHdr" Width="16" Height="16" /></MenuItem.Icon>
-              <MenuItem Header="AI 去背（remove.bg）" Click="OnRemoveBackgroundClicked" Tag="layer.removeBackground">
-                <MenuItem.Icon><mi:MaterialIcon Kind="AutoFix" Width="16" Height="16" /></MenuItem.Icon>
-              </MenuItem>
-              <MenuItem Header="演算去背" Click="OnRemoveBackgroundLocalClicked" Tag="layer.removeBackgroundLocal">
-                <MenuItem.Icon><mi:MaterialIcon Kind="Calculator" Width="16" Height="16" /></MenuItem.Icon>
-              </MenuItem>
+            <MenuItem Header="AI 去背(_B)" Click="OnRemoveBackgroundClicked" Tag="layer.removeBackground">
+              <MenuItem.Icon><mi:MaterialIcon Kind="AutoFix" Width="16" Height="16" /></MenuItem.Icon>
             </MenuItem>
             <Separator />
             <MenuItem Header="圖層屬性(_P)…" Click="OnLayerPropertiesClicked" Tag="layer.properties">
@@ -283,9 +277,6 @@
             </MenuItem>
             <MenuItem Header="快捷鍵(_K)…" Click="OnSettingsClicked" CommandParameter="Shortcuts">
               <MenuItem.Icon><mi:MaterialIcon Kind="KeyboardOutline" Width="16" Height="16" /></MenuItem.Icon>
-            </MenuItem>
-            <MenuItem Header="AI 去背(_B)…" Click="OnSettingsClicked" CommandParameter="BackgroundRemoval">
-              <MenuItem.Icon><mi:MaterialIcon Kind="AutoFix" Width="16" Height="16" /></MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="檔案關聯(_A)…" Click="OnSettingsClicked" CommandParameter="FileAssociations">
               <MenuItem.Icon><mi:MaterialIcon Kind="FileLinkOutline" Width="16" Height="16" /></MenuItem.Icon>

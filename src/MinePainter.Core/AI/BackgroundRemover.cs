@@ -4,14 +4,13 @@ using SkiaSharp;
 namespace MinePainter.Core.AI;
 
 /// <summary>
-/// AI 去背的遮罩後處理。遮罩來自 <see cref="RemoveBgClient"/>（伺服器結果的 alpha），
-/// 伺服器只回預覽解析度時是低解析度放大來的、邊緣是糊的；
-/// <see cref="GuidedFilter"/> 用原圖（全解析度）當引導把遮罩邊緣重新貼回真實的像素邊緣。
+/// 物件選取（<see cref="Selections.ObjectSelector"/>）的遮罩後處理：填實、補洞、收縮／擴張。
+/// AI 去背不走這裡（見 <see cref="SubjectModel"/>）。
 /// </summary>
 public static class BackgroundRemover
 {
     /// <summary>遮罩對比 0..100：以 0.5 為中心拉開；0 = 不變、100 ≈ 硬切。</summary>
-    public static void ApplyContrast(byte[] mask, int contrast)
+    private static void ApplyContrast(byte[] mask, int contrast)
     {
         if (contrast <= 0) return;
         var k = 1f + contrast / 100f * 15f;

@@ -33,6 +33,11 @@ Windows 10 / 11 64 位元。
 
 工具面板的「玩家頭像」：在畫布上拖出一個正方形、輸入 Minecraft ID，就會向 Mojang 抓那位玩家的 skin，把臉（含帽子層）填進那個框、ID 寫在頭上，放成一層新圖層。ID 用系統安裝的「Minecraft」字型，沒裝就用內建字型。
 
+## AI 去背
+
+圖層 → AI 去背。第一次用會先下載模型（約 220 MB），之後不用上網，圖片不會上傳。
+圖裡有好幾個東西、只想留其中一個時，先框選它再去背。
+
 ## 開發
 
 .NET 8 + Avalonia 11.3 + SkiaSharp 2.88。只出 Windows x64。
@@ -46,7 +51,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 
 | | |
 | --- | --- |
-| `src/MinePainter.Core` | 文件模型、工具、歷史、效果、格式。**只依賴 SkiaSharp，沒有任何 UI 相依** |
+| `src/MinePainter.Core` | 文件模型、工具、歷史、效果、格式。**只依賴 SkiaSharp 與 ONNX Runtime（AI 去背），沒有任何 UI 相依** |
 | `src/MinePainter.App` | Avalonia 介面、平台整合、渲染上屏 |
 | `src/MinePainter.Thumbnails` | 檔案總管縮圖處理常式（NativeAOT，publish.bat 才建） |
 | `tools/ThumbPack` | 把 YouTube 預覽縮圖原檔轉成 WebP 內嵌資源 |
@@ -58,7 +63,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 
 ### 分層
 
-- **Core 不知道 UI 存在。** Core 只依賴 SkiaSharp；任何 Avalonia 型別、對話框、剪貼簿、檔案挑選器都在 App。Core 要通知使用者用 `EditorSession.Notify`（App 接成 toast）。
+- **Core 不知道 UI 存在。** Core 只依賴 SkiaSharp 與 ONNX Runtime；任何 Avalonia 型別、對話框、剪貼簿、檔案挑選器都在 App。Core 要通知使用者用 `EditorSession.Notify`（App 接成 toast）。
 - **App 不直接改文件。** 所有改到 `Document`／圖層的操作都是 Core 的指令（`History/*Commands.cs`），App 只呼叫指令、刷新畫面。（同一個操作要能從選單、快捷鍵、測試三個入口叫到，邏輯只能在一處。）
 - **圖層面板是多選的。** 拿選取一律用 `LayersPanel.SelectedNodes`，交給 `LayerCommands` 的多節點版（`GroupNodes`／`MoveNodes`／`ShiftNodes`／`RemoveNodes`，內部先 `NormalizeSelection` 去掉祖先已選的子層）並綑成一步 undo；作用中圖層永遠是選取裡的一個。守門：`MultiSelectLayerCommandTests`、`LayersPanelMultiSelectTests`。
 - **Core 子目錄職責**：`Documents` 文件與縮放規則 · `Layers` 圖層樹、原始高清來源 · `Tiles` 稀疏像素表面、遮罩 · `History` 所有可 undo 的指令 · `Tools` 互動工具與 `EditorSession` · `Effects` 非破壞性效果堆疊 · `Adjustments` 色彩調整 · `Vectors` 文字／形狀物件 · `Selections` 選取與浮動內容 · `Compositing` 合成 · `IO` `.mpp`／`.pdn`／`.psd`／影像編解碼 · `AI` 去背。
@@ -103,7 +108,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **滾輪往上＝數值變小**（與拉條方向一致）；**拉條雙擊＝回預設值**；**彈出層一律置頂**。
 - **選單子清單點開後滑鼠移出不自動關**；按鈕下拉用 `ClickSubmenuMenuFlyout`。
 - **圖層面板的拖曳手勢**：直接拖＝搬圖層；**按住 Alt 拖＝把那一層的效果複製到落點圖層（疊加），再加 Shift＝取代**（Alt 在這個 App 一律是「複製」，同畫布上的 Alt 拖曳複製）。來源永遠保留自己的效果，複本拿新的 `Id`（兩層之後各改各的）。Alt 按下時要把 PointerPressed 吃掉、不讓 `ListBox` 動到選取 —— 不然 Alt+Shift 會被當成連選，把落點那一列也拖進來而失效。落點框走 `DragOverlay` 上的覆疊 Border，**不要去改 `ListBoxItem.Background`** —— 那個屬性當時有 160ms 漸變（現已拿掉），掃過一串列會留下一整排還在褪色的殘影（2026-09-07 回報「一堆圖層都會變成紫色」）。拖曳中角標與落點框就是「放開會發生什麼」的唯一真相，判斷用畫面上最後顯示的狀態，不是放開滑鼠那一刻的按鍵。守門：`LayersPanelEffectDragTests`、`EffectCopyBetweenLayersTests`。
-- **文字精簡繁中**：選單、toast、對話框都是一句話講完，技術詞（remove.bg、API Key）保留原文。
+- **文字精簡繁中**：選單、toast、對話框都是一句話講完，技術詞（PNG、GPU）保留原文。
 - **每個會改文件的入口先落地進行中的編輯**：選單走 `MainWindow.RunCommand`／`CommitPending`，圖層面板走 `LayersPanel.CommitPending`（做完才收的話，浮動內容落地時圖層已經不在了）。畫布上拖到一半的手勢在 undo／redo 前先 `EndActiveGesture`。守門：`LayersPanelPendingEditTests`。
 - **背景作業期間擋輸入看 `ProgressDialog.IsRunning`**：進度視窗 150ms 後才出來，這段空檔鍵盤、畫布按下、指令、存檔都要先看它。
 - **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。

@@ -99,8 +99,8 @@ public class BackgroundRemovalSourceTests
             var before = layer.ValidPixelSource;
             Assert.NotNull(before);
 
-            // 本機演算：白底紅圓，圓留、底去
-            Assert.True(BackgroundRemovalCommand.Run(session, layer, new BackgroundRemovalOptions()));
+            // 白底紅圓，圓留、底去
+            Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
 
             var after = layer.ValidPixelSource;
             Assert.NotNull(after);

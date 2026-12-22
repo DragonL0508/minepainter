@@ -196,6 +196,7 @@ public static class AppInstaller
 
         try { FileAssociations.RemoveAll(); } catch { /* 繼續清剩下的 */ }
         try { ThumbnailHandler.Uninstall(); } catch { /* 同上 */ }
+        try { File.Delete(Core.AI.SubjectModel.FilePath); } catch { /* 去背模型 220 MB，不留；刪不掉就算了 */ }
         try { File.Delete(ShortcutPath); } catch { /* 捷徑可能已被刪 */ }
         Registry.CurrentUser.DeleteSubKeyTree(AppPathsKey, throwOnMissingSubKey: false);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
