@@ -10,7 +10,7 @@ namespace MinePainter.Core.Tools;
 /// EraserTool 繼承並改為 DstOut。
 ///
 /// 按住 Alt＝反向（與選取工具的 Alt 減選同一個概念）：筆刷變成擦除、
-/// 橡皮擦變成「把這一輪擦掉的擦回來」（見 <see cref="RestoreStroke"/>）。
+/// 橡皮擦變成「把這一輪擦掉的、AI 去背去掉的刷回來」（見 <see cref="RestoreStroke"/>）。
 /// </summary>
 public class BrushTool : ITool, IBrushCursorTool
 {
@@ -45,7 +45,7 @@ public class BrushTool : ITool, IBrushCursorTool
             if (!_restore.Begin(session, layer, e.DocPosition,
                     Settings.Radius, Settings.Hardness, Settings.Opacity))
             {
-                session.Notify("這一輪還沒擦過東西，沒有可以還原的內容");
+                session.Notify("沒有擦掉或去背去掉的東西可以刷回來");
             }
             return;
         }
@@ -55,12 +55,12 @@ public class BrushTool : ITool, IBrushCursorTool
         var doc = session.Document;
         SKRectI dirty;
         bool effectOnly;
+        // 擦之前先備好還原基準（同一輪連續擦除共用一份，見 EraseBaseline）
+        if (_erasing) session.EraseBaseline.BeginErase(layer, session.History);
         lock (doc.SyncRoot)
         {
             effectOnly = _erasing && IsEffectOnly(layer, e.DocPosition);
             _beforeSnapshot = layer.Surface.Snapshot();
-            // 擦之前先備好還原基準（同一輪連續擦除共用一份，見 EraseBaseline）
-            if (_erasing) session.EraseBaseline.BeginErase(layer, session.History);
             session.StrokeBuffer.Begin(layer.Id, session.Foreground, Settings.Opacity, _erasing);
             // 平滑都以螢幕像素定義（縮小檢視時手抖與整數座標樓梯都被放大同樣倍數）
             var docPerScreenPx = 1f / Math.Max(e.ViewScale, 1e-3f);
@@ -169,7 +169,7 @@ public class BrushTool : ITool, IBrushCursorTool
         {
             session.History.Push(entry);
             // 這一步是我們推的：同一輪的下一筆擦除才不會誤判「中間有人插隊」而重拍基準
-            if (_erasing) session.EraseBaseline.AfterStroke(session.History);
+            if (_erasing) session.EraseBaseline.Remember(session.History);
         }
         if (!dirtyDoc.IsEmpty && !buffer.IsLingering) target?.Invalidate(dirtyDoc);
     }

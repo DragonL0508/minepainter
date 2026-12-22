@@ -11,7 +11,7 @@ namespace MinePainter.Core.History;
 /// 圖層 → AI 去背：把圖層先平面化（效果堆疊烙印、文字物件柵格化）成純像素，
 /// 算前景遮罩、去掉邊緣混到的背景色（<see cref="Cutout"/>）寫回去。整個是一步 undo。
 ///
-/// 只看內容外接框；有選取範圍時只看選取的外接框、範圍外清掉。
+/// 只看內容外接框；有選取範圍時看選取的外接框（再看一次整張補漏）、範圍外清掉。
 ///
 /// 快速模式（圖層帶著比畫布大的原始高清來源）：遮罩在來源解析度上算、直接乘到原圖，再縮回代理畫布。
 /// 反過來（代理的遮罩放大套到原圖）輸出大圖時邊緣會糊（使用者 2026-09-06 回報）。
@@ -75,11 +75,14 @@ public static class BackgroundRemovalCommand
             if (layer.PixelSource is { } flattened) flattened.Revision = layer.Surface.Revision;
         }
 
+        TileSnapshot? original = null; // 去掉之前的像素，留給橡皮擦的 Alt 刷回來
         try
         {
             // ---- 2. 讀內容外接框的像素（鎖內，很快）----
             SKRectI crop;
+            var around = SKRectI.Empty; // 有選取時：整個內容外接框
             uint[] pixels;
+            uint[]? aroundPixels = null;
             byte[]? coverage = null; // 選取覆蓋度（crop 內、圖層座標）
             LayerPixelSource? sourceBefore;
             lock (doc.SyncRoot)
@@ -90,6 +93,7 @@ public static class BackgroundRemovalCommand
                 crop = layer.Surface.ExactContentBounds();
                 if (selection != null)
                 {
+                    around = crop;
                     // 選取是 doc 座標、圖層像素是圖層座標：把選取外接框搬到圖層座標再交集
                     var sb = selection.Bounds;
                     var selInLayer = new SKRectI(sb.Left - layer.Offset.X, sb.Top - layer.Offset.Y,
@@ -102,7 +106,11 @@ public static class BackgroundRemovalCommand
                     return false;
                 }
                 pixels = ReadRegion(layer.Surface, crop);
-                if (selection != null) coverage = ReadCoverage(selection, crop, layer.Offset);
+                if (selection != null)
+                {
+                    coverage = ReadCoverage(selection, crop, layer.Offset);
+                    if (around != crop) aroundPixels = ReadRegion(layer.Surface, around);
+                }
             }
 
             // ---- 3. 推論（鎖外）----
@@ -113,7 +121,9 @@ public static class BackgroundRemovalCommand
             if (sourceBefore != null && !hiResRegion.IsEmpty)
             {
                 var sourcePixels = sourceBefore.ReadPixels(hiResRegion);
-                var sourceMask = segment(sourcePixels, hiResRegion.Width, hiResRegion.Height, ct);
+                var hiResAround = aroundPixels == null ? hiResRegion : SKRectI.Union(hiResRegion, sourceBefore.SourceRegionFor(around));
+                var sourceMask = SegmentIn(sourcePixels, hiResRegion,
+                    hiResAround == hiResRegion ? null : sourceBefore.ReadPixels(hiResAround), hiResAround);
                 // 代理畫布用的是同一份遮罩縮回來的，兩邊看到的是同一個輪廓
                 mask = sourceBefore.ResampleMaskToLayer(sourceMask, hiResRegion, crop);
                 var sourceCut = Cutout.Apply(sourcePixels, sourceMask, hiResRegion.Width, hiResRegion.Height);
@@ -122,7 +132,7 @@ public static class BackgroundRemovalCommand
             }
             else
             {
-                mask = segment(pixels, crop.Width, crop.Height, ct);
+                mask = SegmentIn(pixels, crop, aroundPixels, around);
             }
             var layerPixels = Cutout.Apply(pixels, mask, crop.Width, crop.Height);
             if (coverage != null) Multiply(layerPixels, coverage);
@@ -135,6 +145,7 @@ public static class BackgroundRemovalCommand
                 if (layer.Document != doc) { sourceAfter?.Dispose(); Rollback(); return false; }
                 // 目前掛著的來源（原始的、或平面化後算好的）拿下來：寫入後像素版本變了，它會被當成失效
                 if (sourceBefore != null) layer.TakePixelSource();
+                original = layer.Surface.Snapshot();
                 WriteRegion(layer.Surface, crop, layerPixels);
                 affected = Union(affected, crop);
                 if (selection != null)
@@ -180,6 +191,8 @@ public static class BackgroundRemovalCommand
             // 離開文件鎖才 Push：這裡是背景執行緒，鎖內 Push 的順序（SyncRoot → 歷史鎖）
             // 與 Undo（歷史鎖 → SyncRoot）相反，兩邊撞上就互相卡死
             session.History.Push(historyEntry);
+            session.EraseBaseline.Adopt(original, layer, session.History);
+            original = null;
             layer.InvalidateAll();
             return true;
         }
@@ -191,6 +204,23 @@ public static class BackgroundRemovalCommand
         finally
         {
             before.Dispose();
+            original?.Dispose();
+        }
+
+        // 框選只該決定留哪裡，不該影響認不認得出主體：框得緊時少了周圍的線索，白帽子這種會缺一塊
+        // （使用者 2026-12-22 回報）。所以整張再看一次，把框內漏掉的補回來。
+        // 不能只往外擴一圈：那又是另一種構圖，一樣會看錯；跟整張比，框選才不會比不框選差
+        byte[] SegmentIn(uint[] inside, SKRectI rect, uint[]? wide, SKRectI wideRect)
+        {
+            var found = segment(inside, rect.Width, rect.Height, ct);
+            if (wide == null) return found;
+            var wideMask = segment(wide, wideRect.Width, wideRect.Height, ct);
+            var same = new byte[found.Length];
+            for (var y = 0; y < rect.Height; y++)
+                wideMask.AsSpan((y + rect.Top - wideRect.Top) * wideRect.Width + rect.Left - wideRect.Left, rect.Width)
+                    .CopyTo(same.AsSpan(y * rect.Width));
+            MaskCleanup.AddMissing(found, same, rect.Width, rect.Height);
+            return found;
         }
 
         void Rollback()

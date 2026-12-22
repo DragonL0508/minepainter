@@ -316,7 +316,7 @@ public partial class MainWindow
         var dialog = new BackgroundRemovalWindow(session, layer);
         await dialog.ShowDialog(this);
         if (dialog.Error != null) Toasts.Show("去背失敗：" + dialog.Error);
-        else if (dialog.Applied) Toasts.Show("去背完成");
+        else if (dialog.Applied) Toasts.Show("去背完成。少了哪裡，用橡皮擦按住 Alt 刷回來");
         _layersContent.Refresh();
         RefreshUiState();
     }

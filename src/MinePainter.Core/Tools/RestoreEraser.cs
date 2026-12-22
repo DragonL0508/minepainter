@@ -6,64 +6,71 @@ using SkiaSharp;
 namespace MinePainter.Core.Tools;
 
 /// <summary>
-/// 反向橡皮擦（橡皮擦／去背筆按住 Alt）要還原的「這一輪擦之前的樣子」。
+/// 反向橡皮擦（橡皮擦／去背筆按住 Alt）要還原的「這一輪擦之前的樣子」；AI 去背也算一輪的開頭。
 ///
 /// 快照是引用式的（<see cref="TileSnapshot"/> 對每格 AddRef），成本等同一步 undo，
-/// 所以每一輪擦除開始時拍一張就好。「一輪」＝連續的擦除；中間只要插進任何別的歷史步驟
-/// （畫了一筆、套了效果、按了 undo…）就作廢重拍 —— 不然 Alt 會把那些改動也一起洗掉。
-/// 換圖層、圖層整個 Surface 被換掉（調整影像大小之類）或位移變了，也一律重拍。
+/// 所以每一輪擦除開始時拍一張就好。這一層的像素被別的操作改過（畫了一筆、調了顏色…）就作廢重拍
+/// —— 不然 Alt 會把那些改動也一起洗掉。沒動到這一層像素的（加圖層、改效果、移動）不算，
+/// undo 回到認得的狀態也照樣能刷：去背後墊個底色檢查、刷錯按 Ctrl+Z 再刷都很平常。
 /// </summary>
 public sealed class EraseBaseline : IDisposable
 {
     private TileSnapshot? _snapshot;
-    private Guid _layerId;
     private TileSurface? _surface;
-    private SKPointI _offset;
 
-    /// <summary>拍完基準之後，我們自己推進歷史的最後一步；不是它＝中間有人插隊。</summary>
-    private IHistoryEntry? _lastEntry;
+    /// <summary>最後一次確認有效時的像素版本。</summary>
+    private int _revision;
 
-    /// <summary>開始一筆擦除：需要的話重新拍一張基準。在 Document.SyncRoot 內呼叫。</summary>
+    /// <summary>基準有效的文件狀態（<see cref="HistoryManager.StateId"/>）；undo 會讓像素版本往前走，只能靠它認。</summary>
+    private readonly HashSet<long> _states = [];
+
+    /// <summary>
+    /// 開始一筆擦除：需要的話重新拍一張基準。
+    /// 不要在 Document.SyncRoot 內呼叫：這裡會拿歷史鎖，順序與 Undo（歷史鎖 → SyncRoot）相反。
+    /// </summary>
     public void BeginErase(RasterLayer layer, HistoryManager history)
     {
-        if (IsValidFor(layer, history)) return;
-        Reset();
-        _snapshot = layer.Surface.Snapshot();
-        _layerId = layer.Id;
-        _surface = layer.Surface;
-        _offset = layer.Offset;
-        _lastEntry = LastOf(history);
+        if (CanRestore(layer, history)) Remember(history);
+        else if (layer.Document is { } doc)
+        {
+            TileSnapshot snapshot;
+            lock (doc.SyncRoot) snapshot = layer.Surface.Snapshot();
+            Adopt(snapshot, layer, history);
+        }
     }
 
-    /// <summary>一筆擦除／還原推完歷史後呼叫：記住那一步，下一筆才知道中間沒別人插隊。</summary>
-    public void AfterStroke(HistoryManager history) => _lastEntry = LastOf(history);
+    /// <summary>用現成的快照當基準（所有權轉移）。</summary>
+    public void Adopt(TileSnapshot snapshot, RasterLayer layer, HistoryManager history)
+    {
+        Reset();
+        _snapshot = snapshot;
+        _surface = layer.Surface;
+        Remember(history);
+    }
+
+    /// <summary>記住現在這個狀態是有效的。落筆前、以及一筆擦除／還原推完歷史後呼叫。</summary>
+    public void Remember(HistoryManager history)
+    {
+        if (_surface == null) return;
+        _revision = _surface.Revision;
+        _states.Add(history.StateId);
+    }
 
     /// <summary>這個圖層現在有東西可以還原嗎。</summary>
-    public bool CanRestore(RasterLayer layer, HistoryManager history) => IsValidFor(layer, history);
+    public bool CanRestore(RasterLayer layer, HistoryManager history) =>
+        _snapshot != null &&
+        ReferenceEquals(_surface, layer.Surface) &&
+        (_surface!.Revision == _revision || _states.Contains(history.StateId));
 
     /// <summary>基準快照裡的那一格（null＝這一格當時是空的）。</summary>
     public Tile? TileAt(TileIndex idx) => _snapshot?.GetTile(idx);
-
-    private bool IsValidFor(RasterLayer layer, HistoryManager history) =>
-        _snapshot != null &&
-        _layerId == layer.Id &&
-        ReferenceEquals(_surface, layer.Surface) &&
-        _offset == layer.Offset &&
-        ReferenceEquals(_lastEntry, LastOf(history));
-
-    private static IHistoryEntry? LastOf(HistoryManager history)
-    {
-        var stack = history.UndoStack;
-        return stack.Count > 0 ? stack[^1] : null;
-    }
 
     private void Reset()
     {
         _snapshot?.Dispose();
         _snapshot = null;
         _surface = null;
-        _lastEntry = null;
-        _layerId = Guid.Empty;
+        _states.Clear();
     }
 
     public void Dispose() => Reset();
@@ -96,6 +103,7 @@ public sealed class RestoreStroke
     {
         var doc = session.Document;
         if (!session.EraseBaseline.CanRestore(layer, session.History)) return false;
+        session.EraseBaseline.Remember(session.History);
 
         _layer = layer;
         _radius = Math.Max(0.5f, radius);
@@ -150,7 +158,7 @@ public sealed class RestoreStroke
         if (entry != null)
         {
             session.History.Push(entry);
-            session.EraseBaseline.AfterStroke(session.History);
+            session.EraseBaseline.Remember(session.History);
         }
         if (!_dirtyDoc.IsEmpty) layer?.Invalidate(_dirtyDoc);
     }

@@ -61,6 +61,53 @@ internal static class MaskCleanup
         return output;
     }
 
+    /// <summary>
+    /// 把 other 看到、mask 漏掉的小塊補進 mask（就地）。只收貼著主體、不到主體一成的：
+    /// 再大就不是漏掉，是兩次認的主體不同，以 mask 為準。
+    /// </summary>
+    public static void AddMissing(byte[] mask, byte[] other, int width, int height)
+    {
+        var r = Math.Max(1, Math.Max(width, height) / 512);
+        var core = Array.ConvertAll(mask, m => m >= 128 ? (byte)255 : (byte)0);
+        var area = core.Count(c => c != 0);
+        var missing = new byte[mask.Length];
+        for (var i = 0; i < mask.Length; i++)
+            if (other[i] >= 128 && core[i] == 0) missing[i] = 255;
+        // 輪廓差一兩格的細邊不算漏
+        var solid = BackgroundRemover.Shift(BackgroundRemover.Shift(missing, width, height, -r), width, height, r);
+        var near = BackgroundRemover.Shift(core, width, height, r + 1);
+        var (label, regions) = Label(solid, 255, other, width, height);
+        var attached = new bool[regions.Count];
+        for (var i = 0; i < mask.Length; i++) if (near[i] != 0) attached[label[i]] = true;
+        var rejected = new byte[mask.Length];
+        var queue = new Queue<int>();
+        for (var i = 0; i < mask.Length; i++)
+        {
+            if (solid[i] == 0) continue;
+            if (attached[label[i]] && regions[label[i]].Area < area * 0.1) queue.Enqueue(i);
+            else rejected[i] = 255;
+        }
+        rejected = BackgroundRemover.Shift(rejected, width, height, 2 * r);
+        // 從收下的塊沿著缺口本身長滿：直接擴張是方的，補丁邊緣會切出直角
+        var fill = new byte[mask.Length];
+        foreach (var i in queue) fill[i] = 255;
+        while (queue.TryDequeue(out var i))
+        {
+            int x = i % width, y = i / width;
+            for (var ny = Math.Max(0, y - 1); ny <= Math.Min(height - 1, y + 1); ny++)
+            for (var nx = Math.Max(0, x - 1); nx <= Math.Min(width - 1, x + 1); nx++)
+            {
+                var n = ny * width + nx;
+                if (fill[n] != 0 || missing[n] == 0 || rejected[n] != 0) continue;
+                fill[n] = 255;
+                queue.Enqueue(n);
+            }
+        }
+        fill = BackgroundRemover.Shift(fill, width, height, r); // 連柔邊一起帶進來
+        for (var i = 0; i < mask.Length; i++)
+            if (fill[i] != 0) mask[i] = Math.Max(mask[i], other[i]);
+    }
+
     private static byte[] Blur(byte[] mask, int width, int height, int radius) =>
         Array.ConvertAll(GuidedFilter.Box(Array.ConvertAll(mask, m => (float)m), width, height, radius),
             v => (byte)Math.Clamp(v + 0.5f, 0f, 255f));

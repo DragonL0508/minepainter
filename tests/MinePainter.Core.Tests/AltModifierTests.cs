@@ -162,7 +162,7 @@ public class AltModifierTests
         Stroke(session.Eraser, session, new SKPoint(20, 32), new SKPoint(44, 32), ToolModifiers.Alt);
 
         Assert.Equal(0, AlphaAt(layer, 32, 32));
-        Assert.Contains("還原", message ?? "");
+        Assert.Contains("刷回來", message ?? "");
     }
 
     [Fact]

@@ -79,8 +79,7 @@ public class BackgroundRemovalCommandTests
             uint corner = 0;
             Assert.True(BackgroundRemovalCommand.Run(session, layer, (px, w, h, ct) =>
             {
-                Assert.Equal(52, w);
-                corner = px[0]; // 外接框的角落在圓形選取之外
+                if (w == 52) corner = px[0]; // 外接框的角落在圓形選取之外
                 return FakeSegmenter.WhiteIsBackground(px, w, h, ct);
             }, SelectionMask.FromPath(path, session.Document.Bounds)));
 
@@ -88,6 +87,87 @@ public class BackgroundRemovalCommandTests
             var after = Read(session, layer);
             Assert.Equal(255u, after[64 * Side + 32] >> 24);
             Assert.Equal(0u, after[64 * Side + 96]); // 選取外的另一個圓清掉
+        }
+    }
+
+    [Fact]
+    public void 有選取_框內漏掉的小塊_看整張時有就補回來()
+    {
+        var (session, layer) = TwoCircles();
+        using (session)
+        using (var path = new SKPath())
+        {
+            path.AddRect(new SKRect(6, 38, 58, 90));
+            Assert.True(BackgroundRemovalCommand.Run(session, layer, (px, w, h, ct) =>
+            {
+                var mask = FakeSegmenter.WhiteIsBackground(px, w, h, ct);
+                if (w == 52) // 只看框內時，圓的右緣缺一塊
+                    for (var y = 22; y < 30; y++)
+                    for (var x = 40; x < w; x++) mask[y * w + x] = 0;
+                return mask;
+            }, SelectionMask.FromPath(path, session.Document.Bounds)));
+
+            var after = Read(session, layer);
+            Assert.Equal(255u, after[64 * Side + 49] >> 24);
+            Assert.Equal(0u, after[64 * Side + 96]);
+        }
+    }
+
+    [Fact]
+    public void 補漏_不收另一個主體()
+    {
+        var mask = new byte[Side * Side];
+        var other = new byte[Side * Side];
+        for (var y = 40; y < 80; y++)
+        for (var x = 0; x < Side; x++)
+        {
+            if (x is >= 10 and < 50) mask[y * Side + x] = 255;
+            if (x is >= 10 and < 90) other[y * Side + x] = 255; // 緊貼著、跟主體一樣大
+        }
+        var before = mask.ToArray();
+        MaskCleanup.AddMissing(mask, other, Side, Side);
+        Assert.Equal(before, mask);
+    }
+
+    [Fact]
+    public void 去背後_橡皮擦按Alt刷回原圖_中間加圖層或undo都不影響()
+    {
+        var (session, layer) = TwoCircles();
+        using (session)
+        {
+            uint At(int x) => Read(session, layer)[64 * Side + x];
+            void Stroke(ITool tool, int x, ToolModifiers mods)
+            {
+                var e = new ToolPointerEvent(new SKPoint(x, 64), 1f, mods);
+                tool.OnPointerDown(e, session);
+                tool.OnPointerUp(e, session);
+            }
+            session.Eraser.Settings.Radius = 6;
+            session.Eraser.Settings.Hardness = 1;
+            Assert.True(BackgroundRemovalCommand.Run(session, layer, FakeSegmenter.WhiteIsBackground));
+            Assert.Equal(0u, At(64));
+
+            LayerCommands.DuplicateLayer(session.Document, session.History, layer);
+            session.Document.ActiveLayer = layer;
+            Stroke(session.Eraser, 64, ToolModifiers.Alt);
+            Assert.Equal(0xFFFFFFFFu, At(64));
+            Assert.Equal(0u, At(5)); // 沒刷到的地方不動
+
+            session.Undo();
+            Assert.Equal(0u, At(64));
+            Stroke(session.Eraser, 64, ToolModifiers.Alt);
+            Assert.Equal(0xFFFFFFFFu, At(64));
+
+            Stroke(session.Eraser, 32, ToolModifiers.None); // 擦掉主體，還是刷得回來
+            Stroke(session.Eraser, 32, ToolModifiers.Alt);
+            Assert.Equal(0xFFFF0000u, At(32));
+
+            // 在這一層畫過別的東西就不能再刷：會把畫的洗掉
+            Stroke(session.Brush, 5, ToolModifiers.None);
+            var painted = At(5);
+            Assert.NotEqual(0u, painted);
+            Stroke(session.Eraser, 5, ToolModifiers.Alt);
+            Assert.Equal(painted, At(5));
         }
     }
 

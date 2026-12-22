@@ -75,16 +75,16 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         if (e.Modifiers.HasFlag(ToolModifiers.Alt))
         {
             if (!_restore.Begin(session, layer, e.DocPosition, Settings.Radius, Settings.Hardness, 1f))
-                session.Notify("這一輪還沒擦過東西，沒有可以還原的內容");
+                session.Notify("沒有擦掉或去背去掉的東西可以刷回來");
             return;
         }
 
         var doc = session.Document;
         SKRectI dirty;
+        session.EraseBaseline.BeginErase(layer, session.History);
         lock (doc.SyncRoot)
         {
             _beforeSnapshot = layer.Surface.Snapshot();
-            session.EraseBaseline.BeginErase(layer, session.History);
             session.StrokeBuffer.Begin(layer.Id, session.Foreground, 1f, isEraser: true);
             _sampled = Settings.Sampling == BackgroundSampling.Once
                 ? SampleAt(layer, e.DocPosition)
@@ -152,7 +152,7 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         if (entry != null)
         {
             session.History.Push(entry);
-            session.EraseBaseline.AfterStroke(session.History);
+            session.EraseBaseline.Remember(session.History);
         }
         if (!dirtyDoc.IsEmpty) target?.Invalidate(dirtyDoc);
     }

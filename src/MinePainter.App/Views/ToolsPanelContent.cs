@@ -29,8 +29,8 @@ public sealed class ToolsPanelContent : UserControl
         [
             ("brush", MaterialIconKind.Brush, "筆刷 (B)：柔邊、抗鋸齒；按住 Alt＝暫時變成橡皮擦"),
             ("pencil", MaterialIconKind.Pencil, "鉛筆 (N)：硬邊、無抗鋸齒的方形筆尖（像素繪圖）；按住 Alt＝暫時變成橡皮擦"),
-            ("eraser", MaterialIconKind.Eraser, "橡皮擦 (E)：按住 Alt＝反向，把這一輪擦掉的內容擦回來"),
-            ("bgeraser", MaterialIconKind.EraserVariant, "去背筆 (Shift+E)：擦掉與筆刷中心相近的顏色，物件留下；按住 Alt＝把這一輪擦掉的擦回來"),
+            ("eraser", MaterialIconKind.Eraser, "橡皮擦 (E)：按住 Alt＝反向，把擦掉的、AI 去背去掉的刷回來"),
+            ("bgeraser", MaterialIconKind.EraserVariant, "去背筆 (Shift+E)：擦掉與筆刷中心相近的顏色，物件留下；按住 Alt＝把擦掉的、AI 去背去掉的刷回來"),
         ],
         [
             ("fill", MaterialIconKind.FormatColorFill, "油漆桶 (F)"),
