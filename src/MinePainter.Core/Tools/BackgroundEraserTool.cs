@@ -75,7 +75,7 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         if (e.Modifiers.HasFlag(ToolModifiers.Alt))
         {
             if (!_restore.Begin(session, layer, e.DocPosition, Settings.Radius, Settings.Hardness, 1f))
-                session.Notify("沒有擦掉或去背去掉的東西可以刷回來");
+                session.Notify("沒有東西可以刷回來：這層還沒擦過或去背過，或之後縮放、旋轉過");
             return;
         }
 
@@ -152,7 +152,7 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         if (entry != null)
         {
             session.History.Push(entry);
-            session.EraseBaseline.Remember(session.History);
+            session.EraseBaseline.AfterStroke(target!, session.History);
         }
         if (!dirtyDoc.IsEmpty) target?.Invalidate(dirtyDoc);
     }

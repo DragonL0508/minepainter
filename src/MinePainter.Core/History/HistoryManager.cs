@@ -132,6 +132,12 @@ public sealed class HistoryManager : IDisposable
         get { lock (_gate) return _undoIds.Count > 0 ? _undoIds[^1] : _baseId; }
     }
 
+    /// <summary>做出 <paramref name="stateId"/> 的那一步還在（沒被 undo 掉；太舊被淘汰的也算在）。</summary>
+    internal bool IsApplied(long stateId)
+    {
+        lock (_gate) return stateId <= _baseId || _undoIds.Contains(stateId);
+    }
+
     public HistoryManager(Document document)
     {
         _document = document;

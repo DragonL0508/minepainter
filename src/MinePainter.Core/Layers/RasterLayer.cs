@@ -22,6 +22,9 @@ public sealed class RasterLayer : LayerNode, IDisposable
 
     public TileSurface Surface { get; private set; }
 
+    /// <summary>像素座標的身分：縮放、旋轉過就換一個（undo 換回來），以前拍的快照才知道位置還對不對得上。</summary>
+    internal object PixelFrame { get; set; } = new();
+
     /// <summary>整批換掉像素（幾何操作用）；disposeOld=false 表示舊表面要留給 undo。</summary>
     internal void ReplaceSurface(TileSurface surface, bool disposeOld = true)
     {

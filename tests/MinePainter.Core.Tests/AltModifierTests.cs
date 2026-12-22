@@ -147,22 +147,25 @@ public class AltModifierTests
     }
 
     [Fact]
-    public void 中間做過別的事就不還原_免得把新畫的洗掉()
+    public void 擦完又畫過別的_還是刷得回擦之前的樣子()
     {
         using var session = NewSession();
         var layer = (RasterLayer)session.Document.ActiveLayer!;
 
         Stroke(session.Eraser, session, new SKPoint(20, 32), new SKPoint(44, 32), ToolModifiers.None);
-        // 插隊：在別的地方畫一筆（基準就過期了）
+        // 插隊：在別的地方畫一筆
         session.Foreground = SKColors.Red;
         Stroke(session.Brush, session, new SKPoint(5, 5), new SKPoint(10, 10), ToolModifiers.None);
 
-        string? message = null;
-        session.Notified += m => message = m;
         Stroke(session.Eraser, session, new SKPoint(20, 32), new SKPoint(44, 32), ToolModifiers.Alt);
+        Assert.True(AlphaAt(layer, 32, 32) > 250);
 
-        Assert.Equal(0, AlphaAt(layer, 32, 32));
-        Assert.Contains("刷回來", message ?? "");
+        // 再擦就是新的一輪：剛畫的被擦掉，刷回來的是剛畫的，不是更早的白底
+        Stroke(session.Eraser, session, new SKPoint(5, 5), new SKPoint(10, 10), ToolModifiers.None);
+        Assert.Equal(0, AlphaAt(layer, 7, 7));
+        Stroke(session.Eraser, session, new SKPoint(5, 5), new SKPoint(10, 10), ToolModifiers.Alt);
+        var pixel = MinePainter.Core.History.BackgroundRemovalCommand.ReadRegion(layer.Surface, new SKRectI(7, 7, 8, 8))[0];
+        Assert.True((pixel & 0xFF) < 40, $"{pixel:X8} 應該是紅色");
     }
 
     [Fact]

@@ -191,7 +191,7 @@ public static class BackgroundRemovalCommand
             // 離開文件鎖才 Push：這裡是背景執行緒，鎖內 Push 的順序（SyncRoot → 歷史鎖）
             // 與 Undo（歷史鎖 → SyncRoot）相反，兩邊撞上就互相卡死
             session.History.Push(historyEntry);
-            session.EraseBaseline.Adopt(original, layer, session.History);
+            session.EraseBaseline.AfterRemoval(original, layer, session.History);
             original = null;
             layer.InvalidateAll();
             return true;

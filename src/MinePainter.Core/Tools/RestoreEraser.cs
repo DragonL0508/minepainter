@@ -6,74 +6,102 @@ using SkiaSharp;
 namespace MinePainter.Core.Tools;
 
 /// <summary>
-/// 反向橡皮擦（橡皮擦／去背筆按住 Alt）要還原的「這一輪擦之前的樣子」；AI 去背也算一輪的開頭。
+/// 反向橡皮擦（橡皮擦／去背筆按住 Alt）刷回去的「原本」，每層一份：
+/// 做過 AI 去背的層＝第一次去背之前；其他的層＝這一輪擦除之前。
 ///
-/// 快照是引用式的（<see cref="TileSnapshot"/> 對每格 AddRef），成本等同一步 undo，
-/// 所以每一輪擦除開始時拍一張就好。這一層的像素被別的操作改過（畫了一筆、調了顏色…）就作廢重拍
-/// —— 不然 Alt 會把那些改動也一起洗掉。沒動到這一層像素的（加圖層、改效果、移動）不算，
-/// undo 回到認得的狀態也照樣能刷：去背後墊個底色檢查、刷錯按 Ctrl+Z 再刷都很平常。
+/// 之後在這層畫過、調過顏色都照樣能刷，跟原本不一樣的通通刷回原本（使用者 2026-12-22 指定）。
+/// 只有兩種情況刷不了：那次去背／擦除已經被 undo 掉，或圖層縮放、旋轉、翻轉過，原本的位置對不上。
+///
+/// 快照是引用式的（<see cref="TileSnapshot"/> 對每格 AddRef），只有後來改過的格才多佔記憶體。
 /// </summary>
 public sealed class EraseBaseline : IDisposable
 {
-    private TileSnapshot? _snapshot;
-    private TileSurface? _surface;
+    private sealed class Original(TileSnapshot snapshot, RasterLayer layer, bool fromRemoval)
+    {
+        public readonly TileSnapshot Snapshot = snapshot;
+        public readonly bool FromRemoval = fromRemoval;
 
-    /// <summary>最後一次確認有效時的像素版本。</summary>
-    private int _revision;
+        /// <summary>第一步去背／擦除做完的 <see cref="HistoryManager.StateId"/>；那一步還沒推進歷史是 null。</summary>
+        public long? Anchor;
 
-    /// <summary>基準有效的文件狀態（<see cref="HistoryManager.StateId"/>）；undo 會讓像素版本往前走，只能靠它認。</summary>
-    private readonly HashSet<long> _states = [];
+        /// <summary>最後一次擦除／還原後的像素版本與狀態：看得出這一輪中間有沒有別的操作插隊。</summary>
+        public int Revision = layer.Surface.Revision;
+        public readonly HashSet<long> States = [];
+
+        private readonly TileSurface _surface = layer.Surface;
+        private readonly object _frame = layer.PixelFrame;
+
+        public bool Fits(RasterLayer l) => ReferenceEquals(_surface, l.Surface) && ReferenceEquals(_frame, l.PixelFrame);
+    }
+
+    // shortcut: 去背過的層刪掉後快照留到關檔才放, 有人反覆「去背→刪層」吃光記憶體時再清
+    private readonly Dictionary<Guid, Original> _originals = [];
 
     /// <summary>
-    /// 開始一筆擦除：需要的話重新拍一張基準。
+    /// 開始一筆擦除：需要的話重新拍一張。
     /// 不要在 Document.SyncRoot 內呼叫：這裡會拿歷史鎖，順序與 Undo（歷史鎖 → SyncRoot）相反。
     /// </summary>
     public void BeginErase(RasterLayer layer, HistoryManager history)
     {
-        if (CanRestore(layer, history)) Remember(history);
-        else if (layer.Document is { } doc)
+        if (layer.Document is not { } doc) return;
+        // 一般擦除中間插了別的操作就算新的一輪：不然一路畫下來，Alt 會退回第一次擦之前的老樣子
+        if (InRound(layer, history))
         {
-            TileSnapshot snapshot;
-            lock (doc.SyncRoot) snapshot = layer.Surface.Snapshot();
-            Adopt(snapshot, layer, history);
+            _originals[layer.Id].States.Add(history.StateId);
+            return;
         }
+        // 擦除的只留最近一層的
+        foreach (var id in _originals.Where(p => !p.Value.FromRemoval).Select(p => p.Key).ToList()) Forget(id);
+        lock (doc.SyncRoot) Set(layer, layer.Surface.Snapshot(), fromRemoval: false);
+        _originals[layer.Id].States.Add(history.StateId);
     }
 
-    /// <summary>用現成的快照當基準（所有權轉移）。</summary>
-    public void Adopt(TileSnapshot snapshot, RasterLayer layer, HistoryManager history)
+    /// <summary>還在同一輪嗎：上次擦除／還原之後，這層像素沒被別的操作改過。去背過的層永遠算。</summary>
+    public bool InRound(RasterLayer layer, HistoryManager history) =>
+        CanRestore(layer, history) && _originals[layer.Id] is var o &&
+        (o.FromRemoval || o.Revision == layer.Surface.Revision || o.States.Contains(history.StateId));
+
+    /// <summary>AI 去背推完歷史後呼叫；<paramref name="snapshot"/> 是去掉之前的像素（所有權轉移）。</summary>
+    public void AfterRemoval(TileSnapshot snapshot, RasterLayer layer, HistoryManager history)
     {
-        Reset();
-        _snapshot = snapshot;
-        _surface = layer.Surface;
-        Remember(history);
+        // 連去好幾次：原本＝第一次之前的樣子
+        if (CanRestore(layer, history) && _originals[layer.Id].FromRemoval) snapshot.Dispose();
+        else Set(layer, snapshot, fromRemoval: true);
+        AfterStroke(layer, history);
     }
 
-    /// <summary>記住現在這個狀態是有效的。落筆前、以及一筆擦除／還原推完歷史後呼叫。</summary>
-    public void Remember(HistoryManager history)
+    /// <summary>一筆擦除／還原推完歷史後呼叫。</summary>
+    public void AfterStroke(RasterLayer layer, HistoryManager history)
     {
-        if (_surface == null) return;
-        _revision = _surface.Revision;
-        _states.Add(history.StateId);
+        if (!_originals.TryGetValue(layer.Id, out var o)) return;
+        o.Anchor ??= history.StateId;
+        o.Revision = layer.Surface.Revision;
+        o.States.Add(history.StateId);
     }
 
-    /// <summary>這個圖層現在有東西可以還原嗎。</summary>
+    /// <summary>這個圖層現在有東西可以刷回來嗎。</summary>
     public bool CanRestore(RasterLayer layer, HistoryManager history) =>
-        _snapshot != null &&
-        ReferenceEquals(_surface, layer.Surface) &&
-        (_surface!.Revision == _revision || _states.Contains(history.StateId));
+        _originals.TryGetValue(layer.Id, out var o) && o.Fits(layer) &&
+        o.Anchor is { } anchor && history.IsApplied(anchor);
 
-    /// <summary>基準快照裡的那一格（null＝這一格當時是空的）。</summary>
-    public Tile? TileAt(TileIndex idx) => _snapshot?.GetTile(idx);
+    /// <summary>原本的那一格（null＝這一格當時是空的）。</summary>
+    public Tile? TileAt(RasterLayer layer, TileIndex idx) => _originals[layer.Id].Snapshot.GetTile(idx);
 
-    private void Reset()
+    private void Set(RasterLayer layer, TileSnapshot snapshot, bool fromRemoval)
     {
-        _snapshot?.Dispose();
-        _snapshot = null;
-        _surface = null;
-        _states.Clear();
+        Forget(layer.Id);
+        _originals[layer.Id] = new Original(snapshot, layer, fromRemoval);
     }
 
-    public void Dispose() => Reset();
+    private void Forget(Guid id)
+    {
+        if (_originals.Remove(id, out var o)) o.Snapshot.Dispose();
+    }
+
+    public void Dispose()
+    {
+        foreach (var id in _originals.Keys.ToList()) Forget(id);
+    }
 }
 
 /// <summary>
@@ -94,16 +122,17 @@ public sealed class RestoreStroke
     private float _radius;
     private float _hardness;
     private float _opacity;
+    private bool _inRound;
 
     public bool IsActive { get; private set; }
 
-    /// <summary>落筆。回傳 false＝這一輪沒有基準可還原（呼叫端自己提示）。</summary>
+    /// <summary>落筆。回傳 false＝沒有原本可刷（呼叫端自己提示）。</summary>
     public bool Begin(EditorSession session, RasterLayer layer, SKPoint p,
         float radius, float hardness, float opacity)
     {
         var doc = session.Document;
         if (!session.EraseBaseline.CanRestore(layer, session.History)) return false;
-        session.EraseBaseline.Remember(session.History);
+        _inRound = session.EraseBaseline.InRound(layer, session.History);
 
         _layer = layer;
         _radius = Math.Max(0.5f, radius);
@@ -158,7 +187,8 @@ public sealed class RestoreStroke
         if (entry != null)
         {
             session.History.Push(entry);
-            session.EraseBaseline.Remember(session.History);
+            // 中間插過別的操作：不接回同一輪，下一次擦才會把後來畫的也拍進去
+            if (_inRound) session.EraseBaseline.AfterStroke(layer!, session.History);
         }
         if (!_dirtyDoc.IsEmpty) layer?.Invalidate(_dirtyDoc);
     }
@@ -211,7 +241,7 @@ public sealed class RestoreStroke
             var part = SKRectI.Intersect(tileRect, layerRect);
             if (part.Width <= 0 || part.Height <= 0) continue;
 
-            var source = baseline.TileAt(idx);
+            var source = baseline.TileAt(layer, idx);
             if (source == null && layer.Surface.GetTileForRead(idx) == null) continue; // 兩邊都空
 
             var tile = layer.Surface.GetTileForWrite(idx);

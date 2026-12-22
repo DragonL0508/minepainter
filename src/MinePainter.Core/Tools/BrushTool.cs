@@ -10,7 +10,7 @@ namespace MinePainter.Core.Tools;
 /// EraserTool 繼承並改為 DstOut。
 ///
 /// 按住 Alt＝反向（與選取工具的 Alt 減選同一個概念）：筆刷變成擦除、
-/// 橡皮擦變成「把這一輪擦掉的、AI 去背去掉的刷回來」（見 <see cref="RestoreStroke"/>）。
+/// 橡皮擦變成「刷回原本的樣子」（見 <see cref="RestoreStroke"/>）。
 /// </summary>
 public class BrushTool : ITool, IBrushCursorTool
 {
@@ -45,7 +45,7 @@ public class BrushTool : ITool, IBrushCursorTool
             if (!_restore.Begin(session, layer, e.DocPosition,
                     Settings.Radius, Settings.Hardness, Settings.Opacity))
             {
-                session.Notify("沒有擦掉或去背去掉的東西可以刷回來");
+                session.Notify("沒有東西可以刷回來：這層還沒擦過或去背過，或之後縮放、旋轉過");
             }
             return;
         }
@@ -169,7 +169,7 @@ public class BrushTool : ITool, IBrushCursorTool
         {
             session.History.Push(entry);
             // 這一步是我們推的：同一輪的下一筆擦除才不會誤判「中間有人插隊」而重拍基準
-            if (_erasing) session.EraseBaseline.Remember(session.History);
+            if (_erasing) session.EraseBaseline.AfterStroke(target!, session.History);
         }
         if (!dirtyDoc.IsEmpty && !buffer.IsLingering) target?.Invalidate(dirtyDoc);
     }

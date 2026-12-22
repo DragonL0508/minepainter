@@ -1031,7 +1031,15 @@ public sealed class TransformSession : IDisposable
                         affected.Right - item.BaseOffset.X, affected.Bottom - item.BaseOffset.Y);
                     pixelEntry = TileDeltaEntry.Capture(label, layer, item.Before, layerRect);
                 }
-                if (pixelEntry != null) entries.Add(pixelEntry);
+                if (pixelEntry != null)
+                {
+                    entries.Add(pixelEntry);
+                    object oldFrame = layer.PixelFrame, newFrame = new();
+                    layer.PixelFrame = newFrame;
+                    entries.Add(new ActionHistoryEntry(label, SKRectI.Empty,
+                        undo: _ => layer.PixelFrame = oldFrame,
+                        redo: _ => layer.PixelFrame = newFrame));
+                }
             }
 
             // 純平移落在 Offset：記位移變更

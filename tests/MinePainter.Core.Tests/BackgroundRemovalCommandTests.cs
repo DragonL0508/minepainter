@@ -162,12 +162,36 @@ public class BackgroundRemovalCommandTests
             Stroke(session.Eraser, 32, ToolModifiers.Alt);
             Assert.Equal(0xFFFF0000u, At(32));
 
-            // 在這一層畫過別的東西就不能再刷：會把畫的洗掉
-            Stroke(session.Brush, 5, ToolModifiers.None);
-            var painted = At(5);
-            Assert.NotEqual(0u, painted);
-            Stroke(session.Eraser, 5, ToolModifiers.Alt);
-            Assert.Equal(painted, At(5));
+            // 畫過、在別層擦過都不影響：跟原本不一樣的就刷回原本
+            session.Foreground = SKColors.Blue;
+            Stroke(session.Brush, 96, ToolModifiers.None);
+            Assert.NotEqual(0xFFFF0000u, At(96));
+            session.Document.ActiveLayer = session.Document.Root.Children.OfType<RasterLayer>().First(l => l != layer);
+            Stroke(session.Eraser, 32, ToolModifiers.None);
+            session.Document.ActiveLayer = layer;
+            Stroke(session.Eraser, 96, ToolModifiers.None);
+            Stroke(session.Eraser, 96, ToolModifiers.Alt);
+            Assert.Equal(0xFFFF0000u, At(96));
+
+            // 縮放過位置對不上：不刷；undo 縮放就又可以
+            var t = session.BeginTransform()!;
+            var r = t.TargetRect;
+            t.TargetRect = new SKRect(r.Left, r.Top, r.Left + r.Width / 2, r.Top + r.Height / 2);
+            t.Apply(preview: false);
+            session.CommitTransform();
+            string? message = null;
+            session.Notified += m => message = m;
+            Stroke(session.Eraser, 110, ToolModifiers.Alt);
+            Assert.Contains("刷回來", message ?? "");
+            session.Undo();
+            message = null;
+            Stroke(session.Eraser, 64, ToolModifiers.Alt);
+            Assert.Null(message);
+
+            // 去背本身被 undo 掉就沒有東西可刷
+            while (session.History.CanUndo) session.Undo();
+            Stroke(session.Eraser, 64, ToolModifiers.Alt);
+            Assert.NotNull(message);
         }
     }
 
