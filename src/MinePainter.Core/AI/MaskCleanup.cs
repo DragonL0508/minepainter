@@ -65,10 +65,10 @@ internal static class MaskCleanup
         Array.ConvertAll(GuidedFilter.Box(Array.ConvertAll(mask, m => (float)m), width, height, radius),
             v => (byte)Math.Clamp(v + 0.5f, 0f, 255f));
 
-    private readonly record struct Region(int Area, double Mean, int Min);
+    internal readonly record struct Region(int Area, double Mean, int Min);
 
-    /// <summary>標出 map 等於 value 的連通區（8 向），附上各區在 mask 裡的統計；編號從 1 起，0＝不屬於任何區。</summary>
-    private static (int[] Label, List<Region> Regions) Label(byte[] map, byte value, byte[] mask, int width, int height)
+    /// <summary>標出 map 等於 value 的連通區（預設 8 向），附上各區在 mask 裡的統計；編號從 1 起，0＝不屬於任何區。</summary>
+    internal static (int[] Label, List<Region> Regions) Label(byte[] map, byte value, byte[] mask, int width, int height, bool diagonal = true)
     {
         var label = new int[map.Length];
         var regions = new List<Region> { default };
@@ -90,7 +90,7 @@ internal static class MaskCleanup
                 for (var nx = Math.Max(0, x - 1); nx <= Math.Min(width - 1, x + 1); nx++)
                 {
                     var j = ny * width + nx;
-                    if (map[j] != value || label[j] != 0) continue;
+                    if (map[j] != value || label[j] != 0 || !diagonal && nx != x && ny != y) continue;
                     label[j] = id;
                     stack.Push(j);
                 }

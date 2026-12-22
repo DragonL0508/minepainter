@@ -91,7 +91,7 @@ public static class SubjectModel
     /// <summary>一塊 premul BGRA 像素 → 同尺寸的前景遮罩（0..255）。</summary>
     public static byte[] Segment(uint[] pixels, int width, int height, CancellationToken ct)
     {
-        var input = ToInput(pixels, width, height);
+        var input = ToInput(pixels, width, new SKRectI(0, 0, width, height));
         lock (Gate)
         {
             UnloadTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -100,14 +100,14 @@ public static class SubjectModel
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    return ToMask(InferViews(input, ct), width, height);
+                    return ToMask(FindSubject(pixels, input, width, height, ct), width, height);
                 }
                 catch (OnnxRuntimeException) when (!_gpuFailed && !ct.IsCancellationRequested)
                 {
                     // 顯示卡不支援、顯存不夠、驅動重置：這次執行期間都改用 CPU（慢，但一定跑得動）
                     Unload();
                     _gpuFailed = true;
-                    return ToMask(InferViews(input, ct), width, height);
+                    return ToMask(FindSubject(pixels, input, width, height, ct), width, height);
                 }
             }
             catch (OnnxRuntimeException) when (ct.IsCancellationRequested)
@@ -127,18 +127,46 @@ public static class SubjectModel
         _session = null;
     }
 
-    private static float[] InferViews(float[] rgb, CancellationToken ct)
+    /// <summary>先看整張，再把有爭議的小地方放大看。CPU 一次要十幾秒，兩輪都少看幾次。</summary>
+    private static byte[] FindSubject(uint[] pixels, float[] rgb, int width, int height, CancellationToken ct)
     {
-        // CPU 一次要十幾秒：只看前兩種（最互補的一對）
-        var views = _gpuFailed ? Views[..2] : Views;
-        var sum = new float[Side * Side];
-        foreach (var (mirror, gamma) in views)
+        // CPU 只看前兩種：最互補的一對
+        var views = Array.ConvertAll(_gpuFailed ? Views[..2] : Views, v => InferView(rgb, v.Mirror, v.Gamma, ct));
+        return CloseUp.Apply(views, rgb, Side, width, height, _gpuFailed ? 1 : 3, (tile, gamma) =>
         {
-            var alpha = Infer(Normalize(rgb, mirror, gamma), ct);
-            for (var i = 0; i < sum.Length; i++)
-                sum[i] += alpha[mirror ? Mirrored(i) : i] / views.Length;
+            int x0 = (int)((long)tile.Left * width / Side), y0 = (int)((long)tile.Top * height / Side);
+            var crop = new SKRectI(x0, y0,
+                Math.Max(x0 + 1, (int)((long)tile.Right * width / Side)), Math.Max(y0 + 1, (int)((long)tile.Bottom * height / Side)));
+            var close = ToInput(pixels, width, crop);
+            return [Shrink(InferView(close, false, gamma, ct), tile.Width, tile.Height),
+                    Shrink(InferView(close, true, gamma, ct), tile.Width, tile.Height)];
+        });
+    }
+
+    private static byte[] InferView(float[] rgb, bool mirror, float gamma, CancellationToken ct)
+    {
+        var alpha = Infer(Normalize(rgb, mirror, gamma), ct);
+        var mask = new byte[alpha.Length];
+        for (var i = 0; i < mask.Length; i++)
+            mask[i] = (byte)(Math.Clamp(alpha[mirror ? Mirrored(i) : i], 0f, 1f) * 255f + 0.5f);
+        return mask;
+    }
+
+    /// <summary>模型輸出縮回裁圖大小；取平均，細線才不會被跳過。</summary>
+    private static byte[] Shrink(byte[] mask, int width, int height)
+    {
+        var output = new byte[width * height];
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
+        {
+            int x0 = x * Side / width, x1 = Math.Max(x0 + 1, (x + 1) * Side / width);
+            int y0 = y * Side / height, y1 = Math.Max(y0 + 1, (y + 1) * Side / height);
+            var sum = 0;
+            for (var j = y0; j < y1; j++)
+            for (var i = x0; i < x1; i++) sum += mask[j * Side + i];
+            output[y * width + x] = (byte)(sum / ((x1 - x0) * (y1 - y0)));
         }
-        return sum;
+        return output;
     }
 
     /// <summary>同一列左右對調後的位置。</summary>
@@ -191,13 +219,13 @@ public static class SubjectModel
         return new InferenceSession(FilePath, options);
     }
 
-    /// <summary>縮到模型尺寸、轉成 0..1 的平面 RGB。</summary>
-    private static unsafe float[] ToInput(uint[] pixels, int width, int height)
+    /// <summary>把 crop 那塊縮放到模型尺寸、轉成 0..1 的平面 RGB。</summary>
+    private static unsafe float[] ToInput(uint[] pixels, int width, SKRectI crop)
     {
-        fixed (uint* p = pixels)
+        fixed (uint* p = &pixels[crop.Top * width + crop.Left])
         {
             using var source = new SKBitmap();
-            source.InstallPixels(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), (IntPtr)p, width * 4);
+            source.InstallPixels(new SKImageInfo(crop.Width, crop.Height, SKColorType.Bgra8888, SKAlphaType.Premul), (IntPtr)p, width * 4);
             using var small = source.Resize(new SKImageInfo(Side, Side, SKColorType.Bgra8888, SKAlphaType.Premul), SKFilterQuality.High)
                 ?? throw new InvalidOperationException("縮小影像失敗");
             const int plane = Side * Side;
@@ -213,12 +241,7 @@ public static class SubjectModel
         }
     }
 
-    private static byte[] ToMask(float[] alpha, int width, int height)
-    {
-        var small = new byte[alpha.Length];
-        for (var i = 0; i < small.Length; i++) small[i] = (byte)(Math.Clamp(alpha[i], 0f, 1f) * 255f + 0.5f);
-        small = MaskCleanup.Apply(small, Side, Side);
-        return Layers.LayerPixelSource.ResampleMask(small, new SKRectI(0, 0, Side, Side),
+    private static byte[] ToMask(byte[] small, int width, int height) =>
+        Layers.LayerPixelSource.ResampleMask(small, new SKRectI(0, 0, Side, Side),
             SKMatrix.CreateScale(width / (float)Side, height / (float)Side), new SKRectI(0, 0, width, height));
-    }
 }
