@@ -92,6 +92,45 @@ public class BackgroundRemovalCommandTests
     }
 
     [Fact]
+    public void 綠幕_模型漏掉的髮縫也去掉_主體裡的綠和黃不動()
+    {
+        const int n = 64;
+        uint green = 0xFF00FF00, pink = 0xFFFFA0B4, leaf = 0xFF20A040, yellow = 0xFFFFDC00;
+        var px = new uint[n * n];
+        var mask = new byte[n * n];
+        for (var y = 0; y < n; y++)
+        for (var x = 0; x < n; x++)
+        {
+            var i = y * n + x;
+            var inside = x is >= 12 and < 52 && y is >= 12 and < 52;
+            mask[i] = inside ? (byte)255 : (byte)0;
+            px[i] = !inside || x is 20 or 21 ? green : x is > 28 and < 36 ? leaf : x > 40 ? yellow : pink;
+            if (inside && x == 22) px[i] = 0xFF80D05A; // 髮縫邊：粉紅與綠各半
+        }
+        var cut = Cutout.Apply(px, mask, n, n);
+        uint At(int x) => cut[30 * n + x];
+        Assert.Equal(0u, At(20) >> 24);
+        Assert.InRange(At(22) >> 24, 100u, 220u);
+        Assert.True(((At(22) >> 8) & 0xFF) <= Math.Max((At(22) >> 16) & 0xFF, At(22) & 0xFF), $"{At(22):X8} 還偏綠");
+        Assert.Equal(pink, At(16));
+        Assert.Equal(leaf, At(32));
+        Assert.Equal(yellow, At(45));
+        Assert.Equal(yellow, At(51)); // 緊貼綠幕的黃色也不變透明
+    }
+
+    [Fact]
+    public void 白底_主體裡的白色不動()
+    {
+        const int n = 64;
+        var px = new uint[n * n];
+        var mask = new byte[n * n];
+        Array.Fill(px, 0xFFFFFFFFu);
+        for (var y = 12; y < 52; y++)
+        for (var x = 12; x < 52; x++) mask[y * n + x] = 255;
+        Assert.Equal(0xFFFFFFFFu, Cutout.Apply(px, mask, n, n)[30 * n + 30]);
+    }
+
+    [Fact]
     public void 推論失敗_圖層原封不動()
     {
         var (session, layer) = TwoCircles();

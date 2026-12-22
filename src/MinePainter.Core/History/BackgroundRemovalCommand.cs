@@ -18,9 +18,6 @@ namespace MinePainter.Core.History;
 /// </summary>
 public static class BackgroundRemovalCommand
 {
-    /// <summary>來源比畫布大到這個倍數以上才值得在來源解析度做（差不多大就沒必要多讀一次原圖）。</summary>
-    private const float HiResThreshold = 1.15f;
-
     /// <summary>
     /// 執行。長時間工作在呼叫端的背景執行緒上跑；只在讀寫圖層時短暫持鎖。
     /// 回傳 false = 圖層沒有內容、沒有動作。
@@ -111,10 +108,8 @@ public static class BackgroundRemovalCommand
             // ---- 3. 推論（鎖外）----
             // 選取範圍外的像素照樣給模型看：挖掉會多出一圈假的硬邊，模型會把它當成物件的輪廓
             byte[] mask;
-            LayerPixelSource? sourceAfter;
-            var hiResRegion = sourceBefore != null && sourceBefore.SourcePixelsPerLayerPixel >= HiResThreshold
-                ? sourceBefore.SourceRegionFor(crop)
-                : SKRectI.Empty;
+            LayerPixelSource? sourceAfter = null;
+            var hiResRegion = sourceBefore?.SourceRegionFor(crop) ?? SKRectI.Empty;
             if (sourceBefore != null && !hiResRegion.IsEmpty)
             {
                 var sourcePixels = sourceBefore.ReadPixels(hiResRegion);
@@ -128,17 +123,9 @@ public static class BackgroundRemovalCommand
             else
             {
                 mask = segment(pixels, crop.Width, crop.Height, ct);
-                sourceAfter = null;
             }
             var layerPixels = Cutout.Apply(pixels, mask, crop.Width, crop.Height);
             if (coverage != null) Multiply(layerPixels, coverage);
-            if (sourceBefore != null && sourceAfter == null)
-            {
-                // 來源跟畫布差不多大：同一份遮罩依矩陣套過去就好
-                if (coverage != null)
-                    for (var i = 0; i < mask.Length; i++) mask[i] = (byte)(mask[i] * coverage[i] / 255);
-                sourceAfter = sourceBefore.Masked(crop, mask, ct: ct);
-            }
             ct.ThrowIfCancellationRequested();
 
             // ---- 4. 寫回（鎖內）----

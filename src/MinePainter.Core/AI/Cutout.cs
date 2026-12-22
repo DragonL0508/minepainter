@@ -4,6 +4,7 @@ namespace MinePainter.Core.AI;
 /// 原圖＋前景遮罩 → 去背結果。邊緣半透明的像素本來就混著背景色，只乘 alpha 會留一圈背景色毛邊；
 /// 這裡用附近確定的前景色與背景色把混進來的背景扣掉（Forte 的 blur-fusion：
 /// F = f + α·(I − α·f − (1−α)·b)）。完全不透明的像素一個位元都不動。
+/// 背景是綠幕那種純色時改由 <see cref="SolidBackdrop"/> 用顏色精算邊緣。
 /// </summary>
 public static class Cutout
 {
@@ -16,9 +17,12 @@ public static class Cutout
     /// <summary>mask 高於／低於這個值才算「確定的」前景／背景。</summary>
     private const int Solid = 250, Empty = 5;
 
-    /// <summary>pixels 為 premul BGRA；回傳新的 premul 像素，alpha＝原本的 alpha × 遮罩。</summary>
+    /// <summary>pixels 為 premul BGRA；回傳新的 premul 像素，alpha＝原本的 alpha × 遮罩。
+    /// 純色背景時 <paramref name="mask"/> 會就地修正。</summary>
     public static uint[] Apply(uint[] pixels, byte[] mask, int width, int height)
     {
+        var output = new uint[pixels.Length];
+        var keyed = SolidBackdrop.Detect(pixels, mask)?.Refine(pixels, mask, width, height, output);
         var s = Math.Max(1, (int)MathF.Ceiling(Math.Max(width, height) / (float)GridSide));
         var gw = (width + s - 1) / s;
         var gh = (height + s - 1) / s;
@@ -40,14 +44,13 @@ public static class Cutout
         });
         for (var k = 0; k < 8; k++) grid[k] = GuidedFilter.Box(grid[k], gw, gh, Radius);
 
-        var output = new uint[pixels.Length];
         Parallel.For(0, height, y =>
         {
             for (var x = 0; x < width; x++)
             {
                 var i = y * width + x;
                 var m = mask[i];
-                if (m == 0) continue;
+                if (m == 0 || keyed?[i] > 0) continue;
                 var p = pixels[i];
                 if (m == 255) { output[i] = p; continue; }
                 if (!Unpremul(p, out var r, out var g, out var b)) continue;

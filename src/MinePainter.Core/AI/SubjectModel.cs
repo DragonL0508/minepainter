@@ -10,7 +10,7 @@ namespace MinePainter.Core.AI;
 ///
 /// remove.bg 的 API 在 2026-12-01 永久關閉，才換回本機。2026-12-22 同一組圖比過：BEN2 毛髮邊緣比完整版
 /// BiRefNet 乾淨、快十倍、模型小一半；BiRefNet 的 matting 版在 8 GB 顯示卡上放不下。
-/// 遮罩直接用，不要再加引導濾波、填實或對比 —— 毛茸茸的邊會被切成一塊塊（2026-09-07 踩過）。
+/// 遮罩只過 <see cref="MaskCleanup"/>（清掉大片半透明）；不要加引導濾波或對比 —— 毛茸茸的邊會被切成一塊塊（2026-09-07 踩過）。
 /// </summary>
 public static class SubjectModel
 {
@@ -178,6 +178,7 @@ public static class SubjectModel
     {
         var small = new byte[alpha.Length];
         for (var i = 0; i < small.Length; i++) small[i] = (byte)(Math.Clamp(alpha[i], 0f, 1f) * 255f + 0.5f);
+        small = MaskCleanup.Apply(small, Side, Side);
         return Layers.LayerPixelSource.ResampleMask(small, new SKRectI(0, 0, Side, Side),
             SKMatrix.CreateScale(width / (float)Side, height / (float)Side), new SKRectI(0, 0, width, height));
     }
