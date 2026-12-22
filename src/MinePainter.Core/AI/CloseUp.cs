@@ -4,7 +4,8 @@ namespace MinePainter.Core.AI;
 
 /// <summary>
 /// 第二輪：整張圖縮到 1024 時細線會糊掉，白帽子、髮尾這種只靠線稿跟背景分開的地方就認不準
-/// （使用者 2026-12-22：「明明肉眼可見的是分離的」）。把幾次看法不一致的小地方裁出來放大再看，只更新那裡。
+/// （使用者 2026-12-22：「明明肉眼可見的是分離的」）。把幾次看法不一致的小地方裁出來放大再看，
+/// 再用圖割決定去留：模型的把握度出主意，分界落在原圖的線條上，同一塊被線圍住的地方一起決定。
 /// 大範圍的爭議不處理：那是「誰才是主體」的問題，放大反而少了線索（相機旁的琴鍵會被撿回來）。
 /// </summary>
 internal static class CloseUp
@@ -45,14 +46,8 @@ internal static class CloseUp
         }
         if (area == 0) return clean;
 
-        // 只留貼著主體的小塊
-        dispute = BackgroundRemover.Shift(BackgroundRemover.Shift(dispute, side, side, -2), side, side, 2);
-        var nearCore = BackgroundRemover.Shift(Array.ConvertAll(clean, m => m >= 128 ? (byte)255 : (byte)0), side, side, 4);
-        var (label, regions) = MaskCleanup.Label(dispute, 255, mean, side, side);
-        var touches = new bool[regions.Count];
-        for (var i = 0; i < n; i++) if (nearCore[i] != 0) touches[label[i]] = true;
-        for (var i = 0; i < n; i++)
-            if (!touches[label[i]] || regions[label[i]].Area is var a && (a <= 40 || a >= area * 0.06)) dispute[i] = 0;
+        var core = Array.ConvertAll(clean, m => m >= 128 ? (byte)255 : (byte)0);
+        dispute = SmallAndAttached(dispute, 2, core, side, area);
 
         // 裁圖是主體的一半大：夠近看得到細線，又還認得出是什麼
         var span = Math.Max((right - left) * (double)width / side, (bottom - top) * (double)height / side) / 2;
@@ -95,74 +90,150 @@ internal static class CloseUp
         }
         if (!looked) return clean;
 
-        // 放大後更像主體的那幾塊才採用：變得更不像，多半是裁圖少了線索（盆栽下面的木架會被當背景）
-        var gain = new double[regions.Count];
+        // 第一輪每次都看走眼的地方沒有「不一致」，放大才看得出來：跟第一輪差很多的也算爭議
         for (var i = 0; i < n; i++)
-            if (dispute[i] != 0 && weights[i] > 0) gain[label[i]] += sums[i] / weights[i] - mean[i];
+            if (weights[i] > 0.5f && sums[i] / weights[i] - mean[i] > 64) dispute[i] = 255;
+        dispute = SmallAndAttached(dispute, 1, core, side, area);
+        var zone = BackgroundRemover.Shift(dispute, side, side, 6);
+        var belief = new float[n];
         for (var i = 0; i < n; i++)
-            if (gain[label[i]] <= 0) dispute[i] = 0;
-        return Merge(mean, clean, evidence, dispute, sums, weights, side, area);
+        {
+            if (weights[i] <= 0.3f) zone[i] = 0;
+            // 放大看只加分不扣分：變得更不像，多半是裁圖少了線索（盆栽下面的木架會被當背景）
+            else belief[i] = Math.Max(mean[i], 0.3f * mean[i] + 0.7f * sums[i] / weights[i]);
+        }
+        var cut = Cut(rgb, belief, zone, core, side);
+        FillEnclosed(cut, zone, evidence, weights, side, area);
+        DropStray(cut, core, views, side, area);
+
+        // 分界內外各一格留軟邊，其餘全有或全無
+        var inner = BackgroundRemover.Shift(cut, side, side, -1);
+        var outer = BackgroundRemover.Shift(cut, side, side, 1);
+        var deep = BackgroundRemover.Shift(cut, side, side, -2);
+        var soft = GuidedFilter.Box(Array.ConvertAll(cut, c => (float)c), side, side, 1);
+        for (var i = 0; i < n; i++)
+        {
+            if (deep[i] != 0 && weights[i] > 0.5f) clean[i] = 255; // 放大看過的地方，輪廓裡面不留半透明
+            if (zone[i] == 0) continue;
+            var own = Math.Clamp((belief[i] - 30) / 0.6f, 0, 255); // 放大看的把握度偏保守，拉開對比
+            clean[i] = inner[i] != 0 ? (byte)255
+                : outer[i] == 0 ? (byte)0
+                : (byte)Math.Clamp(cut[i] != 0 ? Math.Max(own, soft[i]) : Math.Min(own, soft[i]), 0, 255);
+        }
+        return clean;
     }
 
-    private static byte[] Merge(byte[] mean, byte[] clean, byte[] evidence, byte[] dispute, float[] sums, float[] weights, int side, int area)
+    /// <summary>去掉毛邊後，只留貼著主體、又不太大的區塊。</summary>
+    private static byte[] SmallAndAttached(byte[] map, int open, byte[] core, int side, int area)
     {
-        var n = mean.Length;
-        var near = GuidedFilter.Box(Array.ConvertAll(BackgroundRemover.Shift(dispute, side, side, 8), d => d / 255f), side, side, 4);
-        var output = new byte[n];
-        var zone = new bool[n]; // 以放大看的結果為準的地方
-        var core = new byte[n];
-        for (var i = 0; i < n; i++)
+        map = BackgroundRemover.Shift(BackgroundRemover.Shift(map, side, side, -open), side, side, open);
+        var near = BackgroundRemover.Shift(core, side, side, 4);
+        var (label, regions) = MaskCleanup.Label(map, 255, map, side, side);
+        var touches = new bool[regions.Count];
+        for (var i = 0; i < map.Length; i++) if (near[i] != 0) touches[label[i]] = true;
+        for (var i = 0; i < map.Length; i++)
+            if (!touches[label[i]] || regions[label[i]].Area is var a && (a <= 40 || a >= area * 0.06)) map[i] = 0;
+        return map;
+    }
+
+    /// <summary>zone 裡重新切主體與背景，外面照 core。顏色差越大的地方切起來越便宜，所以會沿著線稿切。</summary>
+    private static byte[] Cut(float[] rgb, float[] belief, byte[] zone, byte[] core, int side)
+    {
+        const float smooth = 4f, noise = 8f / 255; // 色差遠小於 noise 的算同一塊
+        const float half = 0.35f;                  // 把握度過這條線就偏主體；真的背景幾乎都是 0
+        var n = side * side;
+        var node = new int[n];
+        var count = 0;
+        for (var i = 0; i < n; i++) node[i] = zone[i] != 0 ? count++ : -1;
+        var graph = new GrabCut.MaxFlow(count, count * 4);
+        var pull = new float[count];
+        for (var y = 0; y < side; y++)
+        for (var x = 0; x < side; x++)
         {
-            var a = Math.Min(weights[i], 1) * near[i];
-            zone[i] = a > 0.5f;
-            output[i] = clean[i];
-            if (zone[i])
+            var i = y * side + x;
+            if (node[i] >= 0)
             {
-                // 放大看的把握度普遍偏保守，拉開對比
-                var close = Math.Clamp((sums[i] / weights[i] - 30) / 0.6f, 0, 255);
-                output[i] = (byte)(mean[i] * (1 - a) + close * a + 0.5f);
+                var b = belief[i] / 255;
+                pull[node[i]] += Math.Clamp(MathF.Log((b + 0.02f) / (1.02f - b) * (1 - half) / half), -3, 3);
             }
-            if (output[i] >= 128) core[i] = 255;
+            Link(i, x + 1, y, 1);
+            Link(i, x, y + 1, 1);
+            Link(i, x + 1, y + 1, 0.7f);
+            Link(i, x - 1, y + 1, 0.7f);
         }
+        for (var k = 0; k < count; k++) graph.AddTerminal(k, Math.Max(pull[k], 0), Math.Max(-pull[k], 0));
+        graph.Compute();
+        var cut = (byte[])core.Clone();
+        for (var i = 0; i < n; i++)
+            if (node[i] >= 0) cut[i] = graph.IsSource(node[i]) ? (byte)255 : (byte)0;
+        return cut;
 
-        // 外框線抓到了、裡面沒抓到：被線圍住，又有哪一次覺得是主體，就補滿。真的空隙每次都會說是背景。
+        void Link(int i, int x, int y, float weight)
+        {
+            if (x < 0 || x >= side || y >= side) return;
+            var j = y * side + x;
+            int a = node[i], b = node[j];
+            if (a < 0 && b < 0) return;
+            float far = 0;
+            for (var c = 0; c < 3; c++) far = Math.Max(far, Math.Abs(rgb[c * n + i] - rgb[c * n + j]));
+            var cost = smooth * weight * Math.Max(MathF.Exp(-far * far / (2 * noise * noise)), 0.02f);
+            if (a >= 0 && b >= 0) graph.AddEdge(a, b, cost);
+            else if (a >= 0) pull[a] += core[j] != 0 ? cost : -cost; // 隔壁已經定案
+            else pull[b] += core[i] != 0 ? cost : -cost;
+        }
+    }
+
+    /// <summary>被主體圍住、又有哪一次覺得是主體的洞補滿（髮束間的亮部）。真的空隙每次都會說是背景。</summary>
+    private static void FillEnclosed(byte[] cut, byte[] zone, byte[] evidence, float[] weights, int side, int area)
+    {
         // 只走上下左右，斜的細線才圍得住
-        var (label, regions) = MaskCleanup.Label(core, 0, evidence, side, side, diagonal: false);
+        var (label, regions) = MaskCleanup.Label(cut, 0, evidence, side, side, diagonal: false);
         var open = new bool[regions.Count];
-        var inZone = new int[regions.Count];
-        var seen = new int[regions.Count];
+        for (var i = 0; i < cut.Length; i++)
+            if (weights[i] <= 0.5f || i < side || i >= cut.Length - side || i % side == 0 || i % side == side - 1) open[label[i]] = true;
+        for (var i = 0; i < cut.Length; i++)
+        {
+            if (label[i] == 0 || open[label[i]]) continue;
+            var r = regions[label[i]];
+            if (r.Area < area * 0.001 ? r.Mean > 0.2 * 255 : r.Area < area * 0.02 && r.Mean > 0.35 * 255)
+                cut[i] = zone[i] = 255;
+        }
+    }
+
+    /// <summary>新增的部分要像主體的一部分：大半懸在外面的（背景的電線、招牌）、第一輪完全沒感覺的都不要。</summary>
+    private static void DropStray(byte[] cut, byte[] core, byte[][] views, int side, int area)
+    {
+        var n = cut.Length;
+        var added = new byte[n];
+        var hint = new byte[n];
         for (var i = 0; i < n; i++)
         {
-            if (zone[i]) inZone[label[i]]++;
-            if (weights[i] > 0.5f) seen[label[i]]++;
-            if (i < side || i >= n - side || i % side == 0 || i % side == side - 1) open[label[i]] = true;
+            if (cut[i] != 0 && core[i] == 0) added[i] = 255;
+            foreach (var v in views) hint[i] = Math.Max(hint[i], v[i]);
+        }
+        var (label, regions) = MaskCleanup.Label(added, 255, hint, side, side);
+        var ring = new int[regions.Count];
+        var attached = new int[regions.Count];
+        for (var i = 0; i < n; i++)
+        {
+            if (added[i] != 0) continue;
+            int x = i % side, id = 0;
+            if (x > 0) id = label[i - 1];
+            if (id == 0 && x < side - 1) id = label[i + 1];
+            if (id == 0 && i >= side) id = label[i - side];
+            if (id == 0 && i < n - side) id = label[i + side];
+            ring[id]++;
+            if (core[i] != 0) attached[id]++;
         }
         for (var i = 0; i < n; i++)
         {
-            if (label[i] is not (> 0 and var id) || open[id]) continue;
-            var r = regions[id];
-            // 針孔大的洞多半是線稿之間的亮部：放大看過、有一點像就補
-            if (r.Area < area * 0.001
-                    ? r.Mean > 0.25 * 255 && seen[id] == r.Area
-                    : r.Area < area * 0.02 && r.Mean > 0.35 * 255 && inZone[id] > r.Area * 0.2)
-                core[i] = 255;
+            if (label[i] is not (> 0 and var id)) continue;
+            if (attached[id] < ring[id] * 0.3 || regions[id].Area >= area * 0.001 && regions[id].Mean < 0.15 * 255) cut[i] = 0;
         }
 
-        // 碎屑丟掉；輪廓內外兩三格留軟邊，其餘全有或全無
-        (label, regions) = MaskCleanup.Label(core, 255, mean, side, side);
+        (label, regions) = MaskCleanup.Label(cut, 255, cut, side, side);
         for (var i = 0; i < n; i++)
-            if (label[i] > 0 && regions[label[i]].Area < area * 0.001) core[i] = 0;
-        var inner = BackgroundRemover.Shift(core, side, side, -2);
-        var outer = BackgroundRemover.Shift(core, side, side, 3);
-        var soft = GuidedFilter.Box(Array.ConvertAll(core, c => (float)c), side, side, 1);
-        for (var i = 0; i < n; i++)
-        {
-            if (inner[i] != 0 && (zone[i] || output[i] < 128)) output[i] = 255;
-            else if (!zone[i] && (core[i] == 0 || output[i] >= 128)) continue;
-            else if (outer[i] == 0) output[i] = 0;
-            else if (core[i] != 0 && output[i] < 128) output[i] = (byte)Math.Max(output[i], Math.Clamp(soft[i], 0, 255));
-        }
-        return output;
+            if (label[i] > 0 && regions[label[i]].Area < area * 0.001) cut[i] = 0;
     }
 
     /// <summary>爭議最多的那塊裁圖；差不多多的位置取正中間，讓爭議離裁圖邊緣遠一點。太少就回傳 null。</summary>
