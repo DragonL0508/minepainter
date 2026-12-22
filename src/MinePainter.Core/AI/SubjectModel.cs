@@ -25,6 +25,13 @@ public static class SubjectModel
     /// <summary>模型輸入邊長（固定）。</summary>
     private const int Side = 1024;
 
+    /// <summary>
+    /// 同一張圖換幾種樣子各看一次、取平均。模型對左右和明暗很敏感：過曝天空前的白帽子正著看不見，
+    /// 鏡像或調暗就看得到（使用者 2026-12-22 回報「帽子被去掉了」）；調暗會吃掉暗處，所以只佔一份。
+    /// 試過加第二個模型（BiRefNet 精簡版、動漫版 ToonOut）：要多下載幾百 MB，還會多抓背景雜物。
+    /// </summary>
+    private static readonly (bool Mirror, float Gamma)[] Views = [(false, 1f), (true, 2.2f), (true, 1f)];
+
     /// <summary>閒置這麼久就放掉模型：留著下一張只要半秒，但會佔住約 2 GB 記憶體。</summary>
     private static readonly TimeSpan IdleUnload = TimeSpan.FromMinutes(2);
 
@@ -93,14 +100,14 @@ public static class SubjectModel
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    return ToMask(Infer(input, ct), width, height);
+                    return ToMask(InferViews(input, ct), width, height);
                 }
                 catch (OnnxRuntimeException) when (!_gpuFailed && !ct.IsCancellationRequested)
                 {
                     // 顯示卡不支援、顯存不夠、驅動重置：這次執行期間都改用 CPU（慢，但一定跑得動）
                     Unload();
                     _gpuFailed = true;
-                    return ToMask(Infer(input, ct), width, height);
+                    return ToMask(InferViews(input, ct), width, height);
                 }
             }
             catch (OnnxRuntimeException) when (ct.IsCancellationRequested)
@@ -118,6 +125,38 @@ public static class SubjectModel
     {
         _session?.Dispose();
         _session = null;
+    }
+
+    private static float[] InferViews(float[] rgb, CancellationToken ct)
+    {
+        // CPU 一次要十幾秒：只看前兩種（最互補的一對）
+        var views = _gpuFailed ? Views[..2] : Views;
+        var sum = new float[Side * Side];
+        foreach (var (mirror, gamma) in views)
+        {
+            var alpha = Infer(Normalize(rgb, mirror, gamma), ct);
+            for (var i = 0; i < sum.Length; i++)
+                sum[i] += alpha[mirror ? Mirrored(i) : i] / views.Length;
+        }
+        return sum;
+    }
+
+    /// <summary>同一列左右對調後的位置。</summary>
+    private static int Mirrored(int i) => i - i % Side + Side - 1 - i % Side;
+
+    /// <summary>0..1 的平面 RGB → 模型輸入：可鏡像、調暗，再做 ImageNet 正規化。</summary>
+    private static float[] Normalize(float[] rgb, bool mirror, float gamma)
+    {
+        const int plane = Side * Side;
+        ReadOnlySpan<float> mean = [0.485f, 0.456f, 0.406f], std = [0.229f, 0.224f, 0.225f];
+        var input = new float[rgb.Length];
+        for (var k = 0; k < 3; k++)
+        for (var i = 0; i < plane; i++)
+        {
+            var v = rgb[k * plane + (mirror ? Mirrored(i) : i)];
+            input[k * plane + i] = ((gamma == 1f ? v : MathF.Pow(v, gamma)) - mean[k]) / std[k];
+        }
+        return input;
     }
 
     private static float[] Infer(float[] input, CancellationToken ct)
@@ -152,7 +191,7 @@ public static class SubjectModel
         return new InferenceSession(FilePath, options);
     }
 
-    /// <summary>縮到模型尺寸、ImageNet 正規化、轉成平面 RGB。</summary>
+    /// <summary>縮到模型尺寸、轉成 0..1 的平面 RGB。</summary>
     private static unsafe float[] ToInput(uint[] pixels, int width, int height)
     {
         fixed (uint* p = pixels)
@@ -166,9 +205,9 @@ public static class SubjectModel
             var s = (byte*)small.GetPixels();
             for (var i = 0; i < plane; i++, s += 4)
             {
-                input[i] = (s[2] / 255f - 0.485f) / 0.229f;
-                input[plane + i] = (s[1] / 255f - 0.456f) / 0.224f;
-                input[plane * 2 + i] = (s[0] / 255f - 0.406f) / 0.225f;
+                input[i] = s[2] / 255f;
+                input[plane + i] = s[1] / 255f;
+                input[plane * 2 + i] = s[0] / 255f;
             }
             return input;
         }

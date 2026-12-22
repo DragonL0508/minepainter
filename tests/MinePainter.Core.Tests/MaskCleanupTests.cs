@@ -36,6 +36,19 @@ public class MaskCleanupTests
         Assert.Equal(0, At(21, 201));
     }
 
+    /// <summary>過曝天空前的白帽子：帽緣十幾格寬、模型只給六七成把握，不能留成半透明。</summary>
+    [Fact]
+    public void 貼著輪廓的十幾格寬半透明要變實心()
+    {
+        var mask = new byte[N * N];
+        Fill(mask, 60, 60, 160, 160, 255);
+        Fill(mask, 160, 60, 172, 160, 170);
+
+        var clean = MaskCleanup.Apply(mask, N, N);
+        for (var x = 150; x < 168; x++) Assert.Equal(255, clean[110 * N + x]);
+        Assert.Equal(0, clean[110 * N + 180]);
+    }
+
     [Fact]
     public void 全空和全滿都不動()
     {

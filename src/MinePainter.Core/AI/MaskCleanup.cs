@@ -8,8 +8,11 @@ namespace MinePainter.Core.AI;
 /// </summary>
 internal static class MaskCleanup
 {
-    /// <summary>輪廓內外各留幾格給半透明；比兩倍還寬的半透明就算「一大片」。</summary>
+    /// <summary>輪廓內外各留幾格給半透明。</summary>
     private const int Band = 8;
+
+    /// <summary>半透明寬到 2×這個＋1 格就算「一大片」；放寬會漏掉帽緣那種十幾格寬的半透明。</summary>
+    private const int Wide = 4;
 
     /// <summary>沒把握的區域輪廓凹凸不平，磨順的半徑。</summary>
     private const int Smooth = 6;
@@ -18,7 +21,7 @@ internal static class MaskCleanup
     {
         var n = mask.Length;
         var semi = Array.ConvertAll(mask, m => m is > 15 and < 240 ? (byte)255 : (byte)0);
-        var haze = BackgroundRemover.Shift(BackgroundRemover.Shift(semi, width, height, -Band), width, height, Band);
+        var haze = BackgroundRemover.Shift(BackgroundRemover.Shift(semi, width, height, -Wide), width, height, Wide);
         var nearHaze = BackgroundRemover.Shift(haze, width, height, 12);
 
         // 1. 大片半透明：整塊看平均，過半就全留，不然全去
