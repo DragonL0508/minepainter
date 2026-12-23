@@ -245,6 +245,19 @@ public class PenToolTests
         Click(pen, session, added.X, added.Y);
         Assert.Equal(3, session.PenPath!.Count);
         Assert.Equal(new SKPoint(120, 20), session.PenPath.Anchors[1].Point);
+
+        // Ctrl+Z：誤刪的錨點救得回來，一路退到空路徑；重做再回來
+        session.Undo();
+        Assert.Equal(4, session.PenPath!.Count);
+        session.Undo(); // Ctrl＋點（只換選取）
+        session.Undo(); // 加點
+        Assert.Equal(3, session.PenPath!.Count);
+        session.Undo();
+        session.Undo();
+        session.Undo();
+        Assert.Null(session.PenPath);
+        session.Redo();
+        Assert.Equal(1, session.PenPath!.Count);
     }
 
     [Fact]

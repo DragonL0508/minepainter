@@ -58,6 +58,7 @@ public sealed class PenTool : ITool
     private SKPoint _press;
     private PenAnchor _startAnchor = PenAnchor.Corner(SKPoint.Empty);
     private PenPath _startPath = PenPath.Empty;
+    private PenPath? _before; // 按下那一刻的路徑：放開時整個手勢記成一步 undo
     private float _tolerance = 8f;
 
     /// <summary>命中容差（doc px）＝螢幕 8px。</summary>
@@ -99,6 +100,7 @@ public sealed class PenTool : ITool
         _tolerance = ToleranceFor(e.ViewScale);
         _press = p;
         _moved = false;
+        _before = session.PenPath;
         var ctrl = e.Modifiers.HasFlag(ToolModifiers.Ctrl);
         var alt = e.Modifiers.HasFlag(ToolModifiers.Alt);
         var path = session.PenPath;
@@ -205,8 +207,13 @@ public sealed class PenTool : ITool
     {
         var mode = _mode;
         _mode = Mode.None;
-        if (_moved || session.PenPath is not { } path) return;
+        if (!_moved && session.PenPath is { } path) ApplyClick(mode, path, session);
+        PenCommands.Record(session, _before);
+    }
 
+    /// <summary>沒拖就放開：刪錨點／變角點／線段上加點。</summary>
+    private void ApplyClick(Mode mode, PenPath path, EditorSession session)
+    {
         switch (mode)
         {
             case Mode.Anchor when _deleteOnClick:
@@ -239,15 +246,33 @@ public sealed class PenTool : ITool
 public static class PenCommands
 {
     /// <summary>Backspace／Delete：刪掉選中的錨點（接著畫的時候就是最後一個）；空了就清掉。</summary>
+    /// <summary>
+    /// 路徑從 <paramref name="before"/> 變成現在這樣，記一步 undo（Ctrl+Z 退回上一個路徑狀態）。
+    /// 路徑不在文件裡，但走同一條 history 才能跟描邊／填滿照發生順序復原。
+    /// </summary>
+    public static void Record(EditorSession session, PenPath? before)
+    {
+        var after = session.PenPath;
+        if (ReferenceEquals(before, after)) return;
+        session.History.Push(new ActionHistoryEntry("鋼筆路徑", SKRectI.Empty,
+            _ => session.PenPath = before, _ => session.PenPath = after));
+    }
+
     public static void RemoveLast(EditorSession session)
     {
         if (session.PenPath is not { IsEmpty: false } path) return;
         var next = path.Active >= 0 && path.Active < path.Count - 1 ? path.RemoveAt(path.Active) : path.RemoveLast();
         session.PenPath = next.IsEmpty ? null : next;
+        Record(session, path);
     }
 
     /// <summary>Esc：丟棄工作路徑。</summary>
-    public static void Clear(EditorSession session) => session.PenPath = null;
+    public static void Clear(EditorSession session)
+    {
+        var before = session.PenPath;
+        session.PenPath = null;
+        Record(session, before);
+    }
 
     /// <summary>結束開放路徑（之後點擊開新路徑）。</summary>
     public static void Finish(EditorSession session)
