@@ -352,7 +352,10 @@ public sealed class Compositor : IDisposable
                     {
                         var wait = NextReadyDelayLocked();
                         if (wait <= 0) break;
-                        Monitor.Wait(_dirtyGate, Math.Min(wait, 100));
+                        // 逾時且沒有格子在排：真的出去跑一輪效果堆疊。畫布外的變更不會標髒任何格子
+                        // （Document.NotifyChanged 裁掉了），不這樣做的話那一層的效果快取永遠沒人算 ——
+                        // 物件在畫布外被復原後，快取停在舊的樣子（選取框、伸進畫布的陰影都跟著錯）。
+                        if (!Monitor.Wait(_dirtyGate, Math.Min(wait, 100)) && _dirty.Count == 0 && !IsSuspended) break;
                     }
                 }
                 if (token.IsCancellationRequested) break;
