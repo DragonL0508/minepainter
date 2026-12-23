@@ -6,10 +6,25 @@ using SkiaSharp;
 
 namespace MinePainter.Core.Tools;
 
+/// <summary>鋼筆游標旁的小記號：按下去會發生什麼（PS 的 +／−／○）。</summary>
+public enum PenHint
+{
+    None,
+    /// <summary>在線段上加錨點（拖曳＝彎這一段）。</summary>
+    Insert,
+    /// <summary>刪掉這個錨點（拖曳＝移動它）。</summary>
+    Delete,
+    /// <summary>封閉路徑。</summary>
+    Close,
+    /// <summary>Alt：平滑點↔角點。</summary>
+    Convert,
+}
+
 /// <summary>
-/// 鋼筆工具（Photoshop 式）：點一下＝角點、按住拖曳＝拉出對稱把手的平滑點；
-/// 點回第一個錨點＝封閉；拖既有錨點＝移動它；拖選中錨點的把手＝調曲線
-/// （對側把手跟著轉、保持自己的長度；Alt＝只動這一側，把平滑點折成尖角）；Shift＝把手方向吸 45°。
+/// 鋼筆工具（Photoshop 式）：點一下＝角點、按住拖曳＝拉出對稱把手的平滑點；點回第一個錨點＝封閉。
+/// 既有路徑上：點錨點＝刪除、拖錨點＝移動（Ctrl＋點＝只選取，看它的把手）；
+/// 點線段＝加錨點、拖線段＝只彎那一段；Alt＋點錨點＝變角點、Alt＋拖錨點＝重拉把手；
+/// 拖把手＝調曲線（平滑點對側跟著轉、保持自己的長度；Alt＝折斷，之後兩支各自獨立）；Shift＝方向吸 45°。
 /// 路徑本身不畫進圖層 —— 之後「轉為選取」「描邊路徑」「填滿路徑」（見 <see cref="PenCommands"/>）。
 /// Enter／Esc／Backspace 由 UI 轉呼叫 PenCommands（情境鍵）。
 /// </summary>
@@ -25,19 +40,54 @@ public sealed class PenTool : ITool
         None,
         /// <summary>剛加入錨點；拖過門檻就拉出對稱把手。</summary>
         NewAnchor,
-        MoveAnchor,
-        MoveHandle,
+        /// <summary>按在既有錨點上：拖＝移動，沒拖就放開＝刪除（<see cref="_deleteOnClick"/>）。</summary>
+        Anchor,
+        /// <summary>Alt 按在錨點上：拖＝重拉對稱把手，沒拖＝變角點。</summary>
+        Convert,
+        Handle,
+        /// <summary>按在線段上：拖＝彎這一段，沒拖＝加錨點。</summary>
+        Segment,
     }
 
     private Mode _mode;
     private int _index;
     private bool _outHandle;
+    private bool _moved;
+    private bool _deleteOnClick;
+    private float _segmentT;
     private SKPoint _press;
     private PenAnchor _startAnchor = PenAnchor.Corner(SKPoint.Empty);
+    private PenPath _startPath = PenPath.Empty;
     private float _tolerance = 8f;
 
     /// <summary>命中容差（doc px）＝螢幕 8px。</summary>
-    private static float ToleranceFor(ToolPointerEvent e) => 8f / Math.Max(0.01f, e.ViewScale);
+    private static float ToleranceFor(float viewScale) => 8f / Math.Max(0.01f, viewScale);
+
+    /// <summary>指標停在這裡按下去會做什麼（給游標旁的記號用；與 <see cref="OnPointerDown"/> 同一套判斷順序）。</summary>
+    public PenHint HintAt(SKPoint p, float viewScale, ToolModifiers modifiers, PenPath? path)
+    {
+        if (path is not { IsEmpty: false }) return PenHint.None;
+        var tolerance = ToleranceFor(viewScale);
+        if (HitHandle(path, p, tolerance) != null) return PenHint.None;
+        var hit = path.HitAnchor(p, tolerance);
+        if (hit >= 0)
+        {
+            if (modifiers.HasFlag(ToolModifiers.Alt)) return PenHint.Convert;
+            if (modifiers.HasFlag(ToolModifiers.Ctrl)) return PenHint.None;
+            return hit == 0 && path.IsAppendable && path.Count >= 2 ? PenHint.Close : PenHint.Delete;
+        }
+        return path.HitSegment(p, tolerance, out _) >= 0 ? PenHint.Insert : PenHint.None;
+    }
+
+    private static (int Anchor, bool Out)? HitHandle(PenPath path, SKPoint p, float tolerance)
+    {
+        foreach (var (index, isOut) in path.VisibleHandles())
+        {
+            var h = isOut ? path.Anchors[index].HandleOut : path.Anchors[index].HandleIn;
+            if (Math.Abs(p.X - h.X) <= tolerance && Math.Abs(p.Y - h.Y) <= tolerance) return (index, isOut);
+        }
+        return null;
+    }
 
     public void OnPointerDown(ToolPointerEvent e, EditorSession session)
     {
@@ -46,47 +96,56 @@ public sealed class PenTool : ITool
         if (PenCommands.RefuseOnTextLayer(session)) return;
 
         var p = e.DocPosition;
-        _tolerance = ToleranceFor(e);
+        _tolerance = ToleranceFor(e.ViewScale);
         _press = p;
+        _moved = false;
+        var ctrl = e.Modifiers.HasFlag(ToolModifiers.Ctrl);
+        var alt = e.Modifiers.HasFlag(ToolModifiers.Alt);
         var path = session.PenPath;
 
         if (path is { IsEmpty: false })
         {
-            // 1) 選中錨點的把手
-            if (path.Active >= 0 && path.Active < path.Count)
+            // 1) 看得到的把手
+            if (HitHandle(path, p, _tolerance) is { } handle)
             {
-                var a = path.Anchors[path.Active];
-                if (a.HasHandleOut && Near(p, a.HandleOut))
-                {
-                    _mode = Mode.MoveHandle; _index = path.Active; _outHandle = true; _startAnchor = a;
-                    return;
-                }
-                if (a.HasHandleIn && Near(p, a.HandleIn))
-                {
-                    _mode = Mode.MoveHandle; _index = path.Active; _outHandle = false; _startAnchor = a;
-                    return;
-                }
+                _mode = Mode.Handle;
+                _index = handle.Anchor;
+                _outHandle = handle.Out;
+                _startAnchor = path.Anchors[_index];
+                return;
             }
 
-            // 2) 既有錨點：接著畫時點回起點＝封閉；否則移動該錨點
+            // 2) 既有錨點：接著畫時點回起點＝封閉；否則拖＝移動、點＝刪除
             var hit = path.HitAnchor(p, _tolerance);
             if (hit >= 0)
             {
-                if (hit == 0 && path.IsAppendable && path.Count >= 2)
+                if (hit == 0 && path.IsAppendable && path.Count >= 2 && !ctrl && !alt)
                 {
                     session.PenPath = path.WithClosed();
                     _mode = Mode.None;
                     return;
                 }
-                _mode = Mode.MoveAnchor;
+                _mode = alt ? Mode.Convert : Mode.Anchor;
+                // 連點兩下的第二下落在剛加的錨點上，不能把它刪掉
+                _deleteOnClick = !ctrl && e.ClickCount < 2;
                 _index = hit;
                 _startAnchor = path.Anchors[hit];
                 session.PenPath = path.WithActive(hit);
                 return;
             }
+
+            // 3) 線段：拖＝彎這一段、點＝加錨點
+            var segment = path.HitSegment(p, _tolerance, out _segmentT);
+            if (segment >= 0)
+            {
+                _mode = Mode.Segment;
+                _index = segment;
+                _startPath = path.WithActive(segment); // 選起點那端：這一段的兩支把手都看得到
+                return;
+            }
         }
 
-        // 3) 新錨點（封閉／已結束的路徑 → 從頭開一條新的，PS 也是這樣）
+        // 4) 新錨點（封閉／已結束的路徑 → 從頭開一條新的，PS 也是這樣）
         if (path == null || !path.IsAppendable) path = PenPath.Empty;
         path = path.Append(PenAnchor.Corner(p));
         session.PenPath = path;
@@ -99,21 +158,23 @@ public sealed class PenTool : ITool
         if (_mode == Mode.None || session.PenPath is not { } path || _index < 0 || _index >= path.Count) return;
         var p = e.DocPosition;
         var shift = e.Modifiers.HasFlag(ToolModifiers.Shift);
-        var alt = e.Modifiers.HasFlag(ToolModifiers.Alt);
+
+        // 沒拖過門檻＝單純點一下（放開時才決定刪除／加點／變角點）
+        if (!_moved && SKPoint.Distance(p, _press) < _tolerance * 0.5f) return;
+        _moved = true;
 
         switch (_mode)
         {
             case Mode.NewAnchor:
+            case Mode.Convert:
             {
-                // 沒拖過門檻維持角點（單純點一下）；拖了就是平滑點，把手對稱
-                if (Dist(p, _press) < _tolerance * 0.5f) return;
-                var anchor = path.Anchors[_index];
+                var anchor = PenAnchor.Corner(path.Anchors[_index].Point);
                 var handle = shift ? Snap45(anchor.Point, p) : p;
                 session.PenPath = path.Replace(_index, anchor.WithSymmetricOut(handle));
                 break;
             }
 
-            case Mode.MoveAnchor:
+            case Mode.Anchor:
             {
                 var dx = p.X - _press.X;
                 var dy = p.Y - _press.Y;
@@ -125,47 +186,40 @@ public sealed class PenTool : ITool
                 break;
             }
 
-            case Mode.MoveHandle:
+            case Mode.Handle:
             {
-                var anchor = _startAnchor;
-                var handle = shift ? Snap45(anchor.Point, p) : p;
-                PenAnchor next;
-                if (_outHandle)
-                {
-                    next = anchor with { HandleOut = handle };
-                    if (!alt && anchor.HasHandleIn)
-                        next = next with { HandleIn = Mirror(anchor.Point, handle, Dist(anchor.Point, anchor.HandleIn)) };
-                }
-                else
-                {
-                    next = anchor with { HandleIn = handle };
-                    if (!alt && anchor.HasHandleOut)
-                        next = next with { HandleOut = Mirror(anchor.Point, handle, Dist(anchor.Point, anchor.HandleOut)) };
-                }
-                session.PenPath = path.Replace(_index, next);
+                var handle = shift ? Snap45(_startAnchor.Point, p) : p;
+                session.PenPath = path.Replace(_index,
+                    _startAnchor.WithHandle(_outHandle, handle, e.Modifiers.HasFlag(ToolModifiers.Alt)));
                 break;
             }
+
+            case Mode.Segment:
+                session.PenPath = _startPath.BendSegment(_index, _segmentT,
+                    new SKPoint(p.X - _press.X, p.Y - _press.Y));
+                break;
         }
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)
     {
+        var mode = _mode;
         _mode = Mode.None;
-    }
+        if (_moved || session.PenPath is not { } path) return;
 
-    private bool Near(SKPoint a, SKPoint b) =>
-        Math.Abs(a.X - b.X) <= _tolerance && Math.Abs(a.Y - b.Y) <= _tolerance;
-
-    private static float Dist(SKPoint a, SKPoint b) => SKPoint.Distance(a, b);
-
-    /// <summary>對側把手：方向相反、長度維持原本的（PS 平滑點的行為）。</summary>
-    internal static SKPoint Mirror(SKPoint center, SKPoint handle, float keepLength)
-    {
-        var dx = handle.X - center.X;
-        var dy = handle.Y - center.Y;
-        var len = MathF.Sqrt(dx * dx + dy * dy);
-        if (len < 1e-4f) return center;
-        return new SKPoint(center.X - dx / len * keepLength, center.Y - dy / len * keepLength);
+        switch (mode)
+        {
+            case Mode.Anchor when _deleteOnClick:
+                var next = path.RemoveAt(_index);
+                session.PenPath = next.IsEmpty ? null : next;
+                break;
+            case Mode.Convert:
+                session.PenPath = path.Replace(_index, PenAnchor.Corner(_startAnchor.Point));
+                break;
+            case Mode.Segment:
+                session.PenPath = path.InsertOnSegment(_index, _segmentT);
+                break;
+        }
     }
 
     /// <summary>把手方向吸附 45° 的倍數（Shift）。</summary>
@@ -184,11 +238,11 @@ public sealed class PenTool : ITool
 /// <summary>鋼筆路徑的落地動作（工具列按鈕與 Enter／Esc／Backspace）。</summary>
 public static class PenCommands
 {
-    /// <summary>Backspace：拿掉最後一個錨點；空了就清掉。</summary>
+    /// <summary>Backspace／Delete：刪掉選中的錨點（接著畫的時候就是最後一個）；空了就清掉。</summary>
     public static void RemoveLast(EditorSession session)
     {
         if (session.PenPath is not { IsEmpty: false } path) return;
-        var next = path.RemoveLast();
+        var next = path.Active >= 0 && path.Active < path.Count - 1 ? path.RemoveAt(path.Active) : path.RemoveLast();
         session.PenPath = next.IsEmpty ? null : next;
     }
 

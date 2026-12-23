@@ -12,7 +12,7 @@ namespace MinePainter.App.Views.Settings;
 /// </summary>
 public sealed class GeneralSettingsPage : SettingsPage
 {
-    public override string Description => "啟動、更新與快速模式的行為。";
+    public override string Description => "啟動、更新、打字預設字體與快速模式的行為。";
 
     public GeneralSettingsPage(Action checkUpdatesRequested)
     {
@@ -62,12 +62,45 @@ public sealed class GeneralSettingsPage : SettingsPage
 
                 new Separator { Margin = new Thickness(0, 6) },
 
+                SettingsUi.Section("文字"),
+                BuildDefaultFontRow(settings),
+
+                new Separator { Margin = new Thickness(0, 6) },
+
                 SettingsUi.Section("快速模式"),
                 SettingsUi.Hint("畫布比這個級別大的專案才會提示可以用快速模式；開下去畫布就縮到這個級別，"
                               + "輸出仍然是專案原本的解析度。調小＝更多專案適用、編輯更順，但代理畫布上的像素更粗。"),
                 BuildProxyLevelRow(settings),
             },
         });
+    }
+
+    /// <summary>打字預設字體：文字工具一開始用的字型（工具列之後怎麼換都不會改到這個設定）。</summary>
+    private static Control BuildDefaultFontRow(AppSettings settings)
+    {
+        var combo = new ComboBox
+        {
+            FontSize = 12, Width = 220, MaxDropDownHeight = 360,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            ItemTemplate = FontCatalog.FamilyItemTemplate(180),
+            SelectionBoxItemTemplate = FontCatalog.SelectionBoxTemplate(),
+            ItemsSource = FontCatalog.Families,
+            SelectedItem = FontCatalog.DefaultFamily,
+        };
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is string family) settings.DefaultFontFamily = family;
+        };
+        return new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock { Text = "打字預設字體：", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
+                combo,
+            },
+        };
     }
 
     /// <summary>代理級別下拉：清單是 <see cref="FastMode.Levels"/>，另外容得下手改 settings.json 的值。</summary>

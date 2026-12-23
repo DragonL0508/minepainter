@@ -208,6 +208,9 @@ public sealed class ShapeTool : ITool
     public bool Filled { get; set; } = true;
     public float StrokeWidth { get; set; } = 4f;
 
+    /// <summary>圓角半徑（矩形、三角形；工具列「圓角」）。</summary>
+    public float CornerRadius { get; set; }
+
     private SKPoint _anchor;
     private bool _dragging;
 
@@ -303,6 +306,7 @@ public sealed class ShapeTool : ITool
             FillColor = Kind != ShapeKind.Line && Filled ? color : null,
             StrokeColor = color,
             StrokeWidth = strokeWidth,
+            CornerRadius = CornerRadius,
         };
     }
 

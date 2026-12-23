@@ -31,6 +31,12 @@ public sealed class AppSettings
     /// <summary>最近開啟／儲存過的檔案（完整路徑，最新在前）。</summary>
     public List<string> RecentFiles { get; set; } = new();
 
+    /// <summary>字型下拉釘選在最上面的家族（依釘選順序）。</summary>
+    public List<string> PinnedFonts { get; set; } = new();
+
+    /// <summary>打字預設字體（null＝微軟正黑，沒裝就退內嵌的 Noto Sans TC）。</summary>
+    public string? DefaultFontFamily { get; set; }
+
     /// <summary>工具面板最下面「更多工具」那一區有沒有展開（不常用的工具，預設收起）。</summary>
     public bool ShowExtraTools { get; set; }
 

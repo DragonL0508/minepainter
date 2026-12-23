@@ -128,8 +128,9 @@ public class PenToolTests
         Assert.Equal(3, session.PenPath.Count);
 
         PenCommands.RemoveLast(session);
+        // 刪的是選中的那個（剛拖過的第二個），不是最後一個
         Assert.Equal(2, session.PenPath!.Count);
-        Assert.Equal(1, session.PenPath.Active);
+        Assert.Equal(new SKPoint(100, 120), session.PenPath.Anchors[1].Point);
         PenCommands.Clear(session);
         Assert.Null(session.PenPath);
     }
@@ -201,5 +202,115 @@ public class PenToolTests
         Click(pen, session, 200, 20);
         Assert.False(PenCommands.StrokePath(session, 4f));
         Assert.False(text.ViolatesTextLayerInvariant);
+    }
+
+    [Fact]
+    public void 點錨點刪除_點線段加點_形狀不變()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.Transparent));
+        var pen = session.Pen;
+        session.ActiveTool = pen;
+        Click(pen, session, 20, 20);
+        pen.OnPointerDown(Ev(120, 20), session);
+        pen.OnPointerMove(Ev(160, 60), session); // 平滑點
+        pen.OnPointerUp(Ev(160, 60), session);
+        Click(pen, session, 200, 200);
+
+        // 點在曲線段上（第一段中間）→ 多一個錨點，曲線外框不變
+        using var before = session.PenPath!.ToSKPath();
+        var path = session.PenPath!;
+        var from = path.Anchors[0];
+        var to = path.Anchors[1];
+        using var probe = new SKPath();
+        probe.MoveTo(from.Point);
+        probe.CubicTo(from.HandleOut, to.HandleIn, to.Point);
+        using var measure = new SKPathMeasure(probe);
+        var mid = measure.GetPosition(measure.Length / 2);
+        Assert.Equal(PenHint.Insert, pen.HintAt(mid, 1f, ToolModifiers.None, path));
+        Click(pen, session, mid.X, mid.Y);
+        Assert.Equal(4, session.PenPath!.Count);
+        Assert.Equal(1, session.PenPath.Active);
+        using var after = session.PenPath.ToSKPath();
+        Assert.True(Math.Abs(before.TightBounds.Left - after.TightBounds.Left) < 0.5f &&
+                    Math.Abs(before.TightBounds.Top - after.TightBounds.Top) < 0.5f &&
+                    Math.Abs(before.TightBounds.Right - after.TightBounds.Right) < 0.5f,
+            "線段上加錨點不該改變曲線形狀");
+
+        // 點既有錨點（不拖）→ 刪除；Ctrl＋點只選取
+        var added = session.PenPath.Anchors[1].Point;
+        Assert.Equal(PenHint.Delete, pen.HintAt(added, 1f, ToolModifiers.None, session.PenPath));
+        pen.OnPointerDown(Ev(added.X, added.Y, ToolModifiers.Ctrl), session);
+        pen.OnPointerUp(Ev(added.X, added.Y, ToolModifiers.Ctrl), session);
+        Assert.Equal(4, session.PenPath!.Count);
+        Click(pen, session, added.X, added.Y);
+        Assert.Equal(3, session.PenPath!.Count);
+        Assert.Equal(new SKPoint(120, 20), session.PenPath.Anchors[1].Point);
+    }
+
+    [Fact]
+    public void 拖線段只彎那一段_折斷的把手之後各自獨立()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.Transparent));
+        var pen = session.Pen;
+        session.ActiveTool = pen;
+        Click(pen, session, 20, 100);
+        pen.OnPointerDown(Ev(120, 100), session);
+        pen.OnPointerMove(Ev(150, 100), session); // out=(150,100) in=(90,100)
+        pen.OnPointerUp(Ev(150, 100), session);
+        Click(pen, session, 220, 100);
+        var start = session.PenPath!;
+
+        // 拖第二段（120→220，直線＋起點有把手）往下：只動這一段的把手，第一段用到的 in 把手不動
+        using (var seg = new SKPath())
+        {
+            seg.MoveTo(start.Anchors[1].Point);
+            seg.CubicTo(start.Anchors[1].HandleOut, start.Anchors[2].HandleIn, start.Anchors[2].Point);
+            using var m = new SKPathMeasure(seg);
+            var grab = m.GetPosition(m.Length / 2);
+            pen.OnPointerDown(Ev(grab.X, grab.Y), session);
+            pen.OnPointerMove(Ev(grab.X, grab.Y + 40), session);
+            pen.OnPointerUp(Ev(grab.X, grab.Y + 40), session);
+        }
+        var bent = session.PenPath!;
+        Assert.Equal(3, bent.Count);
+        Assert.Equal(start.Anchors[1].HandleIn, bent.Anchors[1].HandleIn);
+        Assert.Equal(start.Anchors[0], bent.Anchors[0]);
+        Assert.True(bent.Anchors[1].HandleOut.Y > 100 && bent.Anchors[2].HandleIn.Y > 100, "這一段應該被往下彎");
+        Assert.False(bent.Anchors[1].IsLinked);
+
+        // 把手已經不共線：不按 Alt 拖 out，in 也不該跟著轉（以前會被重新連動回去）
+        var o = bent.Anchors[1].HandleOut;
+        pen.OnPointerDown(Ev(o.X, o.Y), session);
+        pen.OnPointerMove(Ev(o.X + 20, o.Y + 30), session);
+        pen.OnPointerUp(Ev(o.X + 20, o.Y + 30), session);
+        Assert.Equal(start.Anchors[1].HandleIn, session.PenPath!.Anchors[1].HandleIn);
+        Assert.Equal(new SKPoint(o.X + 20, o.Y + 30), session.PenPath.Anchors[1].HandleOut);
+    }
+
+    [Fact]
+    public void 形狀工具_圓角矩形與三角形()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        var shape = session.Shape;
+        session.ActiveTool = shape;
+        session.Foreground = new SKColor(255, 0, 0);
+
+        shape.CornerRadius = 30;
+        shape.OnPointerDown(Ev(20, 20), session);
+        shape.OnPointerMove(Ev(120, 120), session);
+        shape.OnPointerUp(Ev(120, 120), session);
+        Assert.Equal(0, LayerPx(layer, 22, 22).Alpha);        // 角被削圓
+        Assert.True(LayerPx(layer, 70, 70).Alpha > 200);
+        Assert.True(LayerPx(layer, 70, 22).Alpha > 200);      // 邊中段還在
+
+        shape.CornerRadius = 0;
+        shape.Kind = ShapeKind.Triangle;
+        shape.OnPointerDown(Ev(140, 140), session);
+        shape.OnPointerMove(Ev(240, 240), session);
+        shape.OnPointerUp(Ev(240, 240), session);
+        Assert.Equal(0, LayerPx(layer, 145, 145).Alpha);      // 左上角在三角形外
+        Assert.True(LayerPx(layer, 190, 150).Alpha > 200);    // 頂點下方
+        Assert.True(LayerPx(layer, 145, 236).Alpha > 200);    // 左下角
     }
 }

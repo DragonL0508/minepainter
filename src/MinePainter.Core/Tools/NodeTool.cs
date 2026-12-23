@@ -151,23 +151,7 @@ public sealed class NodeTool : ITool
                 // 同鋼筆：對側把手跟著轉、保持自己的長度；Alt＝只動這一側（折成尖角）
                 var keepOpposite = e.Modifiers.HasFlag(ToolModifiers.Alt);
                 Apply(session, edit, WithAnchors(start, new HashSet<(int, int)> { active }, a =>
-                {
-                    var handle = shift ? PenTool.Snap45(a.Point, p) : p;
-                    if (_outHandle)
-                    {
-                        var next = a with { HandleOut = handle };
-                        return keepOpposite || !a.HasHandleIn
-                            ? next
-                            : next with { HandleIn = PenTool.Mirror(a.Point, handle, SKPoint.Distance(a.Point, a.HandleIn)) };
-                    }
-                    else
-                    {
-                        var next = a with { HandleIn = handle };
-                        return keepOpposite || !a.HasHandleOut
-                            ? next
-                            : next with { HandleOut = PenTool.Mirror(a.Point, handle, SKPoint.Distance(a.Point, a.HandleOut)) };
-                    }
-                }));
+                    a.WithHandle(_outHandle, shift ? PenTool.Snap45(a.Point, p) : p, keepOpposite)));
                 break;
             }
 

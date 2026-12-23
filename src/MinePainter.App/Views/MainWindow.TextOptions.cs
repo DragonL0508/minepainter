@@ -39,13 +39,11 @@ public partial class MainWindow
     {
         // 讀取本機安裝字體；下拉清單以各字型自己的字面顯示（paint.net 式預覽）
         _fontFamilies = Services.FontCatalog.Families;
-        FontFamilyCombo.ItemTemplate = Services.FontCatalog.FamilyItemTemplate(150);
+        FontFamilyCombo.ItemTemplate = Services.FontCatalog.FamilyItemTemplate(150, pinnable: true);
         FontFamilyCombo.SelectionBoxItemTemplate = Services.FontCatalog.SelectionBoxTemplate();
         foreach (var f in _fontFamilies) FontFamilyCombo.Items.Add(f);
 
-        // 預設微軟正黑；英文版 Windows 常常沒裝中文字型，退到內嵌的 Noto Sans TC
-        var defaultIdx = Array.IndexOf(_fontFamilies, "Microsoft JhengHei");
-        if (defaultIdx < 0) defaultIdx = Array.IndexOf(_fontFamilies, Services.EmbeddedFonts.FamilyName);
+        var defaultIdx = Array.IndexOf(_fontFamilies, Services.FontCatalog.DefaultFamily);
         FontFamilyCombo.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
         if (FontFamilyCombo.SelectedItem is string picked && Canvas.Session is { } textSession)
             textSession.Text.FontFamily = picked;
@@ -63,7 +61,9 @@ public partial class MainWindow
             _suppressVectorEvents = false;
         };
 
-        foreach (var k in new[] { "矩形", "橢圓", "直線" }) ShapeKindCombo.Items.Add(k);
+        foreach (var k in new[] { "矩形", "橢圓", "直線", "三角形" }) ShapeKindCombo.Items.Add(k);
+        ShapeRadiusBox.Value = 0;
+        ShapeRadiusBox.ValueChanged += _ => ApplyShapeOptions();
         ShapeKindCombo.SelectedIndex = 0;
 
         FontSizeBox.Value = 48;

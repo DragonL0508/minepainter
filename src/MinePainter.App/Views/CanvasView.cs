@@ -545,6 +545,7 @@ public sealed class CanvasView : Control
         var pos = e.GetPosition(this);
         _hoverView = pos;
         _pointerInside = true;
+        if (_session is { } hoverSession && hoverSession.ActiveTool == hoverSession.Pen) RequestRedraw(); // 游標旁的記號跟著走
 
         {
             var doc = _view.Current.ViewToDoc(pos);
@@ -754,6 +755,12 @@ public sealed class CanvasView : Control
     {
         if (_panning || !_pointerInside) return;
         if (BrushCursorRadius() is { } radius) CanvasCursor.DrawBrush(context, _hoverView, radius);
+        if (_session is { } s && s.ActiveTool == s.Pen && !_toolActive)
+        {
+            var doc = _view.Current.ViewToDoc(_hoverView);
+            CanvasCursor.DrawPenHint(context, _hoverView, s.Pen.HintAt(new SKPoint((float)doc.X, (float)doc.Y),
+                (float)_view.Current.Scale, ToModifiers(_currentModifiers), s.PenPath));
+        }
     }
 
     private ToolPointerEvent ToToolEvent(PointerPoint point)

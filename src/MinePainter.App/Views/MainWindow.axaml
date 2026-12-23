@@ -429,6 +429,9 @@
           <TextBlock Text="形狀：" FontSize="12" VerticalAlignment="Center" />
           <ComboBox x:Name="ShapeKindCombo" Width="90" FontSize="12" />
           <CheckBox x:Name="ShapeFilledCheck" Content="填滿" IsChecked="True" FontSize="12" />
+          <TextBlock Text="圓角：" FontSize="12" VerticalAlignment="Center" />
+          <controls:NumberBox x:Name="ShapeRadiusBox" Minimum="0" Maximum="1000" AdaptiveStep="True" Width="58"
+                              ToolTip.Tip="矩形與三角形的圓角半徑（像素）；0＝尖角" />
         </StackPanel>
 
         <!-- 移動工具：變形框模式（Photoshop 編輯 → 變形 的三種）；拖角時生效，也可在變形中切換 -->

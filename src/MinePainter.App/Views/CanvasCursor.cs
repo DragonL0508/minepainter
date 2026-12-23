@@ -68,4 +68,29 @@ internal static class CanvasCursor
         context.DrawLine(BrushCenterPen, v1, v2);
     }
 
+    /// <summary>鋼筆游標右下角的小記號：＋加錨點、－刪錨點、○封閉、∧轉換（同 PS，按下去之前就知道會發生什麼）。</summary>
+    internal static void DrawPenHint(DrawingContext context, Point position, PenHint hint)
+    {
+        if (hint == PenHint.None) return;
+        var c = new Point(position.X + 13, position.Y + 13);
+        const double a = 4;
+        foreach (var pen in new[] { BrushCenterHaloPen, BrushCenterPen })
+        {
+            switch (hint)
+            {
+                case PenHint.Close:
+                    context.DrawEllipse(null, pen, c, a, a);
+                    break;
+                case PenHint.Convert:
+                    context.DrawLine(pen, new Point(c.X - a, c.Y + a), new Point(c.X, c.Y - a));
+                    context.DrawLine(pen, new Point(c.X, c.Y - a), new Point(c.X + a, c.Y + a));
+                    break;
+                default:
+                    context.DrawLine(pen, new Point(c.X - a, c.Y), new Point(c.X + a, c.Y));
+                    if (hint == PenHint.Insert) context.DrawLine(pen, new Point(c.X, c.Y - a), new Point(c.X, c.Y + a));
+                    break;
+            }
+        }
+    }
+
 }

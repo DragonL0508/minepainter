@@ -51,6 +51,7 @@ public partial class MainWindow
     private async Task OpenSettingsAsync(Settings.SettingsWindow.Page page)
     {
         var window = new Settings.SettingsWindow(page);
+        var defaultFont = Services.FontCatalog.DefaultFamily;
         var checkUpdates = false;
         window.CheckUpdatesRequested += () =>
         {
@@ -60,6 +61,9 @@ public partial class MainWindow
 
         await window.ShowDialog(this);
         Services.AppSettings.Instance.Save();
+        // 改了打字預設字體：工具列立刻跟著換（選著文字時不動，免得把那段字的字型一起改掉）
+        if (Services.FontCatalog.DefaultFamily is var nowDefault && nowDefault != defaultFont && SelectedText == null)
+            ShowFontFamily(nowDefault);
         RefreshUiState(); // 快速模式門檻可能改了，「轉成快速模式」能不能按要跟著更新
 
         if (checkUpdates) await CheckUpdatesAsync(silent: false);

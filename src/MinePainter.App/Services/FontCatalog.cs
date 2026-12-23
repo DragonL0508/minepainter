@@ -20,12 +20,39 @@ public static class FontCatalog
     public static event Action? Changed;
 
     /// <summary>已安裝的字型家族＋程式跑著時新裝的（<see cref="Core.Vectors.ExtraFonts"/>）＋內嵌的保底字型（去重、依語系排序）。</summary>
+    /// 釘選的排最前面（依釘選順序），其餘照舊。
     public static string[] Families => _families ??= SKFontManager.Default.FontFamilies
         .Concat(Core.Vectors.ExtraFonts.Families)
         .Append(EmbeddedFonts.FamilyName) // 系統沒安裝也選得到（尤其英文版 Windows 沒中文字型時）
         .Distinct()
         .OrderBy(f => f, StringComparer.CurrentCulture)
+        .OrderBy(f => AppSettings.Instance.PinnedFonts.IndexOf(f) is var i and >= 0 ? i : int.MaxValue) // 穩定排序
         .ToArray();
+
+    public static bool IsPinned(string family) => AppSettings.Instance.PinnedFonts.Contains(family);
+
+    /// <summary>釘選／取消釘選，清單重排並通知下拉重填。</summary>
+    public static void TogglePin(string family)
+    {
+        var pinned = AppSettings.Instance.PinnedFonts;
+        if (!pinned.Remove(family)) pinned.Add(family);
+        AppSettings.Instance.Save();
+        _families = null;
+        // 晚一拍：重填會拆掉正在處理這次點擊的那一列
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => Changed?.Invoke());
+    }
+
+    /// <summary>打字預設字體：設定裡選的 → 微軟正黑 → 內嵌的 Noto Sans TC（英文版 Windows 常沒中文字型）→ 第一個。</summary>
+    public static string DefaultFamily
+    {
+        get
+        {
+            var families = Families;
+            foreach (var name in new[] { AppSettings.Instance.DefaultFontFamily, "Microsoft JhengHei", EmbeddedFonts.FamilyName })
+                if (name != null && Array.IndexOf(families, name) >= 0) return name;
+            return families.FirstOrDefault() ?? "";
+        }
+    }
 
     /// <summary>新字型裝好了：清單重列、新家族的快取清掉，通知下拉重填。UI 執行緒。</summary>
     public static void Invalidate()
@@ -153,8 +180,10 @@ public static class FontCatalog
     /// 字型下拉的項目樣板：以各字型自己的字面顯示（paint.net 式預覽）。
     /// 固定寬度＋截字：各字型字面寬度不同，寬度浮動會讓下拉選單一直變寬變窄。
     /// </summary>
-    public static IDataTemplate FamilyItemTemplate(double width) => new FuncDataTemplate<string>((name, _) =>
+    /// <paramref name="pinnable"/>：右側多一顆圖釘，按了釘選到清單最上面（下拉要自己接 <see cref="Changed"/> 重填）。
+    public static IDataTemplate FamilyItemTemplate(double width, bool pinnable = false) => new FuncDataTemplate<string>((name, _) =>
     {
+        if (pinnable) width -= 24;
         var tb = new TextBlock
         {
             Text = name,
@@ -167,7 +196,24 @@ public static class FontCatalog
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
         };
         ToolTip.SetTip(tb, name); // 被截掉時懸停看全名
-        return tb;
+        if (!pinnable || name == null) return tb;
+
+        var isPinned = IsPinned(name);
+        var pin = new Button
+        {
+            Content = new Material.Icons.Avalonia.MaterialIcon
+            {
+                Kind = isPinned ? Material.Icons.MaterialIconKind.Pin : Material.Icons.MaterialIconKind.PinOutline,
+                Width = 14, Height = 14,
+            },
+            Width = 22, Height = 20, Padding = new Avalonia.Thickness(0), MinHeight = 0, MinWidth = 0,
+            Background = Brushes.Transparent, BorderThickness = new Avalonia.Thickness(0),
+            Opacity = isPinned ? 1 : 0.35,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(pin, isPinned ? "取消釘選" : "釘選在最上面");
+        pin.Click += (_, _) => TogglePin(name); // Button 會吃掉放開事件，不會順便選到這個字型
+        return new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 2, Children = { tb, pin } };
     });
 
     /// <summary>

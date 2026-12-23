@@ -696,7 +696,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         }
 
         if (_showPenPath && _session.PenPath is { IsEmpty: false } pen)
-            DrawPenPath(canvas, pen, screenPx);
+            DrawPenPath(canvas, pen, screenPx, neighborHandles: true);
 
         if (_session.NodeEdit is { } node)
             DrawNodeEdit(canvas, node, screenPx);
@@ -730,7 +730,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     /// 選中錨點的把手（細線＋小圓）。全部維持螢幕固定大小。
     /// </summary>
     private static void DrawPenPath(SKCanvas canvas, Core.Vectors.PenPath pen, float screenPx,
-        Func<int, bool>? selected = null)
+        Func<int, bool>? selected = null, bool neighborHandles = false)
     {
         var accent = new SKColor(0x2A, 0x9D, 0xF4);
         using var curve = pen.ToSKPath();
@@ -757,16 +757,15 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         var r = 3f * screenPx;
 
         // 選中錨點的把手先畫（在錨點底下）
-        if (pen.Active >= 0 && pen.Active < pen.Count)
+        foreach (var (index, isOut) in neighborHandles
+                     ? pen.VisibleHandles()
+                     : pen.VisibleHandles().Where(h => h.Anchor == pen.Active))
         {
-            var a = pen.Anchors[pen.Active];
-            foreach (var h in new[] { (a.HasHandleIn, a.HandleIn), (a.HasHandleOut, a.HandleOut) })
-            {
-                if (!h.Item1) continue;
-                canvas.DrawLine(a.Point, h.Item2, handleLine);
-                canvas.DrawCircle(h.Item2, r, fill);
-                canvas.DrawCircle(h.Item2, r, over);
-            }
+            var a = pen.Anchors[index];
+            var h = isOut ? a.HandleOut : a.HandleIn;
+            canvas.DrawLine(a.Point, h, handleLine);
+            canvas.DrawCircle(h, r, fill);
+            canvas.DrawCircle(h, r, over);
         }
 
         for (var i = 0; i < pen.Count; i++)

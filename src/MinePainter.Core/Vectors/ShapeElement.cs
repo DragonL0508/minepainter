@@ -6,6 +6,8 @@ public enum ShapeKind
     Rectangle,
     Ellipse,
     Line,
+    /// <summary>等腰三角形：頂點在外框上緣中央。</summary>
+    Triangle,
 }
 
 public sealed record ShapeElement : VectorElement
@@ -18,6 +20,9 @@ public sealed record ShapeElement : VectorElement
     public SKColor? FillColor { get; init; }
     public SKColor StrokeColor { get; init; } = SKColors.Black;
     public float StrokeWidth { get; init; } = 4f;
+
+    /// <summary>圓角半徑（矩形、三角形；0＝尖角）。</summary>
+    public float CornerRadius { get; init; }
 
     public override SKRectI Bounds
     {
@@ -52,11 +57,23 @@ public sealed record ShapeElement : VectorElement
             return;
         }
 
+        using var path = new SKPath();
+        if (Kind == ShapeKind.Ellipse) path.AddOval(r);
+        else if (Kind == ShapeKind.Triangle)
+            path.AddPoly([new SKPoint(r.MidX, r.Top), new SKPoint(r.Right, r.Bottom), new SKPoint(r.Left, r.Bottom)]);
+        else if (CornerRadius > 0)
+        {
+            var radius = Math.Min(CornerRadius, Math.Min(r.Width, r.Height) / 2);
+            path.AddRoundRect(r, radius, radius);
+        }
+        else path.AddRect(r);
+        // 三角形的圓角交給 Skia 的轉角效果（太大會自己夾住）
+        using var corner = Kind == ShapeKind.Triangle && CornerRadius > 0 ? SKPathEffect.CreateCorner(CornerRadius) : null;
+
         if (FillColor is { } fill)
         {
-            using var fillPaint = new SKPaint { Color = fill, IsAntialias = true, Style = SKPaintStyle.Fill };
-            if (Kind == ShapeKind.Rectangle) canvas.DrawRect(r, fillPaint);
-            else canvas.DrawOval(r, fillPaint);
+            using var fillPaint = new SKPaint { Color = fill, IsAntialias = true, Style = SKPaintStyle.Fill, PathEffect = corner };
+            canvas.DrawPath(path, fillPaint);
         }
 
         if (StrokeWidth > 0)
@@ -67,9 +84,9 @@ public sealed record ShapeElement : VectorElement
                 StrokeWidth = StrokeWidth,
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
+                PathEffect = corner,
             };
-            if (Kind == ShapeKind.Rectangle) canvas.DrawRect(r, strokePaint);
-            else canvas.DrawOval(r, strokePaint);
+            canvas.DrawPath(path, strokePaint);
         }
     }
 
