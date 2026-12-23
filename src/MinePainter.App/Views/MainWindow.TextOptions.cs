@@ -39,7 +39,7 @@ public partial class MainWindow
     {
         // 讀取本機安裝字體；下拉清單以各字型自己的字面顯示（paint.net 式預覽）
         _fontFamilies = Services.FontCatalog.Families;
-        FontFamilyCombo.ItemTemplate = Services.FontCatalog.FamilyItemTemplate(150, pinnable: true);
+        FontFamilyCombo.ItemTemplate = Services.FontCatalog.FamilyItemTemplate(172, pinnable: true);
         FontFamilyCombo.SelectionBoxItemTemplate = Services.FontCatalog.SelectionBoxTemplate();
         FontFamilyCombo.ItemsSource = _fontFamilies;
 
@@ -60,7 +60,10 @@ public partial class MainWindow
             var index = keep == null ? -1 : Array.IndexOf(_fontFamilies, keep);
             FontFamilyCombo.SelectedIndex = index >= 0 ? index : 0;
             _suppressVectorEvents = false;
+            if (FontFamilyCombo.IsDropDownOpen) ScrollFontListToTop(); // 剛釘選：跳到最上面看釘選的那幾個
         };
+        // 每次打開都從最上面（釘選的字型）開始，不是捲到目前選的那個（使用者 2026-12-23）
+        FontFamilyCombo.DropDownOpened += (_, _) => ScrollFontListToTop();
 
         foreach (var k in new[] { "矩形", "橢圓", "直線", "三角形" }) ShapeKindCombo.Items.Add(k);
         ShapeRadiusBox.Value = 0;
@@ -309,6 +312,13 @@ public partial class MainWindow
         }); // 落地成 undo 步驟的時機在 ColorCommitted
         UpdateCanvasEditBoxStyle(); // 畫布內編輯框的字色跟著換
     }
+
+    /// <summary>字型清單捲回最上面。晚一拍做：ComboBox 打開／換選取時會自己捲到選中的那一列，要排在它後面。</summary>
+    private void ScrollFontListToTop() => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+    {
+        if (FontFamilyCombo.ItemsPanelRoot?.FindAncestorOfType<ScrollViewer>() is { } scroll)
+            scroll.Offset = default;
+    }, Avalonia.Threading.DispatcherPriority.Background);
 
     /// <summary>
     /// 工具列字型下拉顯示指定家族。沒裝的字型（開別人的檔）清單裡選不到 ——
