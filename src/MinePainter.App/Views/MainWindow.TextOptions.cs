@@ -41,7 +41,7 @@ public partial class MainWindow
         _fontFamilies = Services.FontCatalog.Families;
         FontFamilyCombo.ItemTemplate = Services.FontCatalog.FamilyItemTemplate(150, pinnable: true);
         FontFamilyCombo.SelectionBoxItemTemplate = Services.FontCatalog.SelectionBoxTemplate();
-        foreach (var f in _fontFamilies) FontFamilyCombo.Items.Add(f);
+        FontFamilyCombo.ItemsSource = _fontFamilies;
 
         var defaultIdx = Array.IndexOf(_fontFamilies, Services.FontCatalog.DefaultFamily);
         FontFamilyCombo.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
@@ -54,8 +54,9 @@ public partial class MainWindow
             var keep = FontFamilyCombo.SelectedItem as string;
             _suppressVectorEvents = true;
             _fontFamilies = Services.FontCatalog.Families;
-            FontFamilyCombo.Items.Clear();
-            foreach (var f in _fontFamilies) FontFamilyCombo.Items.Add(f);
+            // 整份換掉（一次 Reset）：逐項 Clear＋Add 會讓虛擬化面板的已實體化列對不上，下次打開下拉就炸
+            // （2026-12-23 釘選後「發生未預期的錯誤」；守門：FontDropdownRefillTests）
+            FontFamilyCombo.ItemsSource = _fontFamilies;
             var index = keep == null ? -1 : Array.IndexOf(_fontFamilies, keep);
             FontFamilyCombo.SelectedIndex = index >= 0 ? index : 0;
             _suppressVectorEvents = false;

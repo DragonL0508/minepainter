@@ -181,9 +181,16 @@ public static class FontCatalog
     /// 固定寬度＋截字：各字型字面寬度不同，寬度浮動會讓下拉選單一直變寬變窄。
     /// </summary>
     /// <paramref name="pinnable"/>：右側多一顆圖釘，按了釘選到清單最上面（下拉要自己接 <see cref="Changed"/> 重填）。
-    public static IDataTemplate FamilyItemTemplate(double width, bool pinnable = false) => new FuncDataTemplate<string>((name, _) =>
+    public static IDataTemplate FamilyItemTemplate(double width, bool pinnable = false)
     {
-        if (pinnable) width -= 24;
+        // 在樣板外面算一次：樣板每建一列就跑一次，在裡面減會一列比一列窄，減到負數整個下拉就炸
+        // （2026-12-23「發生未預期的錯誤」；守門：FontDropdownRefillTests）
+        var textWidth = pinnable ? width - 24 : width;
+        return FamilyItemTemplateCore(textWidth, pinnable);
+    }
+
+    private static IDataTemplate FamilyItemTemplateCore(double width, bool pinnable) => new FuncDataTemplate<string>((name, _) =>
+    {
         var tb = new TextBlock
         {
             Text = name,
