@@ -67,6 +67,7 @@ public class MppFormatTests : IDisposable
             FillColor = new SKColor(10, 220, 30, 128),
             StrokeColor = new SKColor(1, 2, 3),
             StrokeWidth = 5.5f,
+            CornerRadius = 12.5f,
         };
 
         lock (doc.SyncRoot)
@@ -140,6 +141,7 @@ public class MppFormatTests : IDisposable
         Assert.Equal(new SKColor(10, 220, 30, 128), loadedShape.FillColor);
         Assert.Equal(new SKColor(1, 2, 3), loadedShape.StrokeColor);
         Assert.Equal(5.5f, loadedShape.StrokeWidth, 2);
+        Assert.Equal(12.5f, loadedShape.CornerRadius, 2); // 圓角要存得住
         Assert.Equal(350, Math.Max(loadedShape.Rect.Left, loadedShape.Rect.Right), 1);
 
         // 向量元素保留可編輯（Id 一致）

@@ -105,7 +105,7 @@ public partial class MainWindow
             3 => ShapeKind.Triangle,
             _ => ShapeKind.Rectangle,
         };
-        session.Shape.CornerRadius = (float)ShapeRadiusBox.Value;
+        session.Shape.CornerRadius = ShapeRoundedCheck.IsChecked == true ? (float)ShapeRadiusBox.Value : 0f;
         session.Shape.Filled = ShapeFilledCheck.IsChecked == true;
 
         // 下拉切到／離開「直線」時，工具面板的高亮跟著換（兩顆鈕是同一個工具的兩種形狀）

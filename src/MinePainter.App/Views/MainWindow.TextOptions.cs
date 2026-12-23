@@ -66,7 +66,7 @@ public partial class MainWindow
         FontFamilyCombo.DropDownOpened += (_, _) => ScrollFontListToTop();
 
         foreach (var k in new[] { "矩形", "橢圓", "直線", "三角形" }) ShapeKindCombo.Items.Add(k);
-        ShapeRadiusBox.Value = 0;
+        ShapeRadiusBox.Value = 20;
         ShapeRadiusBox.ValueChanged += _ => ApplyShapeOptions();
         ShapeKindCombo.SelectedIndex = 0;
 
@@ -132,6 +132,11 @@ public partial class MainWindow
 
         ShapeKindCombo.SelectionChanged += (_, _) => ApplyShapeOptions();
         ShapeFilledCheck.IsCheckedChanged += (_, _) => ApplyShapeOptions();
+        ShapeRoundedCheck.IsCheckedChanged += (_, _) =>
+        {
+            ShapeRadiusBox.IsEnabled = ShapeRoundedCheck.IsChecked == true;
+            ApplyShapeOptions();
+        };
 
         WireTransformToggle(TransformFreeToggle, TransformMode.Free);
         WireTransformToggle(TransformPerspectiveToggle, TransformMode.Perspective);

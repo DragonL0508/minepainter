@@ -206,6 +206,7 @@ public static class MppFormat
         public float[]? Rect { get; set; }
         public uint? FillColor { get; set; }
         public float? StrokeWidth { get; set; }
+        public float? CornerRadius { get; set; } // 0 不寫：舊檔沒有這欄＝直角
 
         /// <summary>path：每條封閉輪廓一個陣列，每個錨點 6 個值（點、進入把手、離開把手的 x,y）。</summary>
         public float[][]? Contours { get; set; }
@@ -507,6 +508,7 @@ public static class MppFormat
             FillColor = s.FillColor is { } f ? (uint)f : null,
             Color = (uint)s.StrokeColor,
             StrokeWidth = s.StrokeWidth,
+            CornerRadius = s.CornerRadius > 0 ? s.CornerRadius : null,
         },
         PathElement path => new Element
         {
@@ -1004,6 +1006,7 @@ public static class MppFormat
             FillColor = el.FillColor is { } f ? new SKColor(f) : null,
             StrokeColor = new SKColor(el.Color ?? 0xFF000000),
             StrokeWidth = el.StrokeWidth ?? 0f,
+            CornerRadius = el.CornerRadius ?? 0f,
         },
         "path" => new PathElement
         {
