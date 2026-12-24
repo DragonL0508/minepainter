@@ -36,6 +36,23 @@ public partial class MainWindow
     private bool _suppressVectorEvents;
     private VectorElement? _textEditStart;
 
+    /// <summary>圓角有沒有勾、半徑多少，下次開程式照舊。改了只記在 <paramref name="settings"/> 裡，關視窗時一起寫檔。</summary>
+    internal static void RememberCorners(CheckBox rounded, NumberBox radius, Services.AppSettings settings, Action changed)
+    {
+        rounded.IsChecked = radius.IsEnabled = settings.ShapeRounded;
+        radius.Value = settings.ShapeCornerRadius;
+        rounded.IsCheckedChanged += (_, _) =>
+        {
+            radius.IsEnabled = settings.ShapeRounded = rounded.IsChecked == true;
+            changed();
+        };
+        radius.ValueChanged += value =>
+        {
+            settings.ShapeCornerRadius = value;
+            changed();
+        };
+    }
+
     private void InitVectorOptions()
     {
         // 讀取本機安裝字體；下拉清單以各字型自己的字面顯示（paint.net 式預覽）
@@ -67,8 +84,7 @@ public partial class MainWindow
         FontFamilyCombo.DropDownOpened += (_, _) => ScrollFontListToTop();
 
         foreach (var k in new[] { "矩形", "橢圓", "直線", "三角形" }) ShapeKindCombo.Items.Add(k);
-        ShapeRadiusBox.Value = 20;
-        ShapeRadiusBox.ValueChanged += _ => ApplyShapeOptions();
+        RememberCorners(ShapeRoundedCheck, ShapeRadiusBox, Services.AppSettings.Instance, ApplyShapeOptions);
         ShapeKindCombo.SelectedIndex = 0;
 
         FontSizeBox.Value = 48;
@@ -133,11 +149,6 @@ public partial class MainWindow
 
         ShapeKindCombo.SelectionChanged += (_, _) => ApplyShapeOptions();
         ShapeFilledCheck.IsCheckedChanged += (_, _) => ApplyShapeOptions();
-        ShapeRoundedCheck.IsCheckedChanged += (_, _) =>
-        {
-            ShapeRadiusBox.IsEnabled = ShapeRoundedCheck.IsChecked == true;
-            ApplyShapeOptions();
-        };
 
         WireTransformToggle(TransformFreeToggle, TransformMode.Free);
         WireTransformToggle(TransformPerspectiveToggle, TransformMode.Perspective);
