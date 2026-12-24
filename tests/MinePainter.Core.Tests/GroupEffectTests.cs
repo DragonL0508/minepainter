@@ -5,6 +5,7 @@ using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using SkiaSharp;
@@ -31,6 +32,14 @@ public class GroupEffectTests
         using var image = Compositor.RenderComposite(doc);
         using var bmp = SKBitmap.FromImage(image);
         return bmp.GetPixel(x, y);
+    }
+
+    /// <summary>整張合成結果（匯出走的那條路）。</summary>
+    private static SKColor[] Pixels(Document doc)
+    {
+        using var image = Compositor.RenderComposite(doc);
+        using var bmp = SKBitmap.FromImage(image);
+        return bmp.Pixels;
     }
 
     /// <summary>群組裡兩層：下面整片灰、上面一塊紅。</summary>
@@ -111,6 +120,58 @@ public class GroupEffectTests
         LayerEffectRenderer.RenderLayerNow(session.Document, group);
         Assert.Equal(new SKColor(255, 255, 0), CachePixel(group, 10, 10)); // 藍反相 = 黃
         session.Dispose();
+    }
+
+    /// <summary>
+    /// 整份文件一起變的時候，子層自己沒有效果就沒有別人會去標群組的效果快取；漏標的話畫面與匯出都停在操作之前的樣子。
+    /// 對照組照定義來：每個節點都標髒、整份重算一次。
+    /// </summary>
+    [Theory]
+    [InlineData("翻轉")]
+    [InlineData("旋轉")]
+    [InlineData("裁切")]
+    [InlineData("調整影像大小")]
+    [InlineData("調整畫布大小")]
+    public void 整份文件一起變_群組的效果跟著變_復原也回得去(string what)
+    {
+        var (session, group, _, _) = NewGroupDoc();
+        using var owned = session;
+        var doc = session.Document;
+        LayerEffectCommands.Add(doc, session.History, group,
+            LayerEffect.Create(new AdjustmentEffect(new InvertAdjustment())));
+        var before = Pixels(doc);
+
+        switch (what)
+        {
+            case "翻轉":
+                DocumentCommands.ApplyGeometry(session, GeometryOp.FlipHorizontal, what);
+                break;
+            case "旋轉":
+                DocumentCommands.ApplyGeometry(session, GeometryOp.Rotate90CW, what);
+                break;
+            case "裁切":
+                using (var path = new SKPath())
+                {
+                    path.AddRect(new SKRect(32, 32, 96, 96));
+                    session.Selection = SelectionMask.FromPath(path, doc.Bounds);
+                }
+                DocumentCommands.CropToSelection(session);
+                break;
+            case "調整影像大小":
+                ImageCommands.ResizeImage(session, 64, 64);
+                break;
+            default:
+                ImageCommands.ResizeCanvas(session, 192, 160, 0.5f, 0.5f);
+                break;
+        }
+
+        var after = Pixels(doc);
+        foreach (var node in doc.Descendants()) node.FxCache.MarkAllDirty();
+        Assert.Equal(Pixels(doc), after);
+        Assert.NotEqual(before, after);
+
+        Assert.True(session.Undo());
+        Assert.Equal(before, Pixels(doc));
     }
 
     [Fact]

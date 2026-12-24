@@ -100,7 +100,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
    **效果算爆了不能悄悄略過。** renderer 會跳過那一條讓其餘照算，但一定透過 `LayerEffectRenderer.EffectFailed` 回報（App 記 `error.log` ＋ toast），同一條只報一次、算成功後才重置。守門：`EffectFailureReportTests`。
    **筆尖只碰會變的像素，結果要跟逐像素照定義算的逐位元相同。** 形狀與「每一列從哪到哪要算」在 `Capsule`，蓋進遮罩只有 `Tools/BrushRaster` 一條路（筆刷、鉛筆、去背筆；反向橡皮擦直接寫圖層，共用同一個 `Capsule`）。標準答案是測試專案的 `Reference/ScalarBrushes`，改快不改它。沒有像素變大的遮罩格不換版本號（換了貼圖就重傳）；筆劃遮罩的陣列是跟池子借的（`MaskSurface.Recycled`），`Clear()` 之後誰都不能再讀，會被快照或歷史握著的遮罩（選取）不可以開。放開要寫的格，記憶體在拖曳時就先備好（`TilePool.Reserve`）。守門：`BrushRasterTests`、`PixelAwareEraserTests`、`StrokeLingerTests`。
    **效果有自己的執行緒**（`Compositor.Effects.cs`，不搭合成 worker 的便車），什麼時候開工由 `LayerEffectCache` 記帳：堆疊單獨換一次立刻算、接連在換就等停下來 100 ms，像素編輯跟著合成器的冷卻。來源又變了就叫停；只看鄰域的堆疊，沒被波及的格照樣寫回、其餘留給下一份，**不能升級成整層重算**（連續快畫就永遠算不完）。像素在鎖外寫好，鎖內只換 tile 的主人；內容一樣的格沿用原本那格，版本號不變、畫面不必重傳。效果裡的平行迴圈一律帶 `ctx.Cancellation`。守門：`EffectSchedulingTests`、`EffectCancellationTests`。
-   **只換疊法用 `InvalidateAppearance`**（不透明度、混合模式、顯示、遮色片、順序）：效果吃的是圖層內容，不必重算。守門：`LayerAppearanceTests`。
+   **只換疊法用 `InvalidateAppearance`**（不透明度、混合模式、顯示、遮色片、順序）：效果吃的是圖層內容，不必重算。守門：`LayerAppearanceTests`。反過來，整份文件一起變（翻轉、旋轉、裁切、縮放）時每個節點的 `FxCache` 都要標髒，**群組也是** —— 子層自己沒有效果，就沒有別人會標它。守門：`GroupEffectTests`。
    **會用 `StrokeBuffer` 的工具，`Begin` 之前先 `SettleLinger`**：上一筆可能還靠餘暉撐著，直接收掉會從畫面上閃掉。守門：`StrokeSettleTests`。
 8. **「內容範圍」不能只信 em box，要含實際著墨。** 字面超出行高的字型、重音、外框都會超出排版框（`TextElement.Bounds` = 排版框 ∪ 著墨框）。
 9. **效果、調整、物件都是不可變 record。** 改參數用 `with`；參數描述在 `ParamDef`／`SliderParam`，像素長度的參數標 `Geometric = true`（縮放時才會跟著縮）。
