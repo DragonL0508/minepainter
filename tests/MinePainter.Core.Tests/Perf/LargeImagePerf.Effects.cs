@@ -281,9 +281,20 @@ public sealed partial class LargeImagePerf
             LayerEffect.CreateFor(layer, doc.Bounds, new ObjectOutlineEffect { Width = 5 }, s.Selection, s.Foreground));
         WaitForCanvas(s);
 
-        using var probe = new LockProbe(doc);
-        Measure(s, "烙印「外框」", () => Must(LayerEffectCommands.Bake(s, layer), "沒有效果可以烙印"), Wait.Canvas);
-        Write("烙印「外框」：最久頓多久", probe.Worst);
+        LockProbe? probe = null;
+        try
+        {
+            if (!Measure(s, "烙印「外框」", () =>
+            {
+                probe = new LockProbe(doc); // 到這裡才開始看：Measure 自己先收的那次垃圾不是烙印造成的
+                Must(LayerEffectCommands.Bake(s, layer), "沒有效果可以烙印");
+            }, Wait.Canvas)) return;
+            Write("烙印「外框」：最久頓多久", probe!.Worst);
+        }
+        finally
+        {
+            probe?.Dispose();
+        }
     }
 
     /// <summary>畫面上看得到的，是不是就是現在這份參數（正式結果或預覽都算）。</summary>
