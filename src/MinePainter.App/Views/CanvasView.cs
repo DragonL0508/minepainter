@@ -326,7 +326,7 @@ public sealed partial class CanvasView : Control
                 ? 1 / 60.0
                 : Math.Clamp((now - _lastFrameTime).TotalSeconds, 0, 0.1);
             _lastFrameTime = now;
-            if (FlushMoves()) StateChanged?.Invoke();
+            FlushMoves();
             _session?.CollectOverlayGhost(); // 落地後的殘影：合成器追上就收掉
             StepViewportAnimation();
             _nudge.Step(_session, dt, () => StateChanged?.Invoke());
@@ -860,6 +860,7 @@ public sealed partial class CanvasView : Control
         if (session?.SelectedElement is { } sel &&
             Services.ShortcutMap.Matches("edit.erase", e.Key, e.KeyModifiers))
         {
+            FinishGestures(); // 拖到一半就按：先讓這次拖曳落地（同復原），工具才不會繼續拖一個已經不在的物件
             if (session.Document.FindLayer(sel.LayerId) is Core.Layers.RasterLayer vlayer &&
                 vlayer.FindElement(sel.ElementId) is { } element)
             {

@@ -1,4 +1,6 @@
+using System.Runtime.ExceptionServices;
 using Avalonia.Input;
+using Avalonia.Threading;
 using MinePainter.Core.Tools;
 
 namespace MinePainter.App.Views;
@@ -19,21 +21,30 @@ public sealed partial class CanvasView
     }
 
     /// <summary>
-    /// 把攢著的移動交給進行中的手勢，回傳有沒有東西要交。手勢放開或中斷之前也要先呼叫，不然會少掉最後一段。
+    /// 把攢著的移動交給進行中的手勢，介面跟著更新一次。手勢放開或中斷之前也要先呼叫，不然會少掉最後一段。
     /// 工具自己決定要吃每一點還是只看最後位置（<see cref="ITool.OnPointerMoves"/>）；把手與旋轉只看最後位置。
     /// </summary>
-    private bool FlushMoves()
+    private void FlushMoves()
     {
-        if (_pendingMoves.Count == 0) return false;
+        if (_pendingMoves.Count == 0) return;
         var moves = _pendingMoves.ToArray();
         _pendingMoves.Clear();
-        if (_session is not { } session) return false;
+        if (_session is not { } session) return;
 
         var last = moves[^1];
-        if (_elementRotating) _elementRotate.ContinueRotate(session, last.DocPosition, last.Modifiers);
-        else if (_transformRotating) session.Move.ContinueRotate(session, last.DocPosition, last.Modifiers);
-        else if (_handleDragging) _handles.Continue(session, last.DocPosition, last.Modifiers);
-        else if (_toolActive) session.ActiveTool.OnPointerMoves(moves, session);
-        return true;
+        try
+        {
+            if (_elementRotating) _elementRotate.ContinueRotate(session, last.DocPosition, last.Modifiers);
+            else if (_transformRotating) session.Move.ContinueRotate(session, last.DocPosition, last.Modifiers);
+            else if (_handleDragging) _handles.Continue(session, last.DocPosition, last.Modifiers);
+            else if (_toolActive) session.ActiveTool.OnPointerMoves(moves, session);
+            StateChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            // 從每幀的回呼穿出去的話，Avalonia 那一輪繪製斷在半路、也不再排下一輪，整個視窗從此停住。
+            // 丟回事件迴圈再拋：CrashLog 照樣記，壞的只有這一次移動，放開時的收尾也照常走完
+            Dispatcher.UIThread.Post(ExceptionDispatchInfo.Capture(ex).Throw);
+        }
     }
 }
