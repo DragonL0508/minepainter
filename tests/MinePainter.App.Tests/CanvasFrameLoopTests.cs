@@ -12,7 +12,7 @@ public class CanvasFrameLoopTests
     [AvaloniaFact]
     public void 某一幀出錯_畫布之後照樣每幀更新()
     {
-        // 下一幀是在這一幀裡預約的：中途丟例外就沒人預約，全視窗共用的畫布從此停在舊畫面
+        // 例外從每幀的回呼裡丟出去的話，Avalonia 那一趟繪製會整個中斷，之後誰要求重畫都沒用
         var canvas = new CanvasView();
         var window = new Window { Width = 200, Height = 200, Content = canvas };
         window.Show();

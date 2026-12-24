@@ -1,8 +1,10 @@
+using System.Runtime.ExceptionServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Threading;
 using MinePainter.App.Rendering;
 using MinePainter.Core.Tools;
 using SkiaSharp;
@@ -290,6 +292,9 @@ public sealed class CanvasView : Control
 
     private TimeSpan _lastFrameTime;
 
+    /// <summary>上一幀出的錯；每一幀都出同一個錯的時候只回報一次。</summary>
+    private string? _frameError;
+
     private void StartAnimationLoop()
     {
         if (_animationRunning) return;
@@ -301,12 +306,17 @@ public sealed class CanvasView : Control
             try
             {
                 Step(now);
+                _frameError = null;
             }
-            finally
+            catch (Exception ex)
             {
-                // 出錯的那一幀也要預約下一幀：沒人預約，全視窗共用的這張畫布就從此停在舊畫面
-                TopLevel.GetTopLevel(this)?.RequestAnimationFrame(Frame);
+                // 不能讓它從這裡丟出去：Avalonia 那一趟繪製會整個中斷，已經排好的更新也跟著作廢，
+                // 之後誰要求重畫都沒用，整個視窗停在舊畫面。換到下一個訊息再丟，照樣進 CrashLog
+                if (_frameError != ex.Message)
+                    Dispatcher.UIThread.Post(() => ExceptionDispatchInfo.Throw(ex));
+                _frameError = ex.Message;
             }
+            TopLevel.GetTopLevel(this)?.RequestAnimationFrame(Frame);
         }
 
         void Step(TimeSpan now)
