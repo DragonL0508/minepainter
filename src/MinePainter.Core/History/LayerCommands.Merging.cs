@@ -1,5 +1,6 @@
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
+using MinePainter.Core.Effects;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Vectors;
@@ -14,8 +15,9 @@ namespace MinePainter.Core.History;
 public static partial class LayerCommands
 {
     /// <summary>
-    /// 向下合併：把上層以自己的混合模式與不透明度烘進下層，
+    /// 向下合併：把上層照畫面上的樣子（效果、遮色片、混合模式、不透明度）烘進下層，
     /// 下層自己的混合模式與不透明度保持不變（相對於更下方圖層的關係不該改變）。
+    /// 上層的效果還沒算完的話會等它，別在介面執行緒上呼叫。
     /// </summary>
     public static bool MergeLayerDown(Document doc, HistoryManager history, RasterLayer source)
     {
@@ -24,6 +26,7 @@ public static partial class LayerCommands
         var index = parent.IndexOf(source);
         if (index <= 0) return false;
         if (parent.Children[index - 1] is not RasterLayer target) return false;
+        LayerEffectRenderer.RenderLayerNow(doc, source);
 
         // 合併結果一定是純像素圖層（文字圖層不變式）：下層自己的文字先烙進像素，
         // 上層的像素與文字再以上層的混合模式／不透明度烘上去；文字物件不搬家。
@@ -65,7 +68,7 @@ public static partial class LayerCommands
     /// </summary>
     private static SKRectI MergeInto(RasterLayer source, RasterLayer target, VectorElement[] targetElements)
     {
-        var area = source.ContentBounds; // 文件座標，像素與文字都在內
+        var area = source.DisplayContentBounds; // 文件座標，像素、文字、效果長出去的部分都在內
         foreach (var el in targetElements)
         {
             if (el.Bounds.IsEmpty) continue;
@@ -74,7 +77,7 @@ public static partial class LayerCommands
         if (area.IsEmpty) return SKRectI.Empty;
 
         area.Offset(-target.Offset.X, -target.Offset.Y);
-        var sourceElements = source.Elements.ToArray();
+        var sourceElements = source.EffectsRendered ? [] : source.Elements.ToArray(); // 套過效果的那份已經含文字
         var cells = TileIndex.CoveringRect(area).ToArray();
         CompositeWorkers.Run(cells.Length, i => MergeCell(source, sourceElements, target, targetElements, cells[i]));
         return area;
@@ -87,19 +90,16 @@ public static partial class LayerCommands
         cell.Offset(target.Offset.X, target.Offset.Y); // 這一格在文件上的位置
         var onSource = cell;
         onSource.Offset(-source.Offset.X, -source.Offset.Y);
+        var coverage = TileCompositing.ClassifyMask(source.Mask, cell);
+        var masked = coverage == TileCompositing.MaskCoverage.Empty; // 整格被遮掉：上層在這裡等於沒有東西
         // 落在這格上的來源 tile（最多 4 格）；全掃的話兩張 4K 滿版圖層合併是六萬多次建圖，都在鎖內
-        var tiles = TileIndex.CoveringRect(onSource).Where(s => source.Surface.GetTileForRead(s) != null).ToArray();
+        var tiles = masked ? [] : TileIndex.CoveringRect(onSource).Where(s => source.DisplaySurface.GetTileForRead(s) != null).ToArray();
         var below = targetElements.Where(el => el.Bounds.IntersectsWith(cell)).ToArray();
-        var above = sourceElements.Where(el => el.Bounds.IntersectsWith(cell)).ToArray();
+        var above = masked ? [] : sourceElements.Where(el => el.Bounds.IntersectsWith(cell)).ToArray();
         if (tiles.Length + below.Length + above.Length == 0) return; // 沒東西落在這格：別建空 tile（會白進 undo）
 
         var tile = target.Surface.GetTileForWrite(idx);
         using (var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes))
-        using (var paint = new SKPaint
-               {
-                   Color = SKColors.White.WithAlpha((byte)(source.Opacity * 255)),
-                   BlendMode = source.BlendMode.ToSkia(),
-               })
         {
             var canvas = surface.Canvas;
             canvas.Translate(-cell.Left, -cell.Top);
@@ -107,36 +107,61 @@ public static partial class LayerCommands
             // 1) 下層自己的文字（原本就合成在它像素之上）
             foreach (var el in below) el.Render(canvas);
 
-            // 2) 上層（像素＋文字）以上層的 opacity/blend 整體疊上。有文字的格要先畫在隔離層，
-            //    文字與像素重疊處才不會算兩次；Skia 沒有的混合模式先畫到暫存 tile，再由 CustomBlend 疊上去。
-            var custom = CustomBlend.IsCustom(source.BlendMode);
-            var isolate = !custom && above.Length > 0;
-            using var scratch = custom ? SKSurface.Create(Tile.Info) : null;
-            var into = scratch?.Canvas ?? canvas;
-            if (custom)
+            // 2) 上層。遮色片與限制通道跟合成器同一套：先留一份畫之前的樣子，畫完再套回去
+            var needsBackdrop = source.RestrictedChannels != 0 || coverage == TileCompositing.MaskCoverage.Partial;
+            var backdrop = needsBackdrop ? TileCompositing.ReadCompositePixels(surface) : null;
+            try
             {
-                into.Clear(SKColors.Transparent);
-                into.Translate(-cell.Left, -cell.Top); // 與 canvas 同一套座標
+                DrawMerged(source, tiles, above, surface, cell);
+                canvas.ResetMatrix();
+                if (backdrop != null) TileCompositing.RestoreChannels(surface, backdrop, source.RestrictedChannels, source.Mask, cell);
             }
-            else if (isolate) canvas.SaveLayer(paint);
-            foreach (var s in tiles)
+            finally
             {
-                var at = s.ToPixelRect();
-                using var pixmap = source.Surface.GetTileForRead(s)!.AsPixmap();
-                using var image = SKImage.FromPixels(pixmap);
-                into.DrawImage(image, at.Left + source.Offset.X, at.Top + source.Offset.Y, custom || isolate ? null : paint);
+                backdrop?.Release();
             }
-            foreach (var el in above) el.Render(into);
-            if (custom)
-            {
-                into.Flush();
-                using var content = scratch!.Snapshot();
-                CustomBlend.DrawImage(surface, content, 0, 0, source.Opacity, source.BlendMode);
-            }
-            else if (isolate) canvas.Restore();
             canvas.Flush();
         }
         if (tile.IsBlank()) target.Surface.RemoveTile(idx);
+    }
+
+    /// <summary>
+    /// 上層（像素＋文字）以自己的 opacity/blend 整體疊到這一格上。有文字的格要先畫在隔離層，
+    /// 文字與像素重疊處才不會算兩次；Skia 沒有的混合模式先畫到暫存 tile，再由 CustomBlend 疊上去。
+    /// </summary>
+    private static void DrawMerged(RasterLayer source, TileIndex[] tiles, VectorElement[] above, SKSurface surface, SKRectI cell)
+    {
+        using var paint = new SKPaint
+        {
+            Color = SKColors.White.WithAlpha((byte)(source.Opacity * 255)),
+            BlendMode = source.BlendMode.ToSkia(),
+        };
+        var canvas = surface.Canvas;
+        var custom = CustomBlend.IsCustom(source.BlendMode);
+        var isolate = !custom && above.Length > 0;
+        using var scratch = custom ? SKSurface.Create(Tile.Info) : null;
+        var into = scratch?.Canvas ?? canvas;
+        if (custom)
+        {
+            into.Clear(SKColors.Transparent);
+            into.Translate(-cell.Left, -cell.Top); // 與 canvas 同一套座標
+        }
+        else if (isolate) canvas.SaveLayer(paint);
+        foreach (var s in tiles)
+        {
+            var at = s.ToPixelRect();
+            using var pixmap = source.DisplaySurface.GetTileForRead(s)!.AsPixmap();
+            using var image = SKImage.FromPixels(pixmap);
+            into.DrawImage(image, at.Left + source.Offset.X, at.Top + source.Offset.Y, custom || isolate ? null : paint);
+        }
+        foreach (var el in above) el.Render(into);
+        if (custom)
+        {
+            into.Flush();
+            using var content = scratch!.Snapshot();
+            CustomBlend.DrawImage(surface, content, 0, 0, source.Opacity, source.BlendMode);
+        }
+        else if (isolate) canvas.Restore();
     }
 
     /// <summary>

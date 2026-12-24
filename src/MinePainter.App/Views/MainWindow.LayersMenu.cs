@@ -63,15 +63,19 @@ public partial class MainWindow
             }
         });
 
-    private void OnMergeLayerDownClicked(object? sender, RoutedEventArgs e) =>
-        RunCommand(s =>
-        {
-            if (s.Document.ActiveLayer is RasterLayer layer &&
-                LayerCommands.MergeLayerDown(s.Document, s.History, layer))
-                Toasts.Show("已向下合併");
-            else
-                Toasts.Show("下方沒有可合併的圖層");
-        });
+    private async void OnMergeLayerDownClicked(object? sender, RoutedEventArgs e)
+    {
+        var session = CommitPending();
+        if (session == null) return;
+
+        var merged = false;
+        var layer = session.Document.ActiveLayer as RasterLayer;
+        if (!await RunWithProgressAsync("向下合併", _ => // 上層的效果可能還在算，要等它
+                merged = layer != null && LayerCommands.MergeLayerDown(session.Document, session.History, layer))) return;
+        _layersContent.Refresh();
+        RefreshUiState();
+        Toasts.Show(merged ? "已向下合併" : "下方沒有可合併的圖層");
+    }
 
     /// <summary>圖層文字平面化：本層文字物件烙成像素（單一步 undo）。</summary>
     private void OnFlattenTextClicked(object? sender, RoutedEventArgs e) =>

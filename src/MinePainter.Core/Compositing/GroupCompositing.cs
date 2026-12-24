@@ -12,9 +12,9 @@ internal static partial class TileCompositing
     /// （遮色片只框住畫面一小塊，其餘全是預設值），這兩種不用逐像素算：
     /// 前者當沒有遮色片、後者這個子層在這格根本不用畫。
     /// </summary>
-    private enum MaskCoverage { Full, Empty, Partial }
+    internal enum MaskCoverage { Full, Empty, Partial }
 
-    private static MaskCoverage ClassifyMask(LayerMask? mask, SKRectI tileRect)
+    internal static MaskCoverage ClassifyMask(LayerMask? mask, SKRectI tileRect)
     {
         if (mask == null) return MaskCoverage.Full;
         var rendered = mask.Rendered;
@@ -52,7 +52,7 @@ internal static partial class TileCompositing
     /// 遞迴合成裡不能共用 Snapshot：SkiaSharp 對沒變的 surface 會回同一個 SKImage，
     /// 內層 Dispose 掉外層還握著的那份。自己的緩衝就沒這問題，也不必每格 malloc 256KB。
     /// </summary>
-    private static Tile ReadCompositePixels(SKSurface surface)
+    internal static Tile ReadCompositePixels(SKSurface surface)
     {
         var tile = Tile.Rent(TilePool.Shared, zeroed: false);
         surface.ReadPixels(Tile.Info, tile.Pixels, Tile.RowBytes, 0, 0);
@@ -77,7 +77,7 @@ internal static partial class TileCompositing
     /// 每次還要走 Rendered 的快取判斷），一格要 6～20 ms；使用者開 50 層的 PSD 只剩 20 fps。
     /// 現在整列一次取覆蓋值、無遮色片時只做通道搬運。
     /// </summary>
-    private static unsafe void RestoreChannels(SKSurface surface, Tile before, int channels, LayerMask? mask, SKRectI tileRect)
+    internal static unsafe void RestoreChannels(SKSurface surface, Tile before, int channels, LayerMask? mask, SKRectI tileRect)
     {
         var coverage = mask == null ? MaskCoverage.Full : ClassifyMask(mask, tileRect);
         if (coverage == MaskCoverage.Full && channels == 0) return;

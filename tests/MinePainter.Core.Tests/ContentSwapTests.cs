@@ -248,4 +248,30 @@ public class ContentSwapTests
         Assert.True(session.Undo());
         PixelProbe.Equal(before, PixelProbe.Composite(doc));
     }
+
+    /// <summary>外框、遮色片、限制通道都是畫面的一部分：合併完不能少一圈外框，也不能露出被遮掉的地方。</summary>
+    [Fact]
+    public void 向下合併_上層的外框與遮色片照樣留下()
+    {
+        var (session, bottom) = NewSession(1000, 600, SKColors.CornflowerBlue);
+        using var _ = session;
+        var doc = session.Document;
+        bottom.Offset = new SKPointI(13, -9);
+        var top = new RasterLayer
+        {
+            Opacity = 0.6f,
+            RestrictedChannels = 1,
+            Mask = new LayerMask(new SKRectI(300, 0, 420, 600), [.. Enumerable.Repeat((byte)90, 120 * 600)], 255),
+        };
+        top.AddElement(new TextElement { Text = "HHH", FontSize = 300, Position = new SKPoint(60, 60), Color = SKColors.White });
+        top.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 24, Color = SKColors.Black })]);
+        LayerCommands.InsertLayer(doc, session.History, doc.Root, 1, top);
+        var before = PixelProbe.Composite(doc);
+
+        Assert.True(LayerCommands.MergeLayerDown(doc, session.History, top));
+
+        PixelProbe.Equal(before, PixelProbe.Composite(doc), tolerance: 1);
+        Assert.True(session.Undo());
+        PixelProbe.Equal(before, PixelProbe.Composite(doc));
+    }
 }
