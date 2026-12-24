@@ -148,7 +148,7 @@ public sealed record FocusEffect : IEffect
 
     private void RenderDepth(EffectContext ctx, float[] weight)
     {
-        var maxRadius = Math.Clamp(BlurRadius, 1, 100);
+        var maxRadius = Math.Clamp(BlurRadius, 0, 100); // 0＝預覽縮沒了
         // 第 0 層是原圖，第 i 層模糊半徑 = maxRadius × i / BlurLevels
         var levels = new uint[BlurLevels + 1][];
         levels[0] = ctx.Src;

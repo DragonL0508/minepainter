@@ -120,7 +120,7 @@ public unsafe class EffectShortcutTests
             .SelectMany(e => Variants(e).Concat(e.Parameters.OfType<SliderParam>()
                 .Select(slider => (IEffect)slider.With(e, Math.Clamp(6, slider.Min, slider.Max)))))
             .Where(e => e.SourceMargin is >= 0 and <= 30 && // 再大的話，小張的暫存也大到要用借的
-                        LayerEffectRenderer.CoarsestProxy([LayerEffect.Create(e)]) == TileMip.MaxLevel)
+                        e.IsPositionIndependent && LayerEffectRenderer.ScalesDown(e))
             .ToList();
         Assert.Contains(effects, e => e is ObjectOutlineEffect { Smooth: > 0 });
 

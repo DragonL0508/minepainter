@@ -5,7 +5,8 @@ namespace MinePainter.Core.Effects;
 /// <summary>方向性 3×3 核（浮雕／邊緣偵測／浮雕效果共用）：鄰居權重 = cos(鄰居方位 − 角度)。</summary>
 internal static class DirectionalKernel
 {
-    public static float[] Build(float angleDeg)
+    /// <param name="scale">見 <see cref="EffectContext.Scale"/>：縮小了算時隔壁那格其實隔得遠，差也跟著大。</param>
+    public static float[] Build(float angleDeg, float scale)
     {
         var a = angleDeg * MathF.PI / 180f;
         var k = new float[9];
@@ -14,7 +15,7 @@ internal static class DirectionalKernel
         {
             if (dx == 0 && dy == 0) continue;
             var phi = MathF.Atan2(-dy, dx);
-            k[(dy + 1) * 3 + (dx + 1)] = MathF.Cos(phi - a) / (dx != 0 && dy != 0 ? 1.4142f : 1f);
+            k[(dy + 1) * 3 + (dx + 1)] = MathF.Cos(phi - a) / (dx != 0 && dy != 0 ? 1.4142f : 1f) * scale;
         }
         return k;
     }
@@ -59,7 +60,7 @@ public sealed record EdgeDetectEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var k = DirectionalKernel.Build(ctx.FollowedAngleCcw(Angle, RelativeToObject));
+        var k = DirectionalKernel.Build(ctx.FollowedAngleCcw(Angle, RelativeToObject), ctx.Scale);
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -96,7 +97,7 @@ public sealed record EmbossEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var k = DirectionalKernel.Build(ctx.FollowedAngleCcw(Angle, RelativeToObject));
+        var k = DirectionalKernel.Build(ctx.FollowedAngleCcw(Angle, RelativeToObject), ctx.Scale);
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -134,7 +135,7 @@ public sealed record ReliefEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var k = DirectionalKernel.Build(ctx.FollowedAngleCcw(Angle, RelativeToObject));
+        var k = DirectionalKernel.Build(ctx.FollowedAngleCcw(Angle, RelativeToObject), ctx.Scale);
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -160,7 +161,7 @@ public sealed record OutlineEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("thickness", "粗細", 1, 200, o => ((OutlineEffect)o).Thickness,
-            (o, v) => ((OutlineEffect)o) with { Thickness = (int)v }),
+            (o, v) => ((OutlineEffect)o) with { Thickness = (int)v }) { Geometric = true },
         new SliderParam("intensity", "強度", 0, 100, o => ((OutlineEffect)o).Intensity,
             (o, v) => ((OutlineEffect)o) with { Intensity = (int)v }),
     ];
@@ -168,7 +169,7 @@ public sealed record OutlineEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var r = Math.Min(Thickness, 50);
+        var r = Math.Clamp(Thickness, 1, 50);
         var step = Math.Max(1, (int)Math.Ceiling(r / 8.0));
         var k = Intensity / 50f;
         ctx.ForRows(y =>

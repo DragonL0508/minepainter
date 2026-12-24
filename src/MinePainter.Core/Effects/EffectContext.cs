@@ -47,6 +47,12 @@ public sealed class EffectContext
     public float ContentRotation { get; init; }
 
     /// <summary>
+    /// 來源縮小成幾倍來算（只有預覽會小於 1）。參數裡的長度呼叫端已經縮好了；
+    /// 寫死在算法裡、以像素計的東西才要自己乘上它。
+    /// </summary>
+    public float Scale { get; init; } = 1f;
+
+    /// <summary>
     /// 「角度跟著物件轉」——角度是**畫面順時針為正**的效果用
     /// （方向向量算成 (cos, +sin)，y 朝下：漸層、碎片、拼貼反射）。
     /// </summary>

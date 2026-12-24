@@ -339,52 +339,8 @@ public static partial class LayerEffectRenderer
     {
         var cache = layer.FxCache;
         var effects = cache.Stack;
-        var margin = 0;
-        var wholeLayer = false;
-        var canvasDependent = false;
-        foreach (var e in effects)
-        {
-            if (e.Effect.SourceMargin == EffectContext.WholeLayer) wholeLayer = true;
-            margin += EffectMargin(e.Effect);
-            if (!e.Effect.IsPositionIndependent) canvasDependent = true;
-        }
-
-        var canvasInLayer = CanvasInLayer(doc, layer);
-
-        // 只算「看得到的那塊」：畫布外的部分算了也永遠不會被合成到（合成器只走畫布內的
-        // tile），可是成本照付（實測：完全在畫布外的 3200×370 文字，外框＋陰影仍要 113 ms）。
-        // 往外留 margin：畫布外的內容，它的外框／陰影還是可能伸進畫布裡。
-        // 先對齊 tile 再加 margin —— 內容範圍是「tile 粒度的內容框再外擴 margin」，
-        // 視窗要蓋得住同一個算法，完全在畫布內的圖層才不會被誤判成被裁到。
-        // 視窗要蓋得住「tile 粒度的內容框再外擴 margin」：內容框是 256 對齊的保守值，
-        // 不多留一圈 tile 的話，實際上就在畫布內的東西也會被算成「有一大半在畫布外」。
-        var visibleWindow = SnapOutToTiles(canvasInLayer);
-        visibleWindow.Inflate(Tile.Size + margin, Tile.Size + margin);
-
-        var content = ContentRegion(layer);
-        if (!content.IsEmpty && margin > 0) content.Inflate(margin, margin);
-
-        // 裁不裁，看的是「這個物件有多少看得到」而不是它多大：
-        // - 大半看得到 → 不裁。裁過的快取蓋不到整個物件，拖曳快照就得整份現算，
-        //   使用者看到的是「拖一下閃一下、先出現沒有外框的字」（2026-09-04 回報的迴歸）。
-        // - 大半在畫布外 → 裁。省下的是實打實的計算，而且那種情況的拖曳快照
-        //   本來就得整份現算（快取裡那塊也是空的），裁不裁都一樣。
-        var clipped = content.IsEmpty ? content : SKRectI.Intersect(content, visibleWindow);
-        if (clipped.Width <= 0 || clipped.Height <= 0) clipped = SKRectI.Empty;
-        var contentArea = (long)Math.Max(0, content.Width) * Math.Max(0, content.Height);
-        var visibleArea = (long)Math.Max(0, clipped.Width) * Math.Max(0, clipped.Height);
-        var worthClipping = visibleArea * 2 < contentArea;
-
-        var region = worthClipping ? clipped : content;
-        // 位置相關的效果（暈影、聚焦、像素化…）以「範圍」為座標系：圓心＝範圍中心、半對角線＝範圍的。
-        // 使用者調的中心與半徑是對著畫布看的（選點器的圈畫在畫布縮圖上、破壞性套用也是以畫布為範圍），
-        // 所以範圍就是畫布本身，不能拿內容框去聯集 —— 內容框是 tile 對齊的保守值，
-        // 128×128 的圖會變成 256×256 的範圍，圓心就從畫布中央跑到右下角去了。
-        // 拖曳把唯一文字藏起來後，這些效果對透明輸入仍是透明；不必為傾斜配置整張 4K
-        // 畫布再跑外框／陰影／光暈。會自行產生像素的效果仍保留原本的畫布計算路徑。
-        var emptyStaysEmpty = content.IsEmpty && effects.All(e => e.Effect is
-            ObjectGradientEffect or ObjectOutlineEffect or ObjectShadowEffect or ObjectGlowEffect or SkewEffect);
-        if (canvasDependent && !emptyStaysEmpty) region = canvasInLayer;
+        var margin = effects.Sum(e => EffectMargin(e.Effect));
+        var region = ResultRegion(doc, layer, effects, margin, out var content);
         var wasClipped = cache.LastClipped;
         cache.LastClipped = !content.IsEmpty && region != content;
 
@@ -395,7 +351,7 @@ public static partial class LayerEffectRenderer
             // 位置相關的效果只算髒區不行：髒區會被當成整個範圍，圓心與半對角線跟著變（IEffect.IsPositionIndependent
             // 的契約本來就是「必須整層重算」，但這裡以前沒照做）。使用者 2026-09-06 回報：群組套「聚焦 - 亮度」，
             // 關掉群組顯示再打開就變深 —— 顯示切換只標髒畫布範圍，局部重算的圓跟第一次整份算的不一樣。
-            Local = !wholeLayer && !canvasDependent,
+            Local = effects.All(e => e.Effect.SourceMargin != EffectContext.WholeLayer && e.Effect.IsPositionIndependent),
             Region = region,
             DocSize = new SKSizeI(doc.Width, doc.Height),
             Offset = layer.EffectOffset,
@@ -453,6 +409,52 @@ public static partial class LayerEffectRenderer
             throw;
         }
         return job;
+    }
+
+    /// <summary>
+    /// 整份結果涵蓋的範圍（圖層座標）。要看整層、看位置的效果拿它當座標系（圓心、半徑、邊界），
+    /// 所以正式結果與預覽要用同一塊，不然按下確定畫面會跳一下。
+    /// </summary>
+    /// <param name="content">內容加上外擴。回傳的跟它不一樣，就是這份結果與畫布落在圖層的哪裡有關。</param>
+    private static SKRectI ResultRegion(Document doc, LayerNode layer, IReadOnlyList<LayerEffect> effects, int margin,
+        out SKRectI content)
+    {
+        var canvasInLayer = CanvasInLayer(doc, layer);
+
+        // 只算「看得到的那塊」：畫布外的部分算了也永遠不會被合成到（合成器只走畫布內的
+        // tile），可是成本照付（實測：完全在畫布外的 3200×370 文字，外框＋陰影仍要 113 ms）。
+        // 往外留 margin：畫布外的內容，它的外框／陰影還是可能伸進畫布裡。
+        // 先對齊 tile 再加 margin —— 內容範圍是「tile 粒度的內容框再外擴 margin」，
+        // 視窗要蓋得住同一個算法，完全在畫布內的圖層才不會被誤判成被裁到。
+        // 視窗要蓋得住「tile 粒度的內容框再外擴 margin」：內容框是 256 對齊的保守值，
+        // 不多留一圈 tile 的話，實際上就在畫布內的東西也會被算成「有一大半在畫布外」。
+        var visibleWindow = SnapOutToTiles(canvasInLayer);
+        visibleWindow.Inflate(Tile.Size + margin, Tile.Size + margin);
+
+        content = ContentRegion(layer);
+        if (!content.IsEmpty && margin > 0) content.Inflate(margin, margin);
+
+        // 裁不裁，看的是「這個物件有多少看得到」而不是它多大：
+        // - 大半看得到 → 不裁。裁過的快取蓋不到整個物件，拖曳快照就得整份現算，
+        //   使用者看到的是「拖一下閃一下、先出現沒有外框的字」（2026-09-04 回報的迴歸）。
+        // - 大半在畫布外 → 裁。省下的是實打實的計算，而且那種情況的拖曳快照
+        //   本來就得整份現算（快取裡那塊也是空的），裁不裁都一樣。
+        var clipped = content.IsEmpty ? content : SKRectI.Intersect(content, visibleWindow);
+        if (clipped.Width <= 0 || clipped.Height <= 0) clipped = SKRectI.Empty;
+        var contentArea = (long)Math.Max(0, content.Width) * Math.Max(0, content.Height);
+        var visibleArea = (long)Math.Max(0, clipped.Width) * Math.Max(0, clipped.Height);
+        var worthClipping = visibleArea * 2 < contentArea;
+
+        // 位置相關的效果（暈影、聚焦、像素化…）以「範圍」為座標系：圓心＝範圍中心、半對角線＝範圍的。
+        // 使用者調的中心與半徑是對著畫布看的（選點器的圈畫在畫布縮圖上、破壞性套用也是以畫布為範圍），
+        // 所以範圍就是畫布本身，不能拿內容框去聯集 —— 內容框是 tile 對齊的保守值，
+        // 128×128 的圖會變成 256×256 的範圍，圓心就從畫布中央跑到右下角去了。
+        // 拖曳把唯一文字藏起來後，這些效果對透明輸入仍是透明；不必為傾斜配置整張 4K
+        // 畫布再跑外框／陰影／光暈。會自行產生像素的效果仍保留原本的畫布計算路徑。
+        var emptyStaysEmpty = content.IsEmpty && effects.All(e => e.Effect is
+            ObjectGradientEffect or ObjectOutlineEffect or ObjectShadowEffect or ObjectGlowEffect or SkewEffect);
+        if (!emptyStaysEmpty && effects.Any(e => !e.Effect.IsPositionIndependent)) return canvasInLayer;
+        return worthClipping ? clipped : content;
     }
 
     /// <summary>

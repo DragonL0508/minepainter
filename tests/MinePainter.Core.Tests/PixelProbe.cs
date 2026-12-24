@@ -77,6 +77,16 @@ internal static class PixelProbe
             $"{expected.Length} 點裡有 {wrong} 點不同；第一個在 {first}：應為 {expected[first]:X8}，得到 {actual[first]:X8}");
     }
 
+    /// <summary>平均每個通道差多少。</summary>
+    public static double Distance(uint[] a, uint[] b)
+    {
+        long sum = 0;
+        for (var i = 0; i < a.Length; i++)
+            for (var shift = 0; shift < 32; shift += 8)
+                sum += Math.Abs((int)(a[i] >> shift & 255) - (int)(b[i] >> shift & 255));
+        return sum / 4.0 / a.Length;
+    }
+
     private static bool Near(uint a, uint b, int tolerance)
     {
         if (a == b) return true;

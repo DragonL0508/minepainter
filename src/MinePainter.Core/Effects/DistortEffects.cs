@@ -90,18 +90,18 @@ public sealed record BulgeEffect : IEffect
 /// <summary>結晶化：抖動格點的 Voronoi 分區，每區取種子點的顏色。</summary>
 public sealed record CrystalizeEffect : IEffect
 {
-    public int CellSize { get; init; } = 8; // 2..250
+    public float CellSize { get; init; } = 8f; // 2..250（介面上是整數；縮放後可以帶小數，同 PixelateEffect）
     public int Seed { get; init; } = 0;
 
     public string Name => "結晶化";
     public bool IsPositionIndependent => false;
     public string Category => "扭曲";
-    public int SourceMargin => CellSize * 2;
+    public int SourceMargin => (int)MathF.Ceiling(CellSize * 2f);
 
     private static readonly ParamDef[] Params =
     [
         new SliderParam("cell", "晶格大小", 2, 250, o => ((CrystalizeEffect)o).CellSize,
-            (o, v) => ((CrystalizeEffect)o) with { CellSize = (int)v }),
+            (o, v) => ((CrystalizeEffect)o) with { CellSize = (float)v }) { Geometric = true },
         new SliderParam("seed", "種子", 0, 255, o => ((CrystalizeEffect)o).Seed,
             (o, v) => ((CrystalizeEffect)o) with { Seed = (int)v }) { IsSeed = true },
     ];
@@ -109,14 +109,19 @@ public sealed record CrystalizeEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var cell = Math.Max(2, CellSize);
+        var cell = CellSize;
+        if (cell <= 1f)
+        {
+            ctx.CopySrcToDst();
+            return;
+        }
         var seed = (uint)(Seed * 7919 + 1);
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
             {
-                var gx = (int)MathF.Floor((float)x / cell);
-                var gy = (int)MathF.Floor((float)y / cell);
+                var gx = (int)MathF.Floor(x / cell);
+                var gy = (int)MathF.Floor(y / cell);
                 var best = float.MaxValue;
                 var bx = x;
                 var by = y;
@@ -145,22 +150,22 @@ public sealed record CrystalizeEffect : IEffect
 /// <summary>凹痕：以分形雜訊當位移場折射。</summary>
 public sealed record DentsEffect : IEffect
 {
-    public int Scale { get; init; } = 25;       // 1..200
-    public int Refraction { get; init; } = 50;  // 0..200
+    public float Scale { get; init; } = 25f;       // 1..200（介面上是整數；縮放後可以帶小數）
+    public float Refraction { get; init; } = 50f;  // 0..200（同上）
     public int Roughness { get; init; } = 10;   // 0..100
     public int Tension { get; init; } = 10;     // 0..100
     public int Seed { get; init; } = 0;
 
     public string Name => "凹痕";
     public string Category => "扭曲";
-    public int SourceMargin => Refraction / 2 + 2;
+    public int SourceMargin => (int)(Refraction / 2f) + 2;
 
     private static readonly ParamDef[] Params =
     [
         new SliderParam("scale", "比例", 1, 200, o => ((DentsEffect)o).Scale,
-            (o, v) => ((DentsEffect)o) with { Scale = (int)v }),
+            (o, v) => ((DentsEffect)o) with { Scale = (float)v }) { Geometric = true },
         new SliderParam("refraction", "折射", 0, 200, o => ((DentsEffect)o).Refraction,
-            (o, v) => ((DentsEffect)o) with { Refraction = (int)v }),
+            (o, v) => ((DentsEffect)o) with { Refraction = (float)v }) { Geometric = true },
         new SliderParam("roughness", "粗糙度", 0, 100, o => ((DentsEffect)o).Roughness,
             (o, v) => ((DentsEffect)o) with { Roughness = (int)v }),
         new SliderParam("tension", "張力", 0, 100, o => ((DentsEffect)o).Tension,
@@ -172,8 +177,12 @@ public sealed record DentsEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var scale = Math.Max(1, Scale);
+        var scale = Math.Max(0.1f, Scale);
         var amp = Refraction / 2f;
+        // 圖樣釘在圖層上：從「算的那一塊」的角落長出來的話，只補一小塊時會跟旁邊接不起來。
+        // 加的那一段讓相片圖層（內容從 0 開始）的圖樣留在以前的位置
+        var ox = ctx.Region.Left + amp + 2f * ctx.Scale;
+        var oy = ctx.Region.Top + amp + 2f * ctx.Scale;
         var octaves = 1 + Roughness / 20;      // 1..6
         var persistence = 0.3f + Roughness / 250f;
         var power = 1f + Tension / 25f;        // 1..5
@@ -182,8 +191,10 @@ public sealed record DentsEffect : IEffect
         {
             for (var x = 0; x < ctx.Width; x++)
             {
-                var nx = Fbm(x / (float)scale, y / (float)scale, octaves, persistence, seed);
-                var ny = Fbm(x / (float)scale + 37.7f, y / (float)scale + 11.3f, octaves, persistence, seed + 1);
+                var u = (x + ox) / scale;
+                var v = (y + oy) / scale;
+                var nx = Fbm(u, v, octaves, persistence, seed);
+                var ny = Fbm(u + 37.7f, v + 11.3f, octaves, persistence, seed + 1);
                 nx = MathF.Sign(nx) * MathF.Pow(Math.Abs(nx), power);
                 ny = MathF.Sign(ny) * MathF.Pow(Math.Abs(ny), power);
                 ctx.Dst[y * ctx.Width + x] = ctx.SrcBilinearClamp(x + 0.5f + nx * amp, y + 0.5f + ny * amp);
@@ -206,7 +217,7 @@ public sealed record FrostedGlassEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("amount", "數量", 1, 200, o => ((FrostedGlassEffect)o).Amount,
-            (o, v) => ((FrostedGlassEffect)o) with { Amount = (int)v }),
+            (o, v) => ((FrostedGlassEffect)o) with { Amount = (int)v }) { Geometric = true },
         new SliderParam("smooth", "平滑度", 1, 20, o => ((FrostedGlassEffect)o).Smoothness,
             (o, v) => ((FrostedGlassEffect)o) with { Smoothness = (int)v }),
         new SliderParam("seed", "種子", 0, 255, o => ((FrostedGlassEffect)o).Seed,
@@ -216,7 +227,8 @@ public sealed record FrostedGlassEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var n = Math.Clamp(Smoothness, 1, 20);
+        // 縮小了算時一格抵好幾格的平均：多取幾個樣本才一樣平滑
+        var n = (int)Math.Min(64f, Math.Clamp(Smoothness, 1, 20) / (ctx.Scale * ctx.Scale));
         ctx.ForRows(y =>
         {
             var rng = new XorShift((uint)(y * 2654435761u + (uint)Seed * 97u + 1));
@@ -385,8 +397,9 @@ public sealed record TileReflectionEffect : IEffect
         var rad = ctx.FollowedAngleCw(Angle, RelativeToObject) * MathF.PI / 180f;
         var sin = MathF.Sin(rad);
         var cos = MathF.Cos(rad);
-        var scale = MathF.PI / Math.Max(2, TileSize);
-        var intensity = Curvature * Curvature / 10f * MathF.Sign(Curvature) / 100f * 8f;
+        // 曲率推開多遠是寫死的像素，沒有參數可以跟著縮：方格大小也留在這裡一起縮，兩個才配得起來
+        var scale = MathF.PI / (Math.Max(2, TileSize) * ctx.Scale);
+        var intensity = Curvature * Curvature / 10f * MathF.Sign(Curvature) / 100f * 8f * ctx.Scale;
         var (cx, cy) = ctx.Center();
         ctx.ForRows(y =>
         {

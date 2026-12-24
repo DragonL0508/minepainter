@@ -16,7 +16,7 @@ public sealed record GlowEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("radius", "半徑", 1, 20, o => ((GlowEffect)o).Radius,
-            (o, v) => ((GlowEffect)o) with { Radius = (int)v }),
+            (o, v) => ((GlowEffect)o) with { Radius = (int)v }) { Geometric = true },
         new SliderParam("brightness", "亮度", -100, 100, o => ((GlowEffect)o).Brightness,
             (o, v) => ((GlowEffect)o) with { Brightness = (int)v }),
         new SliderParam("contrast", "對比", -100, 100, o => ((GlowEffect)o).Contrast,
@@ -121,7 +121,7 @@ public sealed record SharpenEffect : IEffect
     public void Render(EffectContext ctx)
     {
         var blurred = BoxBlur(ctx.Src, ctx.SrcWidth, ctx.SrcHeight, 1, ctx.Cancellation);
-        var k = Amount * 0.25f;
+        var k = Amount * 0.25f * ctx.Scale * ctx.Scale; // 縮小了算時隔壁那格其實隔得遠，差也跟著大
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -162,7 +162,7 @@ public sealed record SoftenPortraitEffect : IEffect
     public void Render(EffectContext ctx)
     {
         var blurred = Softness > 0
-            ? GaussianBlur(ctx.Src, ctx.SrcWidth, ctx.SrcHeight, Softness, ctx.Cancellation)
+            ? GaussianBlur(ctx.Src, ctx.SrcWidth, ctx.SrcHeight, Softness * ctx.Scale, ctx.Cancellation)
             : ctx.Src;
         var mix = Softness / 10f * 0.75f;
         var light = Lighting * 3;

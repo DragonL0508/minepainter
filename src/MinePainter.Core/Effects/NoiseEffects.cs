@@ -29,7 +29,7 @@ public sealed record AddNoiseEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var amp = Intensity * 1.28f;
+        var amp = Intensity * 1.28f * ctx.Scale; // 縮小了算時一格是好幾顆雜訊的平均
         var sat = ColorSaturation / 100f;
         var coverage = Coverage / 100f;
         ctx.ForRows(y =>
@@ -59,10 +59,14 @@ internal static class LocalHistogram
 {
     public delegate uint PixelOp(Span<int> hb, Span<int> hg, Span<int> hr, Span<int> ha, int count, uint center);
 
-    /// <summary>對每個像素以 (2r+1)² 視窗的直方圖呼叫 op（列內滑動，O(r) 每像素）。</summary>
-    public static void Run(EffectContext ctx, int radius, PixelOp op)
+    /// <summary>對每個像素以 (2r+1)² 視窗的直方圖呼叫 op（列內滑動，O(r) 每像素）。半徑 0（預覽縮沒了）＝原樣。</summary>
+    public static void Run(EffectContext ctx, int r, PixelOp op)
     {
-        var r = Math.Max(1, radius);
+        if (r < 1)
+        {
+            ctx.CopySrcToDst();
+            return;
+        }
         var count = (2 * r + 1) * (2 * r + 1);
         ctx.ForRows(y =>
         {
@@ -123,7 +127,7 @@ public sealed record MedianEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("radius", "半徑", 1, 200, o => ((MedianEffect)o).Radius,
-            (o, v) => ((MedianEffect)o) with { Radius = (int)v }),
+            (o, v) => ((MedianEffect)o) with { Radius = (int)v }) { Geometric = true },
         new SliderParam("percentile", "百分位", 0, 100, o => ((MedianEffect)o).Percentile,
             (o, v) => ((MedianEffect)o) with { Percentile = (int)v }),
     ];
@@ -153,7 +157,7 @@ public sealed record ReduceNoiseEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("radius", "半徑", 1, 200, o => ((ReduceNoiseEffect)o).Radius,
-            (o, v) => ((ReduceNoiseEffect)o) with { Radius = (int)v }),
+            (o, v) => ((ReduceNoiseEffect)o) with { Radius = (int)v }) { Geometric = true },
         new SliderParam("strength", "強度", 0, 1, o => ((ReduceNoiseEffect)o).Strength,
             (o, v) => ((ReduceNoiseEffect)o) with { Strength = (float)v }, "", 2),
     ];

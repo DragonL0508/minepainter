@@ -74,7 +74,7 @@ public sealed record OilPaintingEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("brush", "筆刷大小", 1, 8, o => ((OilPaintingEffect)o).BrushSize,
-            (o, v) => ((OilPaintingEffect)o) with { BrushSize = (int)v }),
+            (o, v) => ((OilPaintingEffect)o) with { BrushSize = (int)v }) { Geometric = true },
         new SliderParam("coarseness", "粗糙度", 3, 255, o => ((OilPaintingEffect)o).Coarseness,
             (o, v) => ((OilPaintingEffect)o) with { Coarseness = (int)v }),
     ];
@@ -82,7 +82,7 @@ public sealed record OilPaintingEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var radius = Math.Clamp(BrushSize, 1, 8);
+        var radius = Math.Clamp(BrushSize, 0, 8); // 0＝預覽縮沒了，畫出來就是原樣
         var levels = Math.Clamp(Coarseness, 3, 255);
         ctx.ForRows(y =>
         {
@@ -126,7 +126,7 @@ public sealed record PencilSketchEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("tip", "筆尖大小", 1, 20, o => ((PencilSketchEffect)o).PencilTipSize,
-            (o, v) => ((PencilSketchEffect)o) with { PencilTipSize = (int)v }),
+            (o, v) => ((PencilSketchEffect)o) with { PencilTipSize = (int)v }) { Geometric = true },
         new SliderParam("range", "色彩範圍", 0, 20, o => ((PencilSketchEffect)o).Range,
             (o, v) => ((PencilSketchEffect)o) with { Range = (int)v }),
     ];
@@ -143,7 +143,9 @@ public sealed record PencilSketchEffect : IEffect
             var gray = 255 - Intensity(b, g, r);
             inv[i] = Premul(gray, gray, gray, a);
         }
-        var blurred = GaussianBlur(inv, ctx.SrcWidth, ctx.SrcHeight, PencilTipSize, ctx.Cancellation);
+        // 細到糊不開就沒有線、整張是白的：預覽縮小了算時留一點，寧可線粗一些
+        var tip = ctx.Scale < 1f ? Math.Max(PencilTipSize, 2) : PencilTipSize;
+        var blurred = GaussianBlur(inv, ctx.SrcWidth, ctx.SrcHeight, tip, ctx.Cancellation);
         var k = 1f + Range * 0.15f;
 
         ctx.ForRows(y =>

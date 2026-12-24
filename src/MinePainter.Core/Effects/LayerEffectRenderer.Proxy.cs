@@ -18,19 +18,20 @@ public static partial class LayerEffectRenderer
 
     /// <summary>
     /// 縮小了算，跟算好再縮小看起來一樣：長度參數全都標了 Geometric，也沒有以像素為單位的雜訊、圖樣與筆觸。
-    /// 其他只看鄰域的效果，檢視原寸時才有代理。
+    /// 其他的縮小了只是個大概，手停下來就要換成正式的。
     /// </summary>
-    private static bool ScalesDown(IEffect effect) => effect is AdjustmentEffect
+    internal static bool ScalesDown(IEffect effect) => effect is AdjustmentEffect
         or GaussianBlurEffect or UnfocusEffect or BokehEffect or MotionBlurEffect or SurfaceBlurEffect
-        or ColorToAlphaEffect or RedEyeRemovalEffect
+        or RadialBlurEffect or ZoomBlurEffect or FragmentEffect or FocusEffect
+        or BulgeEffect or TwistEffect or PolarInversionEffect or SkewEffect or PixelateEffect
+        or ColorToAlphaEffect or RedEyeRemovalEffect or GlowEffect or SoftenPortraitEffect or VignetteEffect
         or ObjectOutlineEffect or ObjectShadowEffect or ObjectGlowEffect or ObjectFillEffect or ObjectFeatherEffect
-        or InnerGlowEffect or InnerShadowEffect or BevelEmbossEffect;
+        or ObjectGradientEffect or InnerGlowEffect or InnerShadowEffect or BevelEmbossEffect;
 
-    /// <summary>這串效果的代理最粗能縮到第幾階；-1＝沒辦法只算看得到的那一塊。</summary>
-    internal static int CoarsestProxy(IReadOnlyList<LayerEffect> stack) =>
-        stack.Count == 0 || !stack.All(e => CanRenderPart(e.Effect)) ? -1
-        : stack.All(e => ScalesDown(e.Effect)) ? TileMip.MaxLevel
-        : 0;
+    private static bool ScalesDown(LayerEffectCache cache) => cache.Stack.All(e => ScalesDown(e.Effect));
+
+    /// <summary>有一道要看整層、看位置：哪裡變了都是整張跟著變，預覽也得整塊範圍一起算（縮小了才趕得上手）。</summary>
+    private static bool NeedsWhole(LayerEffectCache cache) => !cache.Stack.All(e => CanRenderPart(e.Effect));
 
     /// <summary>
     /// 算好的那份還沒跟上，而畫面有辦法先給預覽（色彩濾鏡或代理）。
@@ -44,58 +45,81 @@ public static partial class LayerEffectRenderer
     {
         (part, level) = (SKRectI.Empty, 0);
         var cache = layer.FxCache;
-        if (viewLevel < 0 || visible.IsEmpty || !cache.IsBehind || (cache.IsGroup && !cache.IsHeld)) return false;
+        if (viewLevel < 0 || visible.IsEmpty || cache.Stack.Count == 0 || !cache.IsBehind ||
+            (cache.IsGroup && !cache.IsHeld)) return false;
         for (LayerNode? node = layer; node != null; node = node.Parent)
             if (!node.IsVisible || (node != layer && node.HasActiveEffects)) return false;
         var stale = cache.Stale;
-        if (stale == null && !IntersectsPriority(layer, visible)) return false;
+        var whole = NeedsWhole(cache);
+        if ((stale == null || whole) && !IntersectsPriority(layer, visible)) return false;
         if (cache.PendingAdjustment != null) return true;
 
         var margin = TotalMargin(layer);
         part = visible;
         part.Offset(-layer.EffectOffset.X, -layer.EffectOffset.Y);
-        if (stale is { } behind) part = SKRectI.Intersect(part, LayerEffectCache.Inflated(behind, margin));
+        if (stale is { } behind && !whole) part = SKRectI.Intersect(part, LayerEffectCache.Inflated(behind, margin));
         if (part.Width <= 0 || part.Height <= 0) return false;
 
-        var content = ContentRegion(layer);
-        var compute = content.IsEmpty ? content : SKRectI.Intersect(
-            LayerEffectCache.Inflated(part, margin), LayerEffectCache.Inflated(content, margin));
-        level = ProxyLevel(cache, (double)compute.Width * compute.Height, viewLevel);
+        var compute = ResultRegion(layer.Document!, layer, cache.Stack, margin, out var content);
+        if (!whole) compute = SKRectI.Intersect(LayerEffectCache.Inflated(part, margin), content);
+        level = ProxyLevel(cache, (double)compute.Width * compute.Height, viewLevel, whole);
         return level >= 0;
     }
 
     /// <summary>
-    /// 代理用第幾階畫；-1＝畫不了，或只能畫得比檢視清楚、卻要等很久。
+    /// 代理用第幾階畫；-1＝要等很久，或只能畫得比不畫還難看。
     ///
-    /// 改內容的那種，夠快就畫原寸的：跟正式結果逐位元相同，跟旁邊算好的接得起來，正式的來了也不會動一下。
-    /// 對話框開著、手還在拖：檢視看得出來的清晰度就夠，趕得上手要緊，停下來會再補清楚。
+    /// 對話框開著、手還在拖：檢視看得出來的清晰度就夠（縮小了會走樣的，趕得上手就照原寸算），趕得上手要緊，
+    /// 停下來會再補清楚。改內容的那種，夠快就畫原寸的：跟正式結果逐位元相同，跟旁邊算好的接得起來，正式的來了
+    /// 也不會動一下；縮小了會走樣的只准原寸，整張都要換掉的不准比檢視糊 —— 改一小塊，整個畫面糊一下太醒目。
     /// </summary>
-    private static int ProxyLevel(LayerEffectCache cache, double pixels, int viewLevel)
+    private static int ProxyLevel(LayerEffectCache cache, double pixels, int viewLevel, bool whole)
     {
-        var coarsest = CoarsestProxy(cache.Stack);
-        if (coarsest < 0) return -1;
-        var patience = cache.Preview == null ? ProxyPatienceMs : ProxyBudgetMs;
-        var level = cache.Preview == null ? 0 : Math.Min(viewLevel, coarsest);
+        var held = cache.Preview != null;
+        var alike = ScalesDown(cache);
+        var patience = held ? ProxyBudgetMs : ProxyPatienceMs;
+        var coarsest = held || (alike && !whole) ? TileMip.MaxLevel : alike ? viewLevel : 0;
+        var level = held && alike ? viewLevel : 0;
         while (level < coarsest && Cost() > (level < viewLevel ? ProxyBudgetMs : patience)) level++;
-        return level < viewLevel && Cost() > patience ? -1 : level;
+        return Cost() > patience && (level < viewLevel || (whole && !held)) ? -1 : level;
 
         double Cost() => cache.EstimateMs(pixels, level);
     }
 
     /// <summary>
-    /// 全解析度的這一份要讓預覽先走幾毫秒：對話框開著就等到它關；不然最多等到代理上畫面。
-    /// 沒有預覽可看的馬上算。
+    /// 全解析度的這一份要讓預覽先走幾毫秒：對話框開著、而預覽就是正式的樣子，等到它關；
+    /// 不然最多等到代理上畫面。沒有預覽可看的馬上算。
     /// </summary>
     private static int PreviewLead(LayerNode layer, SKRectI visible, int viewLevel, long now)
     {
-        if (!CanPreview(layer, visible, viewLevel, out _, out _)) return 0;
+        if (!CanPreview(layer, visible, viewLevel, out _, out var level)) return 0;
         var cache = layer.FxCache;
-        if (cache.IsHeld) return int.MaxValue;
+        if (SettlesFor(cache, Math.Min(level, viewLevel))) return int.MaxValue;
         return cache.PendingAdjustment != null || cache.HasCurrentProxy ? 0 : cache.ProxyHeadStart(now);
     }
 
     /// <summary>
-    /// 幫一層還沒有最新樣子可看的圖層畫一張代理：只算 <paramref name="visible"/>（文件座標）裡還不對的那一塊，
+    /// 對話框開著，而第 <paramref name="level"/> 階的預覽看起來就是正式的樣子：正式的等確定了再算。
+    /// 要看整層的除外：原寸的預覽一樣得整塊算，不如直接算正式的，按下確定就不必再來一次。
+    /// </summary>
+    private static bool SettlesFor(LayerEffectCache cache, int level) => cache.IsHeld &&
+        (cache.PendingAdjustment != null || (level == 0 ? !NeedsWhole(cache) : ScalesDown(cache)));
+
+    /// <summary>
+    /// 手停了，代理還可以再補清楚一階：補到檢視看得出來的為止。縮小了會走樣的，正式的快來了就不必補，
+    /// 不來（原寸的趕得上手）就要補到原寸。
+    /// </summary>
+    private static bool CanSharpen(LayerEffectCache cache, int level, int viewLevel)
+    {
+        var next = cache.Proxy!.Level - 1;
+        if (!cache.IsHeld || next < 0) return false;
+        return ScalesDown(cache)
+            ? next >= viewLevel && !(next == 0 && NeedsWhole(cache))
+            : SettlesFor(cache, Math.Min(level, viewLevel));
+    }
+
+    /// <summary>
+    /// 幫一層還沒有最新樣子可看的圖層畫一張代理：只要 <paramref name="visible"/>（文件座標）裡還不對的那一塊，
     /// 縮小了算的話長度參數跟著縮。原寸（第 0 階）的每個像素都跟正式結果一樣。
     /// 回傳 false＝沒有要畫的；true＝畫了一張，馬上再來問（途中參數多半又動了）。
     /// </summary>
@@ -111,11 +135,15 @@ public static partial class LayerEffectRenderer
             {
                 var cache = layer.FxCache;
                 if (!CanPreview(layer, visible, viewLevel, out var part, out var level) || cache.PendingAdjustment != null) continue;
-                // 內容、參數、看得到的範圍都對了：只差補清楚。快要有正式結果可看的就不必補
+                // 內容、參數、看得到的範圍都對了：只差補清楚，一次一階
                 sharpening = cache.HasCurrentProxy && cache.Proxy!.Window.Contains(part);
-                if (sharpening && (!cache.IsHeld || cache.Proxy!.Level <= viewLevel)) continue;
+                if (sharpening)
+                {
+                    if (!CanSharpen(cache, level, viewLevel)) continue;
+                    level = cache.Proxy!.Level - 1;
+                }
 
-                (job, proxy) = BuildProxyLocked(doc, layer, part, sharpening ? viewLevel : level, ct);
+                (job, proxy) = BuildProxyLocked(doc, layer, part, level, ct);
                 if (sharpening) cache.Sharpen(job);
                 break;
             }
@@ -158,13 +186,14 @@ public static partial class LayerEffectRenderer
 
     /// <summary>
     /// 縮小 2^<paramref name="level"/> 倍來算時的參數。整數的長度四捨五入，而且縮得到 0：
-    /// 1 像素的外框縮四倍還畫 1 像素的話，看起來是四倍粗。
+    /// 1 像素的外框縮四倍還畫 1 像素的話，看起來是四倍粗。存成浮點數的不捨入：格子差一點，排過去就全錯開了。
     /// </summary>
     private static IEffect Shrunk(IEffect effect, int level)
     {
-        var small = ScaleRules.ScaleLengths(effect, 1.0 / (1 << level), (slider, value) => slider.Decimals > 0
-            ? value
-            : Math.Max(Math.Min(slider.Min, 0), Math.Round(value, MidpointRounding.AwayFromZero)));
+        var small = ScaleRules.ScaleLengths(effect, 1.0 / (1 << level), (slider, value) =>
+            slider.Get(slider.With(effect, .5)) == .5
+                ? value
+                : Math.Max(Math.Min(slider.Min, 0), Math.Round(value, MidpointRounding.AwayFromZero)));
         return effect is ObjectShadowEffect shadow
             ? ((ObjectShadowEffect)small) with { ExtrudeAlong = (shadow.OffsetX, shadow.OffsetY) }
             : small;
@@ -199,19 +228,33 @@ public static partial class LayerEffectRenderer
     {
         var cache = layer.FxCache;
         var effects = level == 0 ? cache.Stack : cache.Stack.Select(e => e with { Effect = Shrunk(e.Effect, level) }).ToList();
-        // 進位到 16 的倍數：拖滑桿時前後幾步要的暫存才會一樣大，撿得回上一張用過的（ScratchArrays）。
-        // 多出來那一圈是透明的，不影響結果；只有這三個看得出範圍到哪裡（雲朵連透明的地方都畫，
-        // 圓盤模糊碰到邊就少算幾格），原寸時要跟正式的一樣大
         var margin = effects.Sum(e => EffectMargin(e.Effect));
-        if (level > 0 || !effects.Any(e => e.Effect is CloudsEffect or UnfocusEffect or BokehEffect))
-            margin = (margin + 15) & ~15;
-
-        // 跟正式結果同一種算法：範圍＝內容往外 margin，寫回一塊就要讀到再往外 margin 的來源
         var window = SnapOutToTiles(TileMip.Shrink(part, level));
-        var region = ContentRegion(layer);
-        if (!region.IsEmpty) region = LayerEffectCache.Inflated(TileMip.Shrink(region, level), margin);
-        var write = SKRectI.Intersect(window, region);
-        var compute = SKRectI.Intersect(LayerEffectCache.Inflated(write, margin), region);
+        SKRectI region, write, compute;
+        if (NeedsWhole(cache))
+        {
+            // 圓心、半徑、邊界都照範圍定：跟正式的拿同一塊，整塊一起算，只留看得到的
+            region = ResultRegion(doc, layer, cache.Stack, TotalMargin(layer), out _);
+            region = region != CanvasInLayer(doc, layer) ? TileMip.Shrink(region, level)
+                // 畫布除不盡的那一排混了外面的透明，會被夾住邊緣取樣的效果一路拖進畫面裡：往內取整，不要它
+                : new SKRectI(-(-region.Left >> level), -(-region.Top >> level), region.Right >> level, region.Bottom >> level);
+            write = SKRectI.Intersect(window, region);
+            compute = region;
+        }
+        else
+        {
+            // 進位到 16 的倍數：拖滑桿時前後幾步要的暫存才會一樣大，撿得回上一張用過的（ScratchArrays）。
+            // 多出來那一圈是透明的，不影響結果；只有這三個看得出範圍到哪裡：雲朵連透明的地方都畫，
+            // 圓盤模糊碰到邊就少算幾格（只差一點，原寸時才要跟正式的一樣大）
+            if (!effects.Any(e => e.Effect is CloudsEffect || (level == 0 && e.Effect is UnfocusEffect or BokehEffect)))
+                margin = (margin + 15) & ~15;
+
+            // 跟正式結果同一種算法：範圍＝內容往外 margin，寫回一塊就要讀到再往外 margin 的來源
+            region = ContentRegion(layer);
+            if (!region.IsEmpty) region = LayerEffectCache.Inflated(TileMip.Shrink(region, level), margin);
+            write = SKRectI.Intersect(window, region);
+            compute = SKRectI.Intersect(LayerEffectCache.Inflated(write, margin), region);
+        }
         if (write.Width <= 0 || write.Height <= 0) write = compute = SKRectI.Empty;
 
         // 沒變的格沿用原本那一格，貼圖就不必重傳

@@ -425,7 +425,7 @@ public sealed record FragmentEffect : IEffect
         new SliderParam("fragments", "碎片數", 2, 50, o => ((FragmentEffect)o).Fragments,
             (o, v) => ((FragmentEffect)o) with { Fragments = (int)v }),
         new SliderParam("distance", "距離", 0, 100, o => ((FragmentEffect)o).Distance,
-            (o, v) => ((FragmentEffect)o) with { Distance = (int)v }),
+            (o, v) => ((FragmentEffect)o) with { Distance = (int)v }) { Geometric = true },
         new AngleParam("rotation", "旋轉", 0, 360, o => ((FragmentEffect)o).Rotation,
             (o, v) => ((FragmentEffect)o) with { Rotation = (float)v }),
         new BoolParam("relative", "角度跟著物件轉", o => ((FragmentEffect)o).RelativeToObject,

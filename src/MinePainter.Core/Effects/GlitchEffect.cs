@@ -65,14 +65,15 @@ public sealed record GlitchEffect : IEffect
     public void Render(EffectContext ctx)
     {
         // 幾何縮放可把像素長度縮到滑桿下限以下，這裡只擋零與負值，不夾回滑桿範圍。
-        var sliceH = Math.Max(1f, SliceHeight);
-        var scanSize = Math.Max(1f, ScanSize);
+        var sliceH = Math.Max(ctx.Scale, SliceHeight);
+        var scanSize = Math.Max(ctx.Scale, ScanSize);
         var shift = Math.Max(0f, Shift);
         var split = (int)MathF.Round(Math.Max(0f, Split));
         var density = Density / 100f;
         var blocks = Blocks / 100f;
         var scanKeep = 1f - Math.Clamp(Scanlines, 0, 100) / 100f;
-        var noiseAmp = Math.Clamp(Noise, 0, 100) / 200f; // 100% ＝ ±一半亮度
+        var noiseAmp = Math.Clamp(Noise, 0, 100) / 200f * ctx.Scale; // 100% ＝ ±一半亮度；縮小了算時一格是好幾顆的平均
+        var rows = (int)MathF.Round(1f / ctx.Scale); // 這裡的一列抵正式的幾列
         var seed = (uint)Seed * 0x9E3779B1u + 1u;
         var origin = ctx.ContentOrigin();
         var ox = ctx.Region.Left - origin.X;
@@ -98,7 +99,10 @@ public sealed record GlitchEffect : IEffect
             var cut = 0.25f + (Hash(cell, 0, seed) & 0xFFFF) / 65536f * 0.5f;
             var hs = Hash(cell, cy - cell * sliceH * 2f < cut * sliceH * 2f ? 1 : 2, seed);
             var dx = (hs & 0xFFFF) / 65536f < density ? (int)MathF.Round(((hs >> 16) / 32768f - 1f) * shift) : 0;
-            var gain = ((int)MathF.Floor(cy / scanSize) & 1) == 1 ? scanKeep : 1f;
+            // 縮小了算時掃描線可能比一列還細：照蓋到的比例壓暗，隨便挑一條來代表會變成粗粗的假條紋
+            var dark = 0;
+            for (var i = 0; i < rows; i++) dark += (int)MathF.Floor((cy + i * ctx.Scale) / scanSize) & 1;
+            var gain = (rows - dark + dark * scanKeep) / rows;
 
             for (var x = 0; x < w; x++)
             {

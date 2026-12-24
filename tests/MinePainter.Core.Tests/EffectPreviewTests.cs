@@ -55,18 +55,15 @@ public class EffectPreviewTests
 
     // ---- 樣子 ----
 
-    private static TheoryData<string> EffectsWhere(Func<IEffect, int, bool> filter)
+    private static TheoryData<string> EffectsWhere(Func<IEffect, bool> filter)
     {
         var ids = new TheoryData<string>();
         foreach (var entry in EffectRegistry.All)
-        {
-            var effect = entry.Create();
-            if (filter(effect, LayerEffectRenderer.CoarsestProxy([LayerEffect.Create(effect)]))) ids.Add(entry.Id);
-        }
+            if (filter(entry.Create())) ids.Add(entry.Id);
         return ids;
     }
 
-    public static TheoryData<string> Previewable() => EffectsWhere((_, coarsest) => coarsest >= 0);
+    public static TheoryData<string> Every() => EffectsWhere(_ => true);
 
     /// <summary>內容比看得到的大、圖層有位移、看得到的地方有透明的洞也有一塊純色。</summary>
     private static EditorSession Scene()
@@ -95,7 +92,7 @@ public class EffectPreviewTests
 
     /// <summary>檢視原寸時，只算看得到的那一塊跟整層算完再裁下那一塊一樣：換成正式結果的時候畫面不會動。</summary>
     [Theory]
-    [MemberData(nameof(Previewable))]
+    [MemberData(nameof(Every))]
     public void 檢視原寸的代理_跟正式結果一樣(string id)
     {
         using var session = Scene();
@@ -106,7 +103,7 @@ public class EffectPreviewTests
 
     /// <summary>代理的外擴進位過，比正式的寬一點：長到內容外面的那一圈也要一樣，不能多畫也不能濃淡不同。</summary>
     [Theory]
-    [MemberData(nameof(Previewable))]
+    [MemberData(nameof(Every))]
     public void 檢視原寸的代理_內容外面那一圈也跟正式結果一樣(string id)
     {
         using var session = Open(600, 500, SKColors.Transparent);
@@ -140,8 +137,8 @@ public class EffectPreviewTests
         AssertProxyIsExact(session, 0);
     }
 
-    public static TheoryData<string> Scalable() => EffectsWhere((effect, coarsest) =>
-        coarsest == TileMip.MaxLevel && effect.Parameters.Any(def => def is SliderParam { Geometric: true }));
+    public static TheoryData<string> Scalable() => EffectsWhere(effect =>
+        LayerEffectRenderer.ScalesDown(effect) && effect.Parameters.Any(def => def is SliderParam { Geometric: true }));
 
     /// <summary>
     /// 縮小檢視時用縮小的來源算，長度參數跟著縮。要像「算好再縮小」；對照組是忘了縮參數的樣子（外框會粗成四倍）。
@@ -182,30 +179,9 @@ public class EffectPreviewTests
         Restack(unscaled, LayerEffect.Create(effect));
         LayerEffectRenderer.RenderLayerNow(shrunk.Document, unscaled);
 
-        var off = Distance(expected, proxy);
-        var wrong = Distance(expected, LayerEffectRenderer.ReadPixels(unscaled.FxCache.Surface, small));
+        var off = PixelProbe.Distance(expected, proxy);
+        var wrong = PixelProbe.Distance(expected, LayerEffectRenderer.ReadPixels(unscaled.FxCache.Surface, small));
         Assert.True(off * 4 <= wrong, $"代理平均差 {off:0.00}，參數沒縮的差 {wrong:0.00}");
-
-        static double Distance(uint[] a, uint[] b)
-        {
-            long sum = 0;
-            for (var i = 0; i < a.Length; i++)
-                for (var shift = 0; shift < 32; shift += 8)
-                    sum += Math.Abs((int)(a[i] >> shift & 255) - (int)(b[i] >> shift & 255));
-            return sum / 4.0 / a.Length;
-        }
-    }
-
-    [Fact]
-    public void 代理能縮多粗_看堆疊裡最挑剔的那一道()
-    {
-        static int Coarsest(params IEffect[] effects) =>
-            LayerEffectRenderer.CoarsestProxy([.. effects.Select(e => LayerEffect.Create(e))]);
-        Assert.Equal(TileMip.MaxLevel, Coarsest(new ObjectOutlineEffect(), new ObjectShadowEffect(), new AdjustmentEffect(new InvertAdjustment())));
-        Assert.Equal(0, Coarsest(new ObjectOutlineEffect(), new MedianEffect())); // 看的是像素大小的細節，縮小了就不是那回事
-        Assert.Equal(-1, Coarsest(new ObjectOutlineEffect(), new TwistEffect())); // 要看整層
-        Assert.Equal(-1, Coarsest(new ObjectOutlineEffect(), new PixelateEffect())); // 看畫布位置
-        Assert.Equal(-1, Coarsest());
     }
 
     // ---- 什麼時候算什麼 ----
@@ -316,7 +292,6 @@ public class EffectPreviewTests
     [InlineData("圖層關著")]
     [InlineData("在有效果的群組裡")] // 畫面拿的是整組算好的那份
     [InlineData("不在畫面上")]
-    [InlineData("要看整層的效果")]
     public void 沒有預覽可看的_正式的不等對話框關(string what)
     {
         using var session = Open(1024, 512, SKColors.Red);
@@ -333,8 +308,7 @@ public class EffectPreviewTests
             parent.Add(layer);
             layer.Surface.Fill(what == "不在畫面上" ? new SKRectI(800, 300, 900, 400) : new SKRectI(50, 50, 150, 150), SKColors.Blue);
         }
-        using var preview = new LayerEffectPreview(session, layer,
-            LayerEffect.Create(what == "要看整層的效果" ? new TwistEffect() : new ObjectFillEffect()), isNew: true);
+        using var preview = new LayerEffectPreview(session, layer, LayerEffect.Create(new ObjectFillEffect()), isNew: true);
 
         Assert.False(RenderProxy(session));
         while (RenderNext(session) == 0) { }

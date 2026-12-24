@@ -6,7 +6,7 @@ namespace MinePainter.Core.Effects;
 /// <summary>雲朵：分形雜訊在主色與第二色之間插值，依混合模式疊到原圖上。</summary>
 public sealed record CloudsEffect : IEffect
 {
-    public int Scale { get; init; } = 250;   // 2..2000
+    public float Scale { get; init; } = 250f; // 2..2000（介面上是整數；縮放後可以帶小數）
     public int Power { get; init; } = 50;    // 0..100
     public int Seed { get; init; } = 0;
     public int Blend { get; init; } = 0;     // 0 一般 1 色彩增值 2 濾色 3 覆疊
@@ -19,7 +19,7 @@ public sealed record CloudsEffect : IEffect
     private static readonly ParamDef[] Params =
     [
         new SliderParam("scale", "比例", 2, 2000, o => ((CloudsEffect)o).Scale,
-            (o, v) => ((CloudsEffect)o) with { Scale = (int)v }),
+            (o, v) => ((CloudsEffect)o) with { Scale = (float)v }) { Geometric = true },
         new SliderParam("power", "粗糙度", 0, 100, o => ((CloudsEffect)o).Power,
             (o, v) => ((CloudsEffect)o) with { Power = (int)v }),
         new SliderParam("seed", "種子", 0, 255, o => ((CloudsEffect)o).Seed,
@@ -33,7 +33,7 @@ public sealed record CloudsEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var scale = Math.Max(2, Scale) / 4f;
+        var scale = Math.Max(2f * ctx.Scale, Scale) / 4f;
         var persistence = 0.3f + Power / 200f;
         var seed = (uint)(Seed * 2654435u + 3);
         var c1 = FromColor(ctx.PrimaryColor);

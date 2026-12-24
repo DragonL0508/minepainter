@@ -127,6 +127,7 @@ public static partial class LayerEffectRenderer
                 PrimaryColor = entry.Color,
                 Cancellation = ct,
                 ContentRotation = contentRotation,
+                Scale = 1f / (1 << level),
             };
             try
             {
@@ -162,11 +163,11 @@ public static partial class LayerEffectRenderer
 
     /// <summary>
     /// 只算一塊，跟整層算完再裁下那一塊一樣：不看整層、不看位置。
-    /// 列出來的三個，圖樣是從「算的那一塊」的左上角長出來的，換一塊算圖樣就跟著搬家。
+    /// 列出來的兩個，亂數是從「算的那一塊」的左上角數起的，換一塊算就換一批。
     /// </summary>
     private static bool CanRenderPart(IEffect effect) =>
         effect.SourceMargin != EffectContext.WholeLayer && effect.IsPositionIndependent &&
-        effect is not (AddNoiseEffect or FrostedGlassEffect or DentsEffect);
+        effect is not (AddNoiseEffect or FrostedGlassEffect);
 
     /// <summary>遮罩碰得到的範圍（圖層座標）。</summary>
     private static SKRectI MaskExtent(MaskSurface mask, SKPointI anchor)
@@ -319,7 +320,9 @@ public static partial class LayerEffectRenderer
         }
 
         var doc = layer.Document;
-        return ApplyStack(layer, layer.FxCache.Stack, pixels, bounds, maskOffset: null,
+        var onLayer = bounds;
+        onLayer.Offset(-layer.Offset.X, -layer.Offset.Y); // 雲朵、凹痕的圖樣釘在圖層上：換成文件座標算，一拖就變了樣
+        return ApplyStack(layer, layer.FxCache.Stack, pixels, onLayer, maskOffset: null,
             doc == null ? new SKSizeI(bounds.Width, bounds.Height) : new SKSizeI(doc.Width, doc.Height),
             element is Vectors.TextElement rotated ? rotated.Rotation : 0f, CancellationToken.None);
     }
