@@ -275,11 +275,19 @@ public sealed class LayerPixelSource : IDisposable
         var oy = Bounds.Top + 0.5f;
         var tx = m.TransX - BaseOffset.X - crop.Left - 0.5f;
         var ty = m.TransY - BaseOffset.Y - crop.Top - 0.5f;
+        var perspective = m.Persp0 != 0 || m.Persp1 != 0 || m.Persp2 != 1;
         SKPoint ToMask(int x, int y)
         {
             var sx = ox + x;
             var sy = oy + y;
-            return new SKPoint(m.ScaleX * sx + m.SkewX * sy + tx, m.SkewY * sx + m.ScaleY * sy + ty);
+            if (!perspective) return new SKPoint(m.ScaleX * sx + m.SkewX * sy + tx, m.SkewY * sx + m.ScaleY * sy + ty);
+
+            // 拉過透視的圖，愈遠的一邊縮得愈小：少除這一下，洞會挖在別的地方（存檔重開、輸出大圖才看得到）
+            var depth = m.Persp0 * sx + m.Persp1 * sy + m.Persp2;
+            if (depth <= 0) return new SKPoint(float.NegativeInfinity, float.NegativeInfinity); // 在消失線後面，圖層上沒有這一點
+            return new SKPoint(
+                (m.ScaleX * sx + m.SkewX * sy + m.TransX) / depth - BaseOffset.X - crop.Left - 0.5f,
+                (m.SkewY * sx + m.ScaleY * sy + m.TransY) / depth - BaseOffset.Y - crop.Top - 0.5f);
         }
 
         var px = (uint*)bitmap.GetPixels();
@@ -316,6 +324,7 @@ public sealed class LayerPixelSource : IDisposable
     /// <summary>四個角（遮罩座標）圍起來的範圍取樣到的值全都一樣就回傳它，否則 null。</summary>
     private static byte? UniformMask(byte[] mask, int w, int h, byte outside, SKPoint a, SKPoint b, SKPoint c, SKPoint d)
     {
+        if (float.IsInfinity(a.X + b.X + c.X + d.X)) return null; // 有一角在消失線後面：四個角圍不出範圍
         // 雙線性會看到右下那一格；浮點誤差再各讓一格
         var area = new SKRectI(
             (int)MathF.Floor(MathF.Min(MathF.Min(a.X, b.X), MathF.Min(c.X, d.X))) - 1,

@@ -207,6 +207,44 @@ public class PixelSourceSurvivalTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void 透視變形過的圖_清除與裁切挖的是畫面上看到的那一塊(bool crop)
+    {
+        var (session, layer) = ProxyDoc();
+        using (session)
+        {
+            var doc = session.Document;
+            session.ActiveTool = session.Move;
+            session.Move.TransformMode = TransformMode.Perspective;
+            session.RefreshSelectionHandles();
+            var transform = session.BeginTransform()!;
+            Assert.True(transform.EnterQuadMode());
+            Assert.True(transform.SetQuad([new(40, 10), new(88, 10), new(124, 120), new(4, 120)])); // 往上退遠的梯形
+            transform.Apply(preview: false);
+            session.CommitTransform();
+            Assert.NotEqual(0f, layer.ValidPixelSource!.Matrix.Persp1); // 前置：真的是透視，不是仿射
+
+            using var path = new SKPath();
+            path.AddRect(SKRect.Create(40, 60, 40, 30));
+            session.ApplySelection(SelectionMask.FromPath(path, doc.Bounds));
+            if (crop) DocumentCommands.CropToSelection(session);
+            else EditCommands.EraseSelection(session);
+
+            // 輸出是從原圖重畫的：每一點都要跟畫布上看到的一樣，洞的四邊內外各看幾點
+            Assert.NotNull(layer.ValidPixelSource);
+            var origin = crop ? new SKPointI(40, 60) : default; // 裁切之後原點搬到選取的左上角
+            foreach (var (x, y) in new[] { (42, 62), (60, 75), (77, 87), (42, 87), (77, 62), (37, 75), (83, 75), (60, 57), (60, 93), (30, 100) })
+            {
+                var inside = x is > 40 and < 80 && y is > 60 and < 90;
+                if (crop && !inside) continue; // 已經不在畫布上了
+                Assert.Equal(crop ? 255 : inside ? 0 : 255, LayerPixel(layer, x - origin.X, y - origin.Y).Alpha);
+                AssertOutputMatchesLayer(doc, layer, x - origin.X, y - origin.Y);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void 框選提起之後取消或復原_原始來源還在(bool move)
     {
         // 畫面看起來完全一樣，所以沒人發現：框選點一下再按 Esc，原圖就沒了，之後放大才糊
