@@ -85,6 +85,41 @@ internal static class RenderBench
             Write("8 層相片、沒有變動的一幀（60%）", Median(() => Draw(s, renderer, 0.6)));
             renderer.Dispose();
         }
+
+        using (var s = PhotoSession(DocW, DocH))
+        {
+            // 相片上的魔術棒：邊緣零碎、裡面滿是小洞；選取留著，之後每一幀都要畫它的螞蟻線
+            s.Tolerance = 40;
+            s.ActiveTool = s.Wand;
+            s.Wand.OnPointerDown(new ToolPointerEvent(new SKPoint(4000, 2200), 1f, ToolModifiers.None, 1, (float)Fit), s);
+            Ants(s, 0);
+            var shift = 0;
+            Write("魔術棒選取的螞蟻線：畫面沒動的一幀", Median(() => Ants(s, 0)));
+            Write("魔術棒選取的螞蟻線：正在平移畫布的一幀", Median(() => Ants(s, ++shift)));
+        }
+    }
+
+    /// <summary>只畫螞蟻線（不含底下的圖層），畫布往右推 <paramref name="shift"/> 個像素。它不取文件鎖。</summary>
+    private static (double Lock, double Frame) Ants(EditorSession s, int shift)
+    {
+        var canvas = _target.Canvas;
+        canvas.Clear(SKColors.Gray);
+        _gpu.Finish();
+        canvas.Save();
+        canvas.Translate(shift, 0);
+        canvas.Scale((float)Fit);
+        var start = Stopwatch.GetTimestamp();
+        const float screenPx = 1 / (float)Fit;
+        using (var white = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.White, IsAntialias = true })
+        using (var dash = SKPathEffect.CreateDash([6 * screenPx, 6 * screenPx], 0))
+        using (var black = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.Black, IsAntialias = true, PathEffect = dash })
+        {
+            canvas.DrawPath(s.Selection!.OutlinePath, white);
+            canvas.DrawPath(s.Selection!.OutlinePath, black);
+        }
+        _gpu.Finish();
+        canvas.Restore();
+        return (0, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
 
     /// <summary>每個樣本：畫到快取全熱 → 做改動 → 量下一幀。<paramref name="from"/>＝換倍率的項目從哪個倍率過來。</summary>

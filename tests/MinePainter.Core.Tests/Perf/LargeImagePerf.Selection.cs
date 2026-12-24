@@ -1,4 +1,6 @@
 using MinePainter.Core.History;
+using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
 using MinePainter.Core.Tools;
 using SkiaSharp;
 using Xunit;
@@ -13,6 +15,7 @@ public sealed partial class LargeImagePerf
         Scene(WandOnPhoto);
         Scene(WandOnSolidColor);
         Scene(GeometricSelections);
+        Scene(ObjectSelection);
     });
 
     /// <summary>照片上的魔術棒：選到的區域邊緣零碎，之後每個要重建輪廓的操作都跟著貴。</summary>
@@ -25,7 +28,12 @@ public sealed partial class LargeImagePerf
 
         Measure(s, "魔術棒（相片，容差 40）", () => s.Wand.OnPointerDown(Ev(seed), s));
         NoteSelection(s, "魔術棒（相片）選到");
+        Ants(s, "魔術棒選取");
         UndoRedo(s, "魔術棒（相片）");
+
+        CombineRect(s, "加選矩形（魔術棒選取）", ToolModifiers.Shift);
+        CombineRect(s, "減去矩形（魔術棒選取）", ToolModifiers.Alt);
+        CombineRect(s, "交集矩形（魔術棒選取）", ToolModifiers.Shift | ToolModifiers.Alt);
 
         // 步數刻意少：每一步都是「整條輪廓重新柵格化＋重建輪廓」，量三步就看得出一步多貴
         HandleDrag(s, "拖把手縮放魔術棒選取", P(-150, -90), steps: 3);
@@ -72,6 +80,7 @@ public sealed partial class LargeImagePerf
 
         Drag(s, "矩形選取 6000×3000", s.RectSelect, P(1000, 750), P(7000, 3750), 200, up: "放開（柵格化）");
         NoteSelection(s, "矩形選取之後");
+        Ants(s, "矩形選取");
         UndoRedo(s, "矩形選取");
         Measure(s, "反轉選取（矩形選取）", () => EditCommands.InvertSelection(s));
         NoteSelection(s, "反轉矩形選取之後");
@@ -94,6 +103,52 @@ public sealed partial class LargeImagePerf
         }, 2000, up: "放開（柵格化）");
         NoteSelection(s, "套索之後");
         UndoRedo(s, "套索");
+    }
+
+    /// <summary>照片上圈一塊、找圈內的主體。</summary>
+    private void ObjectSelection()
+    {
+        using var s = PhotoSession();
+        SKPoint from = P(3200, 1700), to = P(4800, 2900);
+        lock (s.Document.SyncRoot) // 圈住的東西要跟周圍不一樣才算得上主體
+            ((RasterLayer)s.Document.ActiveLayer!).Surface.Fill(
+                new SKRectI((int)from.X, (int)from.Y, (int)to.X, (int)to.Y), new SKColor(20, 40, 230));
+        s.ObjectSelect = true;
+        Drag(s, "物件選取 2400×1800", s.RectSelect, P(2800, 1400), P(5200, 3200), 20);
+        NoteSelection(s, "物件選取之後");
+    }
+
+    /// <summary>拿一塊矩形跟現有的選取加、減、交集；量完退回原本的選取。</summary>
+    private void CombineRect(EditorSession s, string op, ToolModifiers modifiers)
+    {
+        ToolPointerEvent At(float x, float y) => Ev(P(x, y)) with { Modifiers = modifiers };
+        s.RectSelect.OnPointerDown(At(3000, 1500), s);
+        s.RectSelect.OnPointerMove(At(5500, 3500), s);
+        Measure(s, op, () => s.RectSelect.OnPointerUp(At(5500, 3500), s));
+        NoteSelection(s, op);
+        s.Undo();
+    }
+
+    /// <summary>
+    /// 選取留在畫面上時，每一幀畫螞蟻線要多久（整張圖縮在 1600 px 寬的視窗裡）。
+    /// 這裡是 CPU 畫布；真正走 GPU 的那份在 tools/PerfBench 的 RenderBench。
+    /// </summary>
+    private void Ants(EditorSession s, string what)
+    {
+        using var surface = SKSurface.Create(new SKImageInfo((int)(_w * ViewScale), (int)(_h * ViewScale)));
+        surface.Canvas.Scale(ViewScale);
+        MeasureSteps($"螞蟻線（{what}）：視埠或選取剛變的一幀", 5, _ => DrawAnts(surface.Canvas, s.Selection!));
+        MeasureSteps($"螞蟻線（{what}）：之後的每一幀", 5, _ => DrawAnts(surface.Canvas, s.Selection!));
+    }
+
+    private void DrawAnts(SKCanvas canvas, SelectionMask selection)
+    {
+        var screenPx = 1 / ViewScale;
+        using var white = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.White, IsAntialias = true };
+        using var dash = SKPathEffect.CreateDash([6 * screenPx, 6 * screenPx], 0);
+        using var black = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.Black, IsAntialias = true, PathEffect = dash };
+        canvas.DrawPath(selection.OutlinePath, white);
+        canvas.DrawPath(selection.OutlinePath, black);
     }
 
     /// <summary>

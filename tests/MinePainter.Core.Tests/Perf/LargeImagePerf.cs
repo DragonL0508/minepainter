@@ -305,8 +305,7 @@ public sealed partial class LargeImagePerf
 
     /// <summary>
     /// 把選取的樣子記在結果旁邊，時間才讀得懂：「橫條」是遮罩每一格、每一列裡連續選中的段數，
-    /// 重建輪廓的時間與記憶體都跟著它走；選到了像素卻「輪廓 0 點」＝輪廓沒建出來，
-    /// 那一項會快得不合理，不能拿去跟建得出來的情況比。
+    /// 也就是選取有多零碎。
     /// </summary>
     private void NoteSelection(EditorSession s, string what)
     {
@@ -329,8 +328,7 @@ public sealed partial class LargeImagePerf
             }
         }
         var bounds = selection.Bounds;
-        Note($"{what}：{pixels:N0} 像素、範圍 {bounds.Width}×{bounds.Height}、橫條 {runs:N0} 段、" +
-             $"輪廓 {selection.OutlinePath?.PointCount ?? 0:N0} 點");
+        Note($"{what}：{pixels:N0} 像素、範圍 {bounds.Width}×{bounds.Height}、橫條 {runs:N0} 段");
     }
 
     // ---- 文件與 session ----
