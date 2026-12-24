@@ -252,6 +252,17 @@ public sealed class MoveTool : ITool
         // 不能用 LayerNode.ContentBounds —— 那是 tile 對齊（256 倍數）的保守外擴，
         // 吸附會對到看不見的 tile 邊界，整個對不齊。
         _startRect = session.SelectionHandles ?? SKRect.Empty;
+        if (_startRect.IsEmpty)
+        {
+            // 框被收掉了（先前點過空白處）也要有吸附的基準：直接量內容外框。空心的細框點中間就算空白，
+            // 框一收，這裡是空的，Tab 對齊整個失效、連對齊線都不出現（使用者 2026-12-24）
+            lock (doc.SyncRoot)
+            {
+                _startRect = (doc.ActiveLayer is GroupLayer frameGroup
+                    ? HandleDragController.GroupContentFrame(frameGroup)
+                    : HandleDragController.LayerContentFrame(session)) ?? SKRect.Empty;
+            }
+        }
         // 被拖的圖層（群組時是全部子層）不算參考框
         session.BeginSnapDrag(_moveLayers.Select(l => l.Id).ToArray());
         _dragStart = e.DocPosition;
@@ -493,6 +504,9 @@ public sealed class MoveTool : ITool
 
             case Mode.Layer when _moveLayers.Count > 0 && _lastMoveDelta != SKPointI.Empty:
             {
+                // 真的拖動了這一層＝選到它了：框回來。空心細框很難點中那條線，從中間拖也要拿得到框
+                session.LayerFrameDismissed = false;
+
                 // 覆疊中延後的文字：現在一次搬到定位（覆疊層交還時合成器會把它們畫在新位置）
                 if (_layer != null && _startElements.Count == 1 && _startElements[0].Length > 0 &&
                     session.LayerOverlay is { HandingOver: false, IncludesElements: true } ov && ov.Layer == _layer)

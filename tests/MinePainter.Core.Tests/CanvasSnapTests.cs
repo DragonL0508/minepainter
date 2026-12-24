@@ -239,6 +239,41 @@ public class CanvasSnapTests
         Assert.Equal(frame, effected.FrameBounds);
     }
 
+    /// <summary>
+    /// 空心的細框：點中間算點到空白，圖層框會收掉。之後從中間拖整層，Tab 對齊還是要有作用
+    /// （使用者 2026-12-24：「完全沒出現網格」），拖完框也要回來。
+    /// </summary>
+    [Fact]
+    public void 空心細框_框被收掉後從中間拖_照樣吸附()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(400, 300, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        // 2px 的空心框，外緣 50..150 × 80..180
+        layer.Surface.Fill(new SKRectI(50, 80, 150, 82), SKColors.Red);
+        layer.Surface.Fill(new SKRectI(50, 178, 150, 180), SKColors.Red);
+        layer.Surface.Fill(new SKRectI(50, 80, 52, 180), SKColors.Red);
+        layer.Surface.Fill(new SKRectI(148, 80, 150, 180), SKColors.Red);
+        session.ActiveTool = session.Move;
+        session.Move.HandleTolerance = 4f;
+        session.SnapToCanvas = true;
+        session.SnapTolerance = 8f;
+
+        // 點一下框的中間（透明）：框收掉
+        session.Move.OnPointerDown(new ToolPointerEvent(new SKPoint(100, 130), 1f), session);
+        session.Move.OnPointerUp(new ToolPointerEvent(new SKPoint(100, 130), 1f), session);
+        Assert.True(session.LayerFrameDismissed);
+
+        // 再從中間往左拖 47px：框左緣到 3，容差內 → 吸到畫布左邊
+        session.Move.OnPointerDown(new ToolPointerEvent(new SKPoint(100, 130), 1f), session);
+        session.Move.OnPointerMove(new ToolPointerEvent(new SKPoint(53, 130), 1f), session);
+        Assert.NotNull(session.SnapGuides);
+        Assert.Equal(0f, session.SnapGuides!.X);
+        session.Move.OnPointerUp(new ToolPointerEvent(new SKPoint(53, 130), 1f), session);
+
+        Assert.Equal(-50, layer.Offset.X);
+        Assert.False(session.LayerFrameDismissed); // 拖過＝選到了，框回來
+    }
+
     [Fact]
     public void MoveToolLayerDrag_SnapsExactContent_ToCanvasEdge()
     {
