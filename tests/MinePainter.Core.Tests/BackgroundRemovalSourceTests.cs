@@ -87,6 +87,48 @@ public class BackgroundRemovalSourceTests
         }
     }
 
+    /// <summary>整塊同值就跳過的捷徑不能改變結果：對照每一點各自照矩陣雙線性取遮罩。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 遮罩一塊一塊套_跟逐點取樣一樣(bool keepOutside)
+    {
+        const int w = 300, h = 200;
+        var outside = (byte)(keepOutside ? 255 : 0);
+        using var painted = new RasterLayer();
+        PixelProbe.Paint(painted, new SKRectI(0, 0, w, h));
+        // 縮小又轉 30 度、圖層還有位移：原圖的塊跟遮罩的邊界怎麼擺都對不齊
+        var matrix = SKMatrix.Concat(SKMatrix.CreateTranslation(60, 25),
+            SKMatrix.Concat(SKMatrix.CreateRotationDegrees(30), SKMatrix.CreateScale(0.6f, 0.6f)));
+        var bounds = SKRectI.Create(10, 20, w, h);
+        var offset = new SKPointI(-12, 9);
+        using var source = new LayerPixelSource(painted.Surface.ToImage(new SKRectI(0, 0, w, h)), bounds, matrix, offset,
+            matrix.MapRect(bounds), 30f, new SKSize(w, h), 0);
+        var crop = SKRectI.Create(20, 40, 140, 130); // 圖層座標
+        var mask = new byte[crop.Width * crop.Height];
+        var local = SKRectI.Create(crop.Width, crop.Height);
+        PixelProbe.Circle(local, 70, 65, 50).Mask.CopyTo(local, mask);
+
+        using var masked = source.Masked(crop, mask, outside);
+
+        double At(int x, int y) => local.Contains(x, y) ? mask[y * crop.Width + x] : outside;
+        var expected = new uint[w * h];
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            var at = matrix.MapPoint(bounds.Left + x + 0.5f, bounds.Top + y + 0.5f);
+            var mx = at.X - offset.X - crop.Left - 0.5;
+            var my = at.Y - offset.Y - crop.Top - 0.5;
+            var x0 = (int)Math.Floor(mx);
+            var y0 = (int)Math.Floor(my);
+            var top = At(x0, y0) * (1 - (mx - x0)) + At(x0 + 1, y0) * (mx - x0);
+            var bottom = At(x0, y0 + 1) * (1 - (mx - x0)) + At(x0 + 1, y0 + 1) * (mx - x0);
+            expected[y * w + x] = LayerPixelSource.ScalePremul(PixelProbe.Pattern(x, y),
+                (byte)Math.Round(top * (1 - (my - y0)) + bottom * (my - y0)));
+        }
+        PixelProbe.Equal(expected, PixelProbe.Read(masked.Pixels), tolerance: 2);
+    }
+
     [Fact]
     public void 去背之後_原始高清來源也去了背_輸出大圖從它重畫()
     {

@@ -59,7 +59,7 @@ public static class BackgroundRemovalCommand
                 var fxBounds = layer.FxCache.Surface.ContentBounds;
                 if (!fxBounds.IsEmpty)
                 {
-                    LayerEffectCommands.CopyRegion(layer.FxCache.Surface, layer.Surface, fxBounds);
+                    LayerEffectCommands.ShareRegion(layer.FxCache.Surface, layer.Surface, fxBounds);
                     affected = Union(affected, fxBounds);
                 }
             }
@@ -108,7 +108,10 @@ public static class BackgroundRemovalCommand
                 pixels = ReadRegion(layer.Surface, crop);
                 if (selection != null)
                 {
-                    coverage = ReadCoverage(selection, crop, layer.Offset);
+                    var cropDoc = crop; // 選取是 doc 座標
+                    cropDoc.Offset(layer.Offset.X, layer.Offset.Y);
+                    coverage = new byte[crop.Width * crop.Height];
+                    selection.Mask.CopyTo(cropDoc, coverage);
                     if (around != crop) aroundPixels = ReadRegion(layer.Surface, around);
                 }
             }
@@ -152,7 +155,7 @@ public static class BackgroundRemovalCommand
                 {
                     // 選取範圍外（crop 之外的所有內容）一律清掉
                     var content = layer.Surface.ContentBounds;
-                    ClearOutside(layer.Surface, crop);
+                    layer.Surface.ClearOutside(crop);
                     affected = Union(affected, content);
                 }
 
@@ -263,52 +266,6 @@ public static class BackgroundRemovalCommand
         return pixels;
     }
 
-    /// <summary>讀選取在 rect（圖層座標）內的覆蓋度；選取本身是 doc 座標，差一個圖層位移。</summary>
-    internal static byte[] ReadCoverage(Selections.SelectionMask selection, SKRectI rect, SKPointI layerOffset)
-    {
-        var cov = new byte[rect.Width * rect.Height];
-        for (var y = 0; y < rect.Height; y++)
-        {
-            var docY = rect.Top + y + layerOffset.Y;
-            for (var x = 0; x < rect.Width; x++)
-                cov[y * rect.Width + x] = selection.CoverageAt(rect.Left + x + layerOffset.X, docY);
-        }
-        return cov;
-    }
-
-    /// <summary>把 keep（圖層座標）以外的所有像素清成透明；整個 tile 都在外面就直接移除。</summary>
-    private static unsafe void ClearOutside(TileSurface surface, SKRectI keep)
-    {
-        foreach (var idx in TileIndex.CoveringRect(surface.ContentBounds))
-        {
-            if (surface.GetTileForRead(idx) == null) continue;
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, keep);
-            if (inter.Width <= 0 || inter.Height <= 0)
-            {
-                surface.RemoveTile(idx);
-                continue;
-            }
-            if (inter == tileRect) continue; // 整塊都在保留範圍內
-            var tile = surface.GetTileForWrite(idx);
-            var px = (uint*)tile.Pixels;
-            for (var y = tileRect.Top; y < tileRect.Bottom; y++)
-            {
-                var row = px + (y - tileRect.Top) * Tile.Size;
-                if (y < inter.Top || y >= inter.Bottom)
-                {
-                    new Span<uint>(row, Tile.Size).Clear();
-                    continue;
-                }
-                if (inter.Left > tileRect.Left)
-                    new Span<uint>(row, inter.Left - tileRect.Left).Clear();
-                if (inter.Right < tileRect.Right)
-                    new Span<uint>(row + (inter.Right - tileRect.Left), tileRect.Right - inter.Right).Clear();
-            }
-            if (tile.IsBlank()) surface.RemoveTile(idx);
-        }
-    }
-
     /// <summary>把 rect（圖層座標）的像素整塊換成 <paramref name="pixels"/>（premul；0 就是透明）。</summary>
     internal static unsafe void WriteRegion(TileSurface surface, SKRectI rect, uint[] pixels)
     {
@@ -317,7 +274,7 @@ public static class BackgroundRemovalCommand
             var tileRect = idx.ToPixelRect();
             var inter = SKRectI.Intersect(tileRect, rect);
             if (inter.Width <= 0 || inter.Height <= 0) continue;
-            var tile = surface.GetTileForWrite(idx);
+            var tile = inter == tileRect ? surface.GetTileForOverwrite(idx) : surface.GetTileForWrite(idx);
             var dst = (uint*)tile.Pixels;
             for (var y = inter.Top; y < inter.Bottom; y++)
             {

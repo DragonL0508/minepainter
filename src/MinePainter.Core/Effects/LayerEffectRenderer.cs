@@ -17,7 +17,7 @@ namespace MinePainter.Core.Effects;
 /// </summary>
 public sealed class LayerEffectCache : IDisposable
 {
-    public TileSurface Surface { get; } = new();
+    public TileSurface Surface { get; internal set; } = new();
 
     /// <summary>已至少完整算過一次（合成器才會拿快取而不是基底像素）。</summary>
     public bool Rendered { get; internal set; }

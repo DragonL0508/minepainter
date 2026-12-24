@@ -47,32 +47,65 @@ internal static partial class TileCompositing
     private const int CellsPerBatch = 32;
 
     /// <summary>
-    /// 同步合成整份文件（匯出、縮圖、平面化用）。內部自行取 SyncRoot，但只用來拍凍結複本，之後都從複本算：
+    /// 同步合成整份文件（匯出、縮圖用），拼成一張影像。內部自行取 SyncRoot，但只用來拍凍結複本，之後都從複本算：
     /// 不擋介面，途中誰改了文件，出來的也還是拍的那一刻。算壞任何一格都會丟出來，不會默默少一塊。
     /// </summary>
-    public static SKImage RenderComposite(Document doc)
+    public static unsafe SKImage RenderComposite(Document doc)
     {
-        // 效果堆疊先在原文件上算到最新（含 worker 正在算的），算好的留得住；群組效果的來源不含進行中的預覽
-        Effects.LayerEffectRenderer.RenderAllNow(doc, Compositor.StaticGroupSourceLocked);
-        using var frozen = OutputRender.Freeze(doc);
-        Effects.LayerEffectRenderer.RenderAllNow(frozen, Compositor.StaticGroupSourceLocked); // 拍之前剛好又被改過的那幾層
-
+        using var frozen = FreezeRendered(doc);
         var bounds = frozen.Bounds;
-        using var full = new SKBitmap(new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
-        foreach (var cells in TileIndex.CoveringRect(bounds).Chunk(CellsPerBatch))
+        using var bitmap = new SKBitmap(new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        var pixels = (uint*)bitmap.GetPixels(); // 一開始全透明
+        RenderTiles(frozen, (idx, tile) =>
+        {
+            var cell = idx.ToPixelRect();
+            var part = SKRectI.Intersect(cell, bounds);
+            for (var y = part.Top; y < part.Bottom; y++)
+                new ReadOnlySpan<uint>((uint*)tile.Pixels + (y - cell.Top) * Tile.Size, part.Width)
+                    .CopyTo(new Span<uint>(pixels + (long)y * bounds.Width + part.Left, part.Width));
+        });
+        bitmap.SetImmutable(); // 影像直接接手那塊記憶體，不再複製一次
+        return SKImage.FromBitmap(bitmap) ?? throw new InvalidOperationException("合成結果建立失敗");
+    }
+
+    /// <summary>同步合成整份文件，結果直接就是一格格 tile（平面化用；不必先拼成一整張再切開）。</summary>
+    public static TileSurface RenderToSurface(Document doc)
+    {
+        using var frozen = FreezeRendered(doc);
+        var result = new TileSurface();
+        RenderTiles(frozen, result.RestoreTile);
+        result.ClearOutside(frozen.Bounds);
+        return result;
+    }
+
+    /// <summary>拍一份凍結複本，效果堆疊都算到最新；群組效果的來源不含進行中的預覽。</summary>
+    private static Document FreezeRendered(Document doc)
+    {
+        Effects.LayerEffectRenderer.RenderAllNow(doc, Compositor.StaticGroupSourceLocked); // 先在原文件上算（含 worker 正在算的），算好的留得住
+        var frozen = OutputRender.Freeze(doc);
+        Effects.LayerEffectRenderer.RenderAllNow(frozen, Compositor.StaticGroupSourceLocked); // 拍之前剛好又被改過的那幾層
+        return frozen;
+    }
+
+    /// <summary>
+    /// 把凍結複本的每一格合成好交給 <paramref name="land"/>（全透明的不交）。格子只是借用，要留著就自己佔一份引用；
+    /// land 會被好幾條執行緒同時呼叫。
+    /// </summary>
+    private static void RenderTiles(Document frozen, Action<TileIndex, Tile> land)
+    {
+        foreach (var cells in TileIndex.CoveringRect(frozen.Bounds).Chunk(CellsPerBatch))
         {
             CompositeWorkers.Run(cells.Length, i =>
             {
-                var tileRect = cells[i].ToPixelRect();
-                var part = SKRectI.Intersect(tileRect, bounds);
                 var tile = Tile.Rent(TilePool.Shared);
                 try
                 {
-                    using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-                    CompositeGroup(frozen.Root, surface, tileRect, null, null, (null, false));
-                    var to = full.GetPixels() + (nint)part.Top * full.RowBytes + part.Left * 4;
-                    if (!surface.ReadPixels(Tile.Info.WithSize(part.Size), to, full.RowBytes, 0, 0))
-                        throw new InvalidOperationException("合成結果讀取失敗");
+                    using (var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes))
+                    {
+                        CompositeGroup(frozen.Root, surface, cells[i].ToPixelRect(), null, null, (null, false));
+                        surface.Canvas.Flush();
+                    }
+                    if (!tile.IsBlank()) land(cells[i], tile);
                 }
                 finally
                 {
@@ -87,9 +120,6 @@ internal static partial class TileCompositing
                 else if (node is RasterLayer raster) raster.ElementCache.Release();
             }
         }
-
-        full.SetImmutable(); // 影像直接共用這塊像素，不再複製一份
-        return SKImage.FromBitmap(full) ?? throw new InvalidOperationException("合成結果建立失敗");
     }
 
     /// <summary>

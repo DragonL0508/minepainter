@@ -31,12 +31,8 @@ public partial class MainWindow
 {
     // ---- 影像 ----
 
-    private void OnCropToSelectionClicked(object? sender, RoutedEventArgs e) =>
-        RunCommand(s =>
-        {
-            DocumentCommands.CropToSelection(s);
-            AfterDocumentResized(s);
-        });
+    private async void OnCropToSelectionClicked(object? sender, RoutedEventArgs e) =>
+        await ReshapeDocumentAsync("裁切至選取範圍", DocumentCommands.CropToSelection);
 
     private void OnFlipHorizontalClicked(object? sender, RoutedEventArgs e) =>
         RunGeometry(GeometryOp.FlipHorizontal, "水平翻轉");
@@ -53,13 +49,21 @@ public partial class MainWindow
     private void OnRotate180Clicked(object? sender, RoutedEventArgs e) =>
         RunGeometry(GeometryOp.Rotate180, "旋轉 180°");
 
-    private void RunGeometry(GeometryOp op, string label) =>
-        RunCommand(s =>
-        {
-            DocumentCommands.ApplyGeometry(s, op, label);
-            AfterDocumentResized(s);
-            Toasts.Show(label);
-        });
+    private async void RunGeometry(GeometryOp op, string label)
+    {
+        if (await ReshapeDocumentAsync(label, s => DocumentCommands.ApplyGeometry(s, op, label))) Toasts.Show(label);
+    }
+
+    /// <summary>每一層都要動到的影像指令：圖層一多就不止一眨眼，放背景跑（介面不等、久了有進度），跑完重新置中。</summary>
+    private async Task<bool> ReshapeDocumentAsync(string title, Action<EditorSession> change)
+    {
+        var session = CommitPending();
+        if (session == null || !await RunWithProgressAsync(title, _ => change(session))) return false;
+        AfterDocumentResized(session);
+        _layersContent.Refresh();
+        RefreshUiState();
+        return true;
+    }
 
     private async void OnFlattenClicked(object? sender, RoutedEventArgs e)
     {

@@ -68,6 +68,20 @@ public abstract class LayerNode
         InvalidateEffects();
     }
 
+    /// <summary>
+    /// 與另一個同類節點對調看得到的內容（見 <see cref="History.ContentDraft"/>）。在 Document.SyncRoot 內。
+    /// 效果快取對調的是裡面那張表面，不是快取物件：背景正在算的工作認的是物件，
+    /// 寫回時看到整份標髒了就會丟掉重算。
+    /// </summary>
+    internal virtual void SwapContent(LayerNode other)
+    {
+        (_effects, other._effects) = (other._effects, _effects);
+        (Mask, other.Mask) = (other.Mask, Mask);
+        (FxCache.Surface, other.FxCache.Surface) = (other.FxCache.Surface, FxCache.Surface);
+        (FxCache.Rendered, other.FxCache.Rendered) = (other.FxCache.Rendered, FxCache.Rendered);
+        FxCache.MarkAllDirty();
+    }
+
     /// <summary>效果堆疊整份重算並重新合成。</summary>
     public void InvalidateEffects()
     {

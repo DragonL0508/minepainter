@@ -77,9 +77,12 @@ public class MaskPainterTests
 
         MaskPainter.Paint(layer, mask, new SKRectI(0, 0, 2048, 2048), SKColors.Red, SKBlendMode.SrcOver);
 
-        var entry = TileDeltaEntry.Capture("測試", layer, before, new SKRectI(0, 0, 2048, 2048));
-        Assert.Equal(2 * 2 * Tile.BytesPerTile, entry!.MemoryCost); // 只有對角兩格，各前後一份
-        entry.Dispose();
+        using var entry = TileDeltaEntry.Capture("測試", layer, before, new SKRectI(0, 0, 2048, 2048));
+        Assert.NotNull(entry);
+        // 只有對角兩格換了一份，其餘 62 格還是原來那一格（復原握著的也就只有這兩格）
+        Assert.Equal(new TileIndex[] { new(0, 0), new(7, 7) }, layer.Surface.Tiles
+            .Where(t => !ReferenceEquals(t.Value, before.GetTile(t.Key)))
+            .Select(t => t.Key).OrderBy(idx => idx.X));
     }
 
     /// <summary>整張倒滿不必把 144 MB 各填一份；之後畫到哪一格，才輪到那一格分家。</summary>

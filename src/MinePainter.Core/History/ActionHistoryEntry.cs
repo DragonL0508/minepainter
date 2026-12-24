@@ -11,22 +11,26 @@ public sealed class ActionHistoryEntry : IHistoryEntry
 {
     private readonly Action<Document> _undo;
     private readonly Action<Document> _redo;
+    private readonly Func<bool, long>? _memoryCost;
     private readonly Action<bool>? _onDispose;
     private bool _undone;
 
     public string Label { get; }
     public SKRectI DirtyRect { get; }
-    public long MemoryCost { get; }
+    public long MemoryCost => _memoryCost?.Invoke(_undone) ?? 0;
 
+    /// <param name="memoryCost">
+    /// 這一步握著、不在文件上的東西佔多少；參數＝是不是「已復原」的狀態（兩種狀態握著的東西相反，見 <see cref="Dispose"/>）。
+    /// </param>
     public ActionHistoryEntry(string label, SKRectI dirtyRect,
         Action<Document> undo, Action<Document> redo,
-        long memoryCost = 0, Action<bool>? onDispose = null)
+        Func<bool, long>? memoryCost = null, Action<bool>? onDispose = null)
     {
         Label = label;
         DirtyRect = dirtyRect;
         _undo = undo;
         _redo = redo;
-        MemoryCost = memoryCost;
+        _memoryCost = memoryCost;
         _onDispose = onDispose;
     }
 

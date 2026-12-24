@@ -130,7 +130,7 @@ public static class LayerEffectCommands
             if (layer.HasActiveEffects && layer.FxCache.Rendered && !region.IsEmpty)
             {
                 using var snapshot = layer.Surface.Snapshot();
-                CopyRegion(layer.FxCache.Surface, layer.Surface, region);
+                ShareRegion(layer.FxCache.Surface, layer.Surface, region);
                 pixels = TileDeltaEntry.Capture("烙印效果", layer, snapshot, region);
             }
             layer.SetEffects([]);
@@ -153,24 +153,13 @@ public static class LayerEffectCommands
         return true;
     }
 
-    internal static unsafe void CopyRegion(TileSurface from, TileSurface to, SKRectI rect)
+    /// <summary>範圍（要對齊格線）裡的每一格改成跟 <paramref name="from"/> 共用同一份，不搬像素；空白的格不留。</summary>
+    internal static void ShareRegion(TileSurface from, TileSurface to, SKRectI rect)
     {
         foreach (var idx in TileIndex.CoveringRect(rect))
         {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, rect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            var src = from.GetTileForRead(idx);
-            var dst = to.GetTileForWrite(idx);
-            var s = src == null ? null : (uint*)src.Pixels;
-            var d = (uint*)dst.Pixels;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var row = (y - tileRect.Top) * Tile.Size + (inter.Left - tileRect.Left);
-                if (s == null) new Span<uint>(d + row, inter.Width).Clear();
-                else new ReadOnlySpan<uint>(s + row, inter.Width).CopyTo(new Span<uint>(d + row, inter.Width));
-            }
-            if (dst.IsBlank()) to.RemoveTile(idx);
+            var tile = from.GetTileForRead(idx);
+            to.RestoreTile(idx, tile == null || tile.IsBlank() ? null : tile);
         }
     }
 

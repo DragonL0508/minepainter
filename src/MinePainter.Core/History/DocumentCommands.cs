@@ -1,4 +1,6 @@
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
+using MinePainter.Core.Effects;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
@@ -13,83 +15,139 @@ public static class DocumentCommands
 {
     /// <summary>
     /// 翻轉／旋轉整份文件。這些操作互為反操作，所以 undo 不必存任何像素 ——
-    /// 直接套用反操作即可（記憶體成本為零）。
+    /// 直接套用反操作即可。
     /// </summary>
     public static void ApplyGeometry(EditorSession session, GeometryOp op, string label)
     {
-        Apply(session, op);
-        session.History.Push(new ActionHistoryEntry(label, SKRectI.Empty,
-            undo: _ => Apply(session, GeometryTransform.Inverse(op)),
-            redo: _ => Apply(session, op)));
-    }
-
-    private static void Apply(EditorSession session, GeometryOp op)
-    {
         var doc = session.Document;
-        var srcSize = new SKSizeI(doc.Width, doc.Height);
-        var dstSize = GeometryTransform.ResultSize(op, srcSize);
-
-        lock (doc.SyncRoot)
+        var before = session.Selection;
+        var after = before;
+        if (before is { IsEmpty: false })
         {
-            foreach (var layer in RasterLayers(doc.Root))
-            {
-                var transformed = GeometryTransform.Transform(layer.Surface, op, srcSize, layer.Offset);
-                // 內容重新對齊到文件原點；原始高清來源跟著映射
-                ImageCommands.RebasePixelSource(layer, transformed, GeometryTransform.Matrix(op, srcSize));
-
-                // 物件跟著搬位置（文字本身不旋轉，維持可讀）
-                foreach (var element in layer.Elements.ToList())
-                {
-                    // 輪廓是形狀不是字：整個跟著轉／翻
-                    if (element is PathElement path)
-                        layer.ReplaceElement(path.Mapped(q => GeometryTransform.MapForward(op, q, srcSize)));
-                    if (element is not TextElement text) continue;
-                    var p = GeometryTransform.MapForward(op, text.Position, srcSize);
-                    layer.ReplaceElement(text with { Position = p });
-                }
-                layer.ElementCache.MarkAllDirty();
-            }
-
-            // 選取範圍跟著轉（Pinta 是直接丟棄；保留體驗更好）
-            if (session.Selection is { IsEmpty: false } selection)
-            {
-                var mask = GeometryTransform.TransformMask(selection.Mask, op, srcSize);
-                session.ApplySelection(SelectionMask.FromMaskSurface(mask));
-            }
-
-            doc.SetSize(dstSize.Width, dstSize.Height);
+            // 選取範圍跟著轉（Pinta 是直接丟棄；保留體驗更好）。前後兩份都留著，復原、重做不必重算
+            after = SelectionMask.FromMaskSurface(
+                GeometryTransform.TransformMask(before.Mask, op, new SKSizeI(doc.Width, doc.Height)));
         }
 
-        InvalidateAll(doc);
+        Turn(session, op, after);
+        session.History.Push(new ActionHistoryEntry(label, SKRectI.Empty,
+            undo: _ => Turn(session, GeometryTransform.Inverse(op), before),
+            redo: _ => Turn(session, op, after),
+            memoryCost: SelectionCommands.HeldMask(before, after)));
+    }
+
+    private static void Turn(EditorSession session, GeometryOp op, SelectionMask? selection)
+    {
+        var doc = session.Document;
+        var canvas = new SKSizeI(doc.Width, doc.Height);
+        using var draft = new ContentDraft(doc, doc.Descendants());
+        draft.Edit(node => Turn(node, op, canvas));
+        lock (doc.SyncRoot)
+        {
+            draft.Swap();
+            Refresh(doc, GeometryTransform.ResultSize(op, canvas));
+        }
+        session.ApplySelection(selection);
+    }
+
+    /// <summary>一個節點（不含子節點）跟著整張畫布翻轉／旋轉。</summary>
+    internal static void Turn(LayerNode node, GeometryOp op, SKSizeI canvas)
+    {
+        if (node.Mask is { } mask) node.Mask = GeometryTransform.Transform(mask, op, canvas);
+        MapEffectMasks(node, fx => fx with
+        {
+            Mask = GeometryTransform.TransformMask(fx.Mask!, op, canvas),
+            // 錨點是「圖層座標 → 遮罩座標」的差。圖層的位移照畫布映射；群組永遠沒有位移，差值只剩轉向
+            MaskAnchor = fx.MaskAnchor is { } anchor
+                ? GeometryTransform.MapPoint(op, anchor, node is RasterLayer ? canvas : SKSizeI.Empty)
+                : null,
+        });
+        if (node is not RasterLayer layer)
+        {
+            node.FxCache.Rendered = false; // 群組的效果快取是文件座標，轉完對不上格線：等背景重算
+            return;
+        }
+
+        var matrix = GeometryTransform.Matrix(op, canvas);
+        var offset = GeometryTransform.MapPoint(op, layer.Offset, canvas);
+        var source = layer.ValidPixelSource?.Rebased(matrix, layer.Offset, offset);
+        layer.ReplaceSurface(GeometryTransform.Transform(layer.Surface, op));
+        layer.Offset = offset;
+        if (source != null)
+        {
+            source.Revision = layer.Surface.Revision;
+            layer.SetPixelSource(source);
+        }
+
+        // 效果在背景重算之前先拿轉過的頂著，畫面才不會閃一下沒有效果的樣子。
+        // 物件併在快取裡的話不行：文字只搬位置不轉
+        if (layer.HasElements) layer.FxCache.Rendered = false;
+        else if (layer.EffectsRendered)
+        {
+            var turned = GeometryTransform.Transform(layer.FxCache.Surface, op);
+            layer.FxCache.Surface.Dispose();
+            layer.FxCache.Surface = turned;
+        }
+
+        foreach (var element in layer.Elements.ToList())
+        {
+            // 輪廓是形狀不是字，整個跟著轉／翻；文字只搬位置，維持可讀
+            if (element is PathElement path) layer.ReplaceElement(path.Mapped(matrix.MapPoint));
+            else if (element is TextElement text) layer.ReplaceElement(text with { Position = matrix.MapPoint(text.Position) });
+        }
+    }
+
+    /// <summary>一個節點（不含子節點）在文件上平移。像素與原始高清來源不動，只改位移。</summary>
+    internal static void Translate(LayerNode node, int dx, int dy)
+    {
+        var layer = node as RasterLayer;
+        node.Mask = node.Mask?.Translated(dx, dy);
+        MapEffectMasks(node, fx =>
+        {
+            // 圖層：遮罩釘在圖層上，錨點不變（沒記的補記，不然會留在畫布原處）；群組沒有位移，由錨點記
+            var anchor = fx.MaskAnchor ?? node.EffectOffset;
+            return fx with { MaskAnchor = layer != null ? anchor : new SKPointI(anchor.X - dx, anchor.Y - dy) };
+        });
+        if (layer == null)
+        {
+            // 群組的效果快取是文件座標，搬完對不上：等背景重算
+            node.FxCache.MarkAllDirty();
+            node.FxCache.Rendered = false;
+            return;
+        }
+        layer.Offset = new SKPointI(layer.Offset.X + dx, layer.Offset.Y + dy);
+        // 物件與圖層搬的是同一段整數位移：在圖層座標裡沒有動，效果快取照樣能用
+        foreach (var element in layer.Elements.ToList())
+            layer.ReplaceElement(element.Translated(dx, dy), effectsUnchanged: true);
+        layer.FxCache.FollowOffset(layer.Offset);
+    }
+
+    private static void MapEffectMasks(LayerNode node, Func<LayerEffect, LayerEffect> map)
+    {
+        var mapped = node.Effects.Select(fx => fx.Mask == null ? fx : map(fx)).ToArray();
+        if (!mapped.SequenceEqual(node.Effects)) node.SetEffects(mapped); // 沒變就別碰：換清單會讓整串效果重算
+    }
+
+    /// <summary>
+    /// 整份內容都換過（或搬過）之後：合成快取全部標髒、換上畫布尺寸，通知一次。須在 SyncRoot 內。
+    /// 圖層自己的物件與效果快取由動內容的人標（<see cref="LayerNode.SwapContent"/>、<see cref="Translate"/>）。
+    /// </summary>
+    internal static void Refresh(Document doc, SKSizeI canvas)
+    {
+        doc.Root.Cache.MarkAllDirty();
+        foreach (var node in doc.Descendants())
+            if (node is GroupLayer group) group.Cache.MarkAllDirty();
+
+        if (doc.Width == canvas.Width && doc.Height == canvas.Height) doc.NotifyChanged(doc.Bounds);
+        else doc.SetSize(canvas.Width, canvas.Height); // 尺寸有變它自己會通知，不要再通知一次
     }
 
     /// <summary>
     /// 改變畫布大小（錨定左上，不動任何圖層像素 —— 圖層本來就可持有畫布外像素，
     /// 縮小只是看不到，放大就自然露出來）。貼上超出畫布時的「延展畫布」走這裡。
     /// </summary>
-    public static void ResizeCanvas(EditorSession session, int width, int height, string label = "調整畫布大小")
-    {
-        var doc = session.Document;
-        var oldW = doc.Width;
-        var oldH = doc.Height;
-        if (width == oldW && height == oldH) return;
-        if (width < 1 || height < 1) return;
-
-        lock (doc.SyncRoot) doc.SetSize(width, height);
-        InvalidateAll(doc);
-
-        session.History.Push(new ActionHistoryEntry(label, SKRectI.Empty,
-            undo: d =>
-            {
-                lock (d.SyncRoot) d.SetSize(oldW, oldH);
-                InvalidateAll(d);
-            },
-            redo: d =>
-            {
-                lock (d.SyncRoot) d.SetSize(width, height);
-                InvalidateAll(d);
-            }));
-    }
+    public static void ResizeCanvas(EditorSession session, int width, int height, string label = "調整畫布大小") =>
+        ImageCommands.ResizeCanvas(session, width, height, 0, 0, label);
 
     /// <summary>
     /// 設定／清除印刷的出血與安全框，需要時順便把畫布改成含出血的尺寸（置中）。
@@ -143,150 +201,62 @@ public static class DocumentCommands
         var rect = SKRectI.Intersect(selection.Bounds, doc.Bounds);
         if (rect.Width <= 0 || rect.Height <= 0) return;
 
-        var oldSize = new SKSizeI(doc.Width, doc.Height);
-        var states = new List<(RasterLayer Layer, TileSurface Before, SKPointI BeforeOffset, LayerPixelSource? BeforeSource)>();
-
-        lock (doc.SyncRoot)
+        var draft = new ContentDraft(doc, doc.Descendants());
+        draft.Edit(node =>
         {
-            foreach (var layer in RasterLayers(doc.Root))
-            {
-                var before = layer.Surface;
-                var offset = layer.Offset;
-                var source = layer.ValidPixelSource;
-                if (source != null) layer.TakePixelSource(); // 留給 undo
-                states.Add((layer, before, offset, source));
-                CropLayerCore(layer, rect, selection, source);
-            }
-
-            doc.SetSize(rect.Width, rect.Height);
-        }
-
-        var oldSelection = session.Selection;
-        session.ApplySelection(null);
-        InvalidateAll(doc);
-
-        session.History.Push(new ActionHistoryEntry("裁切至選取範圍", SKRectI.Empty,
-            undo: d =>
-            {
-                lock (d.SyncRoot)
-                {
-                    foreach (var (layer, before, offset, source) in states)
-                    {
-                        layer.ReplaceSurface(before, disposeOld: true);
-                        layer.Offset = offset;
-                        if (source != null)
-                        {
-                            source.Revision = layer.Surface.Revision;
-                            layer.SetPixelSource(source);
-                        }
-                        foreach (var element in layer.Elements.ToList())
-                            layer.ReplaceElement(element.Translated(rect.Left, rect.Top));
-                        layer.ElementCache.MarkAllDirty();
-                    }
-                    d.SetSize(oldSize.Width, oldSize.Height);
-                }
-                session.ApplySelection(oldSelection);
-                InvalidateAll(d);
-            },
-            redo: _ => CropToSelectionCore(session, rect, selection, states),
-            memoryCost: ImageCommands.SurfacesCost(states.Select(s => s.Before)),
-            onDispose: undone =>
-            {
-                if (undone) return; // 已復原：裁切前的表面就掛在圖層上
-                foreach (var state in states) state.Before.Dispose();
-            }));
-    }
-
-    private static void CropToSelectionCore(EditorSession session, SKRectI rect,
-        SelectionMask selection, List<(RasterLayer Layer, TileSurface Before, SKPointI BeforeOffset, LayerPixelSource? BeforeSource)> states)
-    {
-        var doc = session.Document;
-        lock (doc.SyncRoot)
-        {
-            foreach (var (layer, _, _, source) in states)
-            {
-                if (source != null) layer.TakePixelSource(); // redo：undo 剛接回去的那份，仍歸 states 持有
-                CropLayerCore(layer, rect, selection, source);
-            }
-            doc.SetSize(rect.Width, rect.Height);
-        }
-        session.ApplySelection(null);
-        InvalidateAll(doc);
+            if (node is RasterLayer layer) Crop(layer, rect, selection);
+            Translate(node, -rect.Left, -rect.Top);
+        });
+        DocumentSwapEntry.Commit(session, "裁切至選取範圍", draft, rect.Size, selection: null);
     }
 
     /// <summary>
-    /// 一層裁切到 rect（以選取形狀裁）並把 Offset 歸零。
-    /// 有原始高清來源時：原圖依選取形狀去掉範圍外、再平移到新原點，輸出大圖仍能從它重畫。
-    /// 須在 SyncRoot 內；呼叫端已把舊來源從圖層拿下來。
+    /// 一層只留選取蓋到的部分，內容留在原地（搬到新原點是 <see cref="Translate"/> 改位移）。
+    /// 整格都在選取裡的跟原本共用同一份，只有壓到邊界的格才複製出來改。
+    /// 有原始高清來源的話原圖也去掉範圍外的，輸出大圖仍能從它重畫。
     /// </summary>
-    private static void CropLayerCore(RasterLayer layer, SKRectI rect, SelectionMask selection, LayerPixelSource? source)
+    private static unsafe void Crop(RasterLayer layer, SKRectI rect, SelectionMask selection)
     {
-        var cropped = CropSurface(layer, rect, selection);
+        var source = layer.ValidPixelSource; // 動像素之前先拿：動了就會被當成失效
         var offset = layer.Offset;
-        layer.ReplaceSurface(cropped, disposeOld: false); // 舊的留給 undo
-        layer.Offset = SKPointI.Empty;
-        foreach (var element in layer.Elements.ToList())
-            layer.ReplaceElement(element.Translated(-rect.Left, -rect.Top));
-        layer.ElementCache.MarkAllDirty();
+        var area = new SKRectI(rect.Left - offset.X, rect.Top - offset.Y, rect.Right - offset.X, rect.Bottom - offset.Y);
+        var surface = layer.Surface;
+        surface.ClearOutside(area);
+
+        var cells = surface.Tiles.Keys.ToArray();
+        CompositeWorkers.Run(cells.Length, i =>
+        {
+            var cell = cells[i].ToPixelRect();
+            var part = SKRectI.Intersect(cell, area);
+            var inDoc = part;
+            inDoc.Offset(offset.X, offset.Y);
+            if (selection.Mask.IsSolid(inDoc)) return;
+
+            var coverage = new byte[part.Width * part.Height];
+            selection.Mask.CopyTo(inDoc, coverage);
+            if (coverage.AsSpan().IndexOfAnyExcept((byte)0) < 0)
+            {
+                surface.RemoveTile(cells[i]);
+                return;
+            }
+
+            var tile = surface.GetTileForWrite(cells[i]);
+            var pixels = (uint*)tile.Pixels + (part.Top - cell.Top) * Tile.Size + (part.Left - cell.Left);
+            for (var y = 0; y < part.Height; y++)
+            for (var x = 0; x < part.Width; x++)
+            {
+                var c = coverage[y * part.Width + x];
+                if (c < 255) pixels[y * Tile.Size + x] = ScalePremultiplied(pixels[y * Tile.Size + x], c);
+            }
+            if (tile.IsBlank()) surface.RemoveTile(cells[i]);
+        });
 
         if (source == null) return;
-        // 選取覆蓋度（rect 內、圖層座標）當遮罩，rect 外一律去掉，再把 doc 原點搬到 rect 左上
-        var layerRect = new SKRectI(rect.Left - offset.X, rect.Top - offset.Y, rect.Right - offset.X, rect.Bottom - offset.Y);
-        var coverage = BackgroundRemovalCommand.ReadCoverage(selection, layerRect, offset);
-        var masked = source.Masked(layerRect, coverage);
-        var rebased = masked.Rebased(SKMatrix.CreateTranslation(-rect.Left, -rect.Top), offset);
-        rebased.Revision = layer.Surface.Revision;
-        layer.SetPixelSource(rebased);
-    }
-
-    /// <summary>把圖層在 rect 內的像素搬到新表面的原點，並以選取形狀裁切。</summary>
-    private static unsafe TileSurface CropSurface(RasterLayer layer, SKRectI rect, SelectionMask selection)
-    {
-        var result = new TileSurface();
-        var buffer = new uint[Tile.Size * Tile.Size];
-        var dstRect = SKRectI.Create(0, 0, rect.Width, rect.Height);
-
-        foreach (var idx in TileIndex.CoveringRect(dstRect))
-        {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, dstRect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-
-            Array.Clear(buffer);
-            var any = false;
-
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                for (var x = inter.Left; x < inter.Right; x++)
-                {
-                    var docX = x + rect.Left;
-                    var docY = y + rect.Top;
-                    var coverage = selection.CoverageAt(docX, docY);
-                    if (coverage == 0) continue; // 選取形狀外的清掉
-
-                    var srcIdx = TileIndex.FromPixel(docX - layer.Offset.X, docY - layer.Offset.Y);
-                    var srcTile = layer.Surface.GetTileForRead(srcIdx);
-                    if (srcTile == null) continue;
-
-                    var srcRect = srcIdx.ToPixelRect();
-                    var value = ((uint*)srcTile.Pixels)[
-                        ((docY - layer.Offset.Y - srcRect.Top) << 8) | (docX - layer.Offset.X - srcRect.Left)];
-                    if (value == 0) continue;
-
-                    if (coverage < 255) value = ScalePremultiplied(value, coverage);
-                    buffer[((y - tileRect.Top) << 8) | (x - tileRect.Left)] = value;
-                    any = true;
-                }
-            }
-
-            if (!any) continue;
-            var dstTile = result.GetTileForWrite(idx);
-            fixed (uint* srcBuf = buffer)
-            {
-                Buffer.MemoryCopy(srcBuf, (void*)dstTile.Pixels, Tile.BytesPerTile, Tile.BytesPerTile);
-            }
-        }
-        return result;
+        var keep = new byte[area.Width * area.Height];
+        selection.Mask.CopyTo(rect, keep);
+        var masked = source.Masked(area, keep);
+        masked.Revision = surface.Revision;
+        layer.SetPixelSource(masked);
     }
 
     /// <summary>premultiplied BGRA 整體乘上覆蓋度（軟選取邊界）。</summary>
@@ -309,20 +279,5 @@ public static class DocumentCommands
                 foreach (var inner in RasterLayers(nested)) yield return inner;
             }
         }
-    }
-
-    private static void InvalidateAll(Document doc)
-    {
-        foreach (var node in doc.Descendants())
-        {
-            if (node is GroupLayer g) g.Cache.MarkAllDirty();
-            if (node is RasterLayer r)
-            {
-                r.ElementCache.MarkAllDirty();
-                r.FxCache.MarkAllDirty();
-            }
-        }
-        doc.Root.Cache.MarkAllDirty();
-        doc.NotifyChanged(doc.Bounds);
     }
 }

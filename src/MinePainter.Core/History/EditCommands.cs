@@ -1,3 +1,4 @@
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
@@ -65,10 +66,9 @@ public static class EditCommands
 
         session.CommitFloating();
 
-        var selection = session.Selection;
+        var selection = session.Selection is { IsEmpty: false } active ? active : null;
         // 用有格子的範圍而不是選取的 Bounds：後者只框 ≥128，反鋸齒邊最外圈會畫不到、也不進 undo
-        var docRect = selection is { IsEmpty: false } ? selection.Mask.TileExtent : doc.Bounds;
-        docRect = SKRectI.Intersect(docRect, doc.Bounds);
+        var docRect = SKRectI.Intersect(selection?.Mask.TileExtent ?? doc.Bounds, doc.Bounds);
         if (docRect.Width <= 0 || docRect.Height <= 0) return;
 
         var layerRect = new SKRectI(
@@ -81,7 +81,7 @@ public static class EditCommands
         {
             using var before = layer.Surface.Snapshot();
 
-            // 清除要延伸到畫布外（見 CoverageBeyondCanvas）；填色照舊只畫在畫布內
+            // 清除要延伸到畫布外（見 ReadCoverageRow）；填色照舊只畫在畫布內
             if (!color.HasValue)
             {
                 var content = layer.Surface.ExactContentBounds();
@@ -93,23 +93,20 @@ public static class EditCommands
             LayerPixelSource? sourceAfter = null;
             if (sourceBefore != null)
             {
-                // 沒有選取＝整層清掉：keep 全是 0，不必逐點問（4K 圖層是八百萬次呼叫，介面會頓一下）
-                var keep = new byte[touchedRect.Width * touchedRect.Height];
-                if (selection is { IsEmpty: false })
-                for (var y = 0; y < touchedRect.Height; y++)
-                for (var x = 0; x < touchedRect.Width; x++)
-                {
-                    keep[y * touchedRect.Width + x] = (byte)(255 - CoverageBeyondCanvas(selection, doc.Bounds,
-                        touchedRect.Left + x + layer.Offset.X, touchedRect.Top + y + layer.Offset.Y));
-                }
-                sourceAfter = sourceBefore.Masked(touchedRect, keep, outside: 255);
+                sourceAfter = selection == null
+                    ? sourceBefore.Masked(SKRectI.Empty, []) // 整層清掉：原圖也一點不留
+                    : EraseFromSource(sourceBefore, selection, doc.Bounds, docRect, touchedRect, layer.Offset);
                 layer.TakePixelSource(); // 舊的留給 undo
             }
 
-            // 用遮罩的覆蓋度當筆刷，軟邊界自然保留
-            MaskPainter.Paint(layer, selection is { IsEmpty: false } ? selection.Mask : null, docRect,
-                color ?? SKColors.White, color.HasValue ? SKBlendMode.SrcOver : SKBlendMode.DstOut);
-            if (!color.HasValue) EraseBeyondCanvas(layer, selection, doc.Bounds, touchedRect);
+            if (selection == null && !color.HasValue) layer.Surface.ClearOutside(SKRectI.Empty); // 整層清掉：一格格拿走就好
+            else
+            {
+                // 用遮罩的覆蓋度當筆刷，軟邊界自然保留
+                MaskPainter.Paint(layer, selection?.Mask, docRect, color ?? SKColors.White,
+                    color.HasValue ? SKBlendMode.SrcOver : SKBlendMode.DstOut);
+                if (selection != null && !color.HasValue) EraseBeyondCanvas(layer, selection, doc.Bounds, touchedRect);
+            }
             entry = TileDeltaEntry.Capture(label, layer, before, touchedRect);
             if (sourceAfter != null)
             {
@@ -126,57 +123,83 @@ public static class EditCommands
     }
 
     /// <summary>
-    /// 清除用的選取覆蓋度，定義域延伸到畫布外：畫布外的點取「夾回畫布後最近那一格」的覆蓋度
-    /// （沒有選取＝整層，一律 255）。選取範圍本身永遠夾在畫布內，但圖層可以持有畫布外的像素
+    /// 清除用的選取覆蓋度，一次讀一列（文件座標，從 (docX, docY) 往右），定義域延伸到畫布外：
+    /// 畫布外的點取「夾回畫布後最近那一格」的覆蓋度。選取範圍本身永遠夾在畫布內，但圖層可以持有畫布外的像素
     /// （放大、平移出去的部分）；不延伸的話那些像素永遠選不到也清不掉，卻照樣被外框／光暈算進去
     /// （2026-09-17 使用者回報「放大後去背，畫布外沒清掉的會留著影響外框，用 delete 還清不掉」）。
     /// 語意＝選取貼到畫布哪一邊，那一邊外面的東西就一起清。
     /// </summary>
-    internal static byte CoverageBeyondCanvas(SelectionMask? selection, SKRectI canvas, int docX, int docY)
+    private static void ReadCoverageRow(SelectionMask selection, SKRectI canvas, int docX, int docY, Span<byte> row)
     {
-        if (selection is not { IsEmpty: false }) return 255;
-        return selection.CoverageAt(
-            Math.Clamp(docX, canvas.Left, canvas.Right - 1),
-            Math.Clamp(docY, canvas.Top, canvas.Bottom - 1));
+        var y = Math.Clamp(docY, canvas.Top, canvas.Bottom - 1);
+        var left = Math.Clamp(canvas.Left - docX, 0, row.Length);
+        var right = Math.Clamp(canvas.Right - docX, 0, row.Length);
+        row[..left].Fill(selection.CoverageAt(canvas.Left, y));
+        row[right..].Fill(selection.CoverageAt(canvas.Right - 1, y));
+        if (right > left) selection.Mask.CopyTo(new SKRectI(docX + left, y, docX + right, y + 1), row[left..right]);
+    }
+
+    /// <summary>原始高清來源挖掉選取蓋到的部分。須在 SyncRoot 內呼叫。</summary>
+    /// <param name="painted">選取有覆蓋的範圍（文件座標，畫布內）。</param>
+    /// <param name="touched">這次清除會碰到的範圍（圖層座標，含畫布外的內容）。</param>
+    private static LayerPixelSource EraseFromSource(LayerPixelSource source, SelectionMask selection, SKRectI canvas,
+        SKRectI painted, SKRectI touched, SKPointI offset)
+    {
+        touched.Offset(offset.X, offset.Y);
+        // 選取貼到哪一邊才往那一邊延伸；其餘地方的覆蓋度是 0，不必問
+        var area = new SKRectI(
+            painted.Left == canvas.Left ? touched.Left : painted.Left,
+            painted.Top == canvas.Top ? touched.Top : painted.Top,
+            painted.Right == canvas.Right ? touched.Right : painted.Right,
+            painted.Bottom == canvas.Bottom ? touched.Bottom : painted.Bottom);
+        var keep = new byte[area.Width * area.Height];
+        CompositeWorkers.Run(area.Height, y =>
+        {
+            var row = keep.AsSpan(y * area.Width, area.Width);
+            ReadCoverageRow(selection, canvas, area.Left, area.Top + y, row);
+            foreach (ref var value in row) value = (byte)(255 - value);
+        });
+        area.Offset(-offset.X, -offset.Y);
+        return source.Masked(area, keep, outside: 255);
     }
 
     /// <summary>把 <paramref name="rect"/>（圖層座標）裡落在畫布外的像素依延伸覆蓋度清掉。須在 SyncRoot 內呼叫。</summary>
-    private static unsafe void EraseBeyondCanvas(RasterLayer layer, SelectionMask? selection, SKRectI canvas, SKRectI rect)
+    private static unsafe void EraseBeyondCanvas(RasterLayer layer, SelectionMask selection, SKRectI canvas, SKRectI rect)
     {
         // 選取沒貼到畫布任何一邊：畫布外的延伸覆蓋度全是 0，不必掃
-        if (selection is { IsEmpty: false } s)
-        {
-            var b = s.Bounds;
-            if (b.Left > canvas.Left && b.Top > canvas.Top && b.Right < canvas.Right && b.Bottom < canvas.Bottom) return;
-        }
+        var b = selection.Bounds;
+        if (b.Left > canvas.Left && b.Top > canvas.Top && b.Right < canvas.Right && b.Bottom < canvas.Bottom) return;
 
+        var surface = layer.Surface;
         var offset = layer.Offset;
-        foreach (var idx in TileIndex.CoveringRect(rect))
+        var cells = TileIndex.CoveringRect(rect).ToArray();
+        CompositeWorkers.Run(cells.Length, i =>
         {
-            if (layer.Surface.GetTileForRead(idx) == null) continue;
-            var tileRect = idx.ToPixelRect();
-            var tileDoc = new SKRectI(tileRect.Left + offset.X, tileRect.Top + offset.Y,
-                tileRect.Right + offset.X, tileRect.Bottom + offset.Y);
-            if (canvas.Contains(tileDoc)) continue; // 整格都在畫布內，上面那一趟處理過了
+            var tile = surface.GetTileForRead(cells[i]);
+            var cell = cells[i].ToPixelRect();
+            cell.Offset(offset.X, offset.Y); // 這一格在文件上的位置
+            if (tile == null || canvas.Contains(cell)) return; // 整格都在畫布內的，前一趟處理過了
 
-            var tile = layer.Surface.GetTileForWrite(idx);
             var px = (uint*)tile.Pixels;
+            var writing = false; // 真的有像素要改才取寫入權：清不到東西的格不要白白複製，也不進 undo
+            Span<byte> coverage = stackalloc byte[Tile.Size];
             for (var y = 0; y < Tile.Size; y++)
             {
-                var docY = tileDoc.Top + y;
-                var rowInside = docY >= canvas.Top && docY < canvas.Bottom;
-                var row = px + y * Tile.Size;
+                ReadCoverageRow(selection, canvas, cell.Left, cell.Top + y, coverage);
                 for (var x = 0; x < Tile.Size; x++)
                 {
-                    var docX = tileDoc.Left + x;
-                    if (rowInside && docX >= canvas.Left && docX < canvas.Right) continue;
-                    if (row[x] == 0) continue;
-                    var cov = CoverageBeyondCanvas(selection, canvas, docX, docY);
-                    if (cov == 0) continue;
-                    row[x] = LayerPixelSource.ScalePremul(row[x], (byte)(255 - cov));
+                    var at = y * Tile.Size + x;
+                    if (coverage[x] == 0 || px[at] == 0 || canvas.Contains(cell.Left + x, cell.Top + y)) continue;
+                    if (!writing)
+                    {
+                        tile = surface.GetTileForWrite(cells[i]);
+                        px = (uint*)tile.Pixels;
+                        writing = true;
+                    }
+                    px[at] = LayerPixelSource.ScalePremul(px[at], (byte)(255 - coverage[x]));
                 }
             }
-            if (tile.IsBlank()) layer.Surface.RemoveTile(idx);
-        }
+            if (writing && tile.IsBlank()) surface.RemoveTile(cells[i]);
+        });
     }
 }

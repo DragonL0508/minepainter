@@ -17,7 +17,7 @@ namespace MinePainter.Core.Layers;
 /// </summary>
 public sealed class RasterLayer : LayerNode, IDisposable
 {
-    private readonly List<VectorElement> _elements = new();
+    private List<VectorElement> _elements = new();
     private Guid? _hiddenElementId;
 
     public TileSurface Surface { get; private set; }
@@ -25,14 +25,24 @@ public sealed class RasterLayer : LayerNode, IDisposable
     /// <summary>像素座標的身分：縮放、旋轉過就換一個（undo 換回來），以前拍的快照才知道位置還對不對得上。</summary>
     internal object PixelFrame { get; set; } = new();
 
-    /// <summary>整批換掉像素（幾何操作用）；disposeOld=false 表示舊表面要留給 undo。</summary>
-    internal void ReplaceSurface(TileSurface surface, bool disposeOld = true)
+    /// <summary>整批換掉像素，舊的那片釋放。</summary>
+    internal void ReplaceSurface(TileSurface surface)
     {
-        var old = Surface;
+        Surface.Dispose();
         Surface = surface;
-        if (disposeOld) old.Dispose();
         FxCache.MarkAllDirty();
         SetPixelSource(null); // 換掉整片像素＝原始那份對不上了
+    }
+
+    internal override void SwapContent(LayerNode other)
+    {
+        base.SwapContent(other);
+        var raster = (RasterLayer)other;
+        (Surface, raster.Surface) = (raster.Surface, Surface);
+        (_pixelSource, raster._pixelSource) = (raster._pixelSource, _pixelSource);
+        (Offset, raster.Offset) = (raster.Offset, Offset);
+        (_elements, raster._elements) = (raster._elements, _elements);
+        ElementCache.MarkAllDirty();
     }
 
     private LayerPixelSource? _pixelSource;
@@ -60,10 +70,7 @@ public sealed class RasterLayer : LayerNode, IDisposable
         }
     }
 
-    /// <summary>
-    /// 把原始高清來源從圖層拿走但不釋放（undo 要留著它、或要把它接到別的表面上時用）。
-    /// 之後 <see cref="ReplaceSurface"/> 就不會把它 Dispose 掉。
-    /// </summary>
+    /// <summary>把原始高清來源從圖層拿走但不釋放（undo 要留著它、或要把它接到別的表面上時用）。</summary>
     internal LayerPixelSource? TakePixelSource()
     {
         var source = _pixelSource;
@@ -265,7 +272,7 @@ public sealed class RasterLayer : LayerNode, IDisposable
     internal override void AttachToDocument(Document? doc)
     {
         base.AttachToDocument(doc);
-        ElementCache.MarkAllDirty();
+        ElementCache.Release(); // 離開文件的圖層可能在歷史裡待很久，重算得回來的東西不必留
     }
 
     public void Dispose()

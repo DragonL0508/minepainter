@@ -23,8 +23,13 @@ public static class SelectionCommands
 
         session.History.Push(new ActionHistoryEntry(label, SKRectI.Empty,
             undo: _ => Apply(session, oldSelection),
-            redo: _ => Apply(session, newSelection)));
+            redo: _ => Apply(session, newSelection),
+            memoryCost: HeldMask(oldSelection, newSelection)));
     }
+
+    /// <summary>換選取的步驟佔多少記憶體：只有「不是目前選取」的那一份遮罩（8000×4501 全選是 37 MB）。</summary>
+    internal static Func<bool, long> HeldMask(SelectionMask? before, SelectionMask? after) =>
+        undone => (undone ? after : before)?.Mask.MemoryCost ?? 0;
 
     /// <summary>
     /// 套用選取 —— 選取範圍與「可拖角的框」是同一個概念，

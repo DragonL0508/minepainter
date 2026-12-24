@@ -14,24 +14,26 @@ namespace MinePainter.Core.History;
 internal sealed class PixelSourceSwapEntry(IHistoryEntry pixels, RasterLayer layer,
     LayerPixelSource? before, LayerPixelSource? after) : IHistoryEntry
 {
+    private bool _undone;
+
     public string Label => pixels.Label;
     public SKRectI DirtyRect => pixels.DirtyRect;
-    // 前後共用同一張原圖（變形）只算一次，不然每變形一次就多算一整張，undo 很快被淘汰光
-    public long MemoryCost => pixels.MemoryCost + Cost(before)
-        + (after != null && ReferenceEquals(after.Pixels, before?.Pixels) ? 0 : Cost(after));
-
-    private static long Cost(LayerPixelSource? s) => s == null ? 0 : (long)s.Bounds.Width * s.Bounds.Height * 4;
+    // 只算沒掛在圖層上的那張；前後共用同一張原圖（變形）就沒有多佔，不然每變形一次多算一整張，undo 很快被淘汰光
+    public long MemoryCost => pixels.MemoryCost
+        + (ReferenceEquals(before?.Pixels, after?.Pixels) ? 0 : (_undone ? after : before)?.ByteCount ?? 0);
 
     public void Undo(Document doc)
     {
         pixels.Undo(doc);
         Swap(doc, before);
+        _undone = true;
     }
 
     public void Redo(Document doc)
     {
         pixels.Redo(doc);
         Swap(doc, after);
+        _undone = false;
     }
 
     private void Swap(Document doc, LayerPixelSource? source)

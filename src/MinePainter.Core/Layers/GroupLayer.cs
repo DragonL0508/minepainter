@@ -70,7 +70,7 @@ public sealed class GroupLayer : LayerNode, IDisposable
     internal override void AttachToDocument(Document? doc)
     {
         base.AttachToDocument(doc);
-        Cache.MarkAllDirty();
+        Cache.Release(); // 同 RasterLayer：離開文件就不佔著合成快取
         foreach (var child in _children) child.AttachToDocument(doc);
     }
 

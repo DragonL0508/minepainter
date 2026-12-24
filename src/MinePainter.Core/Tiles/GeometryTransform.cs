@@ -1,3 +1,5 @@
+using MinePainter.Core.Compositing;
+using MinePainter.Core.Layers;
 using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
@@ -12,6 +14,13 @@ public enum GeometryOp
     Rotate180,
 }
 
+/// <summary>
+/// 翻轉與旋轉。座標拆成兩半：表面的內容繞圖層座標的原點轉，圖層位移照畫布映射（<see cref="MapPoint"/>），
+/// 兩者相加剛好是整張畫布的映射。256 的格線繞原點轉完還是格線，所以一格換一格、不必跨格拼像素，
+/// 畫布外的內容也跟著轉；反操作逐格還原，undo 因此不存像素。
+///
+/// 平行一律走 <see cref="CompositeWorkers"/>：undo／redo 是握著 Document.SyncRoot 進來的。
+/// </summary>
 public static class GeometryTransform
 {
     /// <summary>操作後的畫布尺寸（90° 旋轉會寬高互換）。</summary>
@@ -29,20 +38,7 @@ public static class GeometryTransform
         _ => op, // FlipH / FlipV / Rotate180 自己就是自己的反操作
     };
 
-    /// <summary>把目的座標映射回來源座標（destination-driven，避免縫隙）。</summary>
-    public static SKPointI MapBack(GeometryOp op, int dx, int dy, SKSizeI srcSize) => op switch
-    {
-        GeometryOp.FlipHorizontal => new SKPointI(srcSize.Width - 1 - dx, dy),
-        GeometryOp.FlipVertical => new SKPointI(dx, srcSize.Height - 1 - dy),
-        GeometryOp.Rotate180 => new SKPointI(srcSize.Width - 1 - dx, srcSize.Height - 1 - dy),
-        // 順時針：目的 (dx,dy) ← 來源 (dy, H-1-dx)
-        GeometryOp.Rotate90CW => new SKPointI(dy, srcSize.Height - 1 - dx),
-        // 逆時針：目的 (dx,dy) ← 來源 (W-1-dy, dx)
-        _ => new SKPointI(srcSize.Width - 1 - dy, dx),
-    };
-
-    /// <summary>把來源座標映射到目的座標（點/物件位置用）。</summary>
-    /// <summary>op 在文件座標上的仿射矩陣（與 <see cref="MapForward"/> 一致）。</summary>
+    /// <summary>op 在文件座標上的仿射矩陣（點／物件位置、原始高清來源用）。</summary>
     public static SKMatrix Matrix(GeometryOp op, SKSizeI srcSize) => op switch
     {
         GeometryOp.FlipHorizontal => new SKMatrix(-1, 0, srcSize.Width, 0, 1, 0, 0, 0, 1),
@@ -52,119 +48,138 @@ public static class GeometryTransform
         _ => new SKMatrix(0, 1, 0, -1, 0, srcSize.Width, 0, 0, 1),
     };
 
-    public static SKPoint MapForward(GeometryOp op, SKPoint p, SKSizeI srcSize) => op switch
+    /// <summary>整數矩形（邊界座標）操作後的位置；畫布給 Empty 就是繞原點轉。</summary>
+    public static SKRectI MapRect(GeometryOp op, SKRectI r, SKSizeI canvas) => op switch
     {
-        GeometryOp.FlipHorizontal => new SKPoint(srcSize.Width - p.X, p.Y),
-        GeometryOp.FlipVertical => new SKPoint(p.X, srcSize.Height - p.Y),
-        GeometryOp.Rotate180 => new SKPoint(srcSize.Width - p.X, srcSize.Height - p.Y),
-        GeometryOp.Rotate90CW => new SKPoint(srcSize.Height - p.Y, p.X),
-        _ => new SKPoint(p.Y, srcSize.Width - p.X),
+        GeometryOp.FlipHorizontal => new SKRectI(canvas.Width - r.Right, r.Top, canvas.Width - r.Left, r.Bottom),
+        GeometryOp.FlipVertical => new SKRectI(r.Left, canvas.Height - r.Bottom, r.Right, canvas.Height - r.Top),
+        GeometryOp.Rotate180 => new SKRectI(
+            canvas.Width - r.Right, canvas.Height - r.Bottom, canvas.Width - r.Left, canvas.Height - r.Top),
+        GeometryOp.Rotate90CW => new SKRectI(canvas.Height - r.Bottom, r.Left, canvas.Height - r.Top, r.Right),
+        _ => new SKRectI(r.Top, canvas.Width - r.Right, r.Bottom, canvas.Width - r.Left),
     };
 
-    /// <summary>
-    /// 產生變換後的新 tile 圖。逐目的 tile 填滿再提交，避免對同一 tile 反覆觸發 COW；
-    /// 全空的目的 tile 直接不建立（維持稀疏）。
-    /// </summary>
-    public static unsafe TileSurface Transform(TileSurface source, GeometryOp op, SKSizeI srcSize,
-        SKPointI srcOffset, TilePool? pool = null)
+    /// <summary>位移（座標原點）操作後的位置。</summary>
+    public static SKPointI MapPoint(GeometryOp op, SKPointI p, SKSizeI canvas) =>
+        MapRect(op, new SKRectI(p.X, p.Y, p.X, p.Y), canvas).Location;
+
+    /// <summary>整片表面繞圖層座標的原點轉；圖層的 Offset 要另外過 <see cref="MapPoint"/>。</summary>
+    public static unsafe TileSurface Transform(TileSurface source, GeometryOp op)
     {
-        var dstSize = ResultSize(op, srcSize);
-        var result = new TileSurface(pool);
-        var dstRect = SKRectI.Create(0, 0, dstSize.Width, dstSize.Height);
-
-        // 來源像素查找器（快取最後命中的 tile，同 tile 連續讀是純指標運算）
-        var lastTx = int.MinValue;
-        var lastTy = int.MinValue;
-        uint* srcPixels = null;
-
-        uint ReadSource(int x, int y)
+        var result = new TileSurface();
+        // 純色底的每一格是同一個 tile：只轉一次，轉完照樣共用
+        var shared = source.Tiles.GroupBy(cell => cell.Value, cell => cell.Key).ToArray();
+        CompositeWorkers.Run(shared.Length, i =>
         {
-            if (x < 0 || y < 0 || x >= srcSize.Width || y >= srcSize.Height) return 0;
-            // 文件座標 → 圖層座標
-            var lx = x - srcOffset.X;
-            var ly = y - srcOffset.Y;
-            var tx = lx >> 8;
-            var ty = ly >> 8;
-            if (tx != lastTx || ty != lastTy)
+            var turned = Tile.Rent(TilePool.Shared, zeroed: false);
+            try
             {
-                lastTx = tx;
-                lastTy = ty;
-                var tile = source.GetTileForRead(new TileIndex(tx, ty));
-                srcPixels = tile == null ? null : (uint*)tile.Pixels;
-            }
-            if (srcPixels == null) return 0;
-            return srcPixels[((ly & 255) << 8) | (lx & 255)];
-        }
-
-        // 一格的暫存（256KB，不能放 stack）；跨 tile 重複使用
-        var buffer = new uint[Tile.Size * Tile.Size];
-
-        foreach (var idx in TileIndex.CoveringRect(dstRect))
-        {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, dstRect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-
-            Array.Clear(buffer);
-            var any = false;
-
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                for (var x = inter.Left; x < inter.Right; x++)
+                Turn(op, (uint*)shared[i].Key.Pixels, Tile.Size, Tile.Size, Tile.Size, (uint*)turned.Pixels, Tile.Size);
+                foreach (var idx in shared[i])
                 {
-                    var src = MapBack(op, x, y, srcSize);
-                    var value = ReadSource(src.X, src.Y);
-                    if (value == 0) continue;
-                    buffer[((y - tileRect.Top) << 8) | (x - tileRect.Left)] = value;
-                    any = true;
+                    var cell = MapRect(op, SKRectI.Create(idx.X, idx.Y, 1, 1), SKSizeI.Empty);
+                    result.RestoreTile(new TileIndex(cell.Left, cell.Top), turned);
                 }
             }
-
-            if (!any) continue; // 全空的格不建立，維持稀疏
-
-            var dstTile = result.GetTileForWrite(idx);
-            fixed (uint* srcBuf = buffer)
+            finally
             {
-                Buffer.MemoryCopy(srcBuf, (void*)dstTile.Pixels, Tile.BytesPerTile, Tile.BytesPerTile);
+                turned.Release();
             }
-        }
-
+        });
         return result;
     }
 
-    /// <summary>對 8-bit 遮罩做同樣的變換（選取範圍跟著畫布一起轉）。</summary>
-    public static MaskSurface TransformMask(MaskSurface source, GeometryOp op, SKSizeI srcSize)
+    /// <summary>
+    /// 8-bit 遮罩（選取、效果遮罩）跟著畫布轉。它是文件座標，轉完對不上格線，所以逐目的格去來源拿。
+    /// </summary>
+    public static unsafe MaskSurface TransformMask(MaskSurface source, GeometryOp op, SKSizeI canvas)
     {
-        var dstSize = ResultSize(op, srcSize);
-        var result = new MaskSurface();
-        var dstRect = SKRectI.Create(0, 0, dstSize.Width, dstSize.Height);
-
-        foreach (var idx in TileIndex.CoveringRect(dstRect))
+        var cells = source.Tiles.Keys
+            .SelectMany(idx => TileIndex.CoveringRect(MapRect(op, idx.ToPixelRect(), canvas))).Distinct().ToArray();
+        var tiles = new MaskTile?[cells.Length];
+        CompositeWorkers.Run(cells.Length, i =>
         {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, dstRect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-
-            MaskTile? dstTile = null;
-            for (var y = inter.Top; y < inter.Bottom; y++)
+            var alpha = new byte[MaskTile.Size * MaskTile.Size];
+            var cell = cells[i].ToPixelRect();
+            var needed = MapRect(Inverse(op), cell, ResultSize(op, canvas));
+            foreach (var (fromIdx, fromTile) in source.TilesIn(needed))
             {
-                for (var x = inter.Left; x < inter.Right; x++)
+                var fromRect = fromIdx.ToPixelRect();
+                var part = SKRectI.Intersect(fromRect, needed);
+                var to = MapRect(op, part, canvas);
+                fixed (byte* src = fromTile.Alpha, dst = alpha)
                 {
-                    var src = MapBack(op, x, y, srcSize);
-                    if (src.X < 0 || src.Y < 0 || src.X >= srcSize.Width || src.Y >= srcSize.Height) continue;
+                    Turn(op, src + (part.Top - fromRect.Top) * MaskTile.Size + (part.Left - fromRect.Left), MaskTile.Size,
+                        part.Width, part.Height,
+                        dst + (to.Top - cell.Top) * MaskTile.Size + (to.Left - cell.Left), MaskTile.Size);
+                }
+            }
+            tiles[i] = MaskTile.Compact(alpha);
+        });
 
-                    var srcTile = source.GetForRead(TileIndex.FromPixel(src.X, src.Y));
-                    if (srcTile == null) continue;
-                    var value = srcTile.Alpha[((src.Y & 255) << 8) | (src.X & 255)];
-                    if (value == 0) continue;
+        var result = new MaskSurface();
+        for (var i = 0; i < cells.Length; i++)
+            if (tiles[i] is { } tile) result.Set(cells[i], tile);
+        if (result.TileCount > 0) result.ExtendBounds(MapRect(op, source.Bounds, canvas));
+        return result;
+    }
 
-                    dstTile ??= result.GetForWrite(idx);
-                    dstTile.Alpha[((y - tileRect.Top) << 8) | (x - tileRect.Left)] = value;
+    /// <summary>圖層遮色片（文件座標、一整塊連續的陣列）跟著畫布轉。</summary>
+    public static unsafe LayerMask Transform(LayerMask mask, GeometryOp op, SKSizeI canvas)
+    {
+        if (mask.Alpha.Length == 0) return mask;
+        const int StripRows = 256;
+        var size = new SKSizeI(mask.Bounds.Width, mask.Bounds.Height);
+        var bounds = MapRect(op, mask.Bounds, canvas);
+        var alpha = new byte[mask.Alpha.Length];
+        CompositeWorkers.Run((size.Height + StripRows - 1) / StripRows, i =>
+        {
+            var strip = new SKRectI(0, i * StripRows, size.Width, Math.Min((i + 1) * StripRows, size.Height));
+            var to = MapRect(op, strip, size); // 各條的目的地互不重疊
+            fixed (byte* src = mask.Alpha, dst = alpha)
+            {
+                Turn(op, src + (long)strip.Top * size.Width, size.Width, strip.Width, strip.Height,
+                    dst + (long)to.Top * bounds.Width + to.Left, bounds.Width);
+            }
+        });
+        return mask with { Bounds = bounds, Alpha = alpha };
+    }
+
+    /// <summary>把一塊 width×height 轉好寫到目的地（兩塊不重疊；目的的寬高是轉完的寬高）。</summary>
+    private static unsafe void Turn<T>(GeometryOp op, T* src, int srcStride, int width, int height, T* dst, int dstStride)
+        where T : unmanaged
+    {
+        if (op is not (GeometryOp.Rotate90CW or GeometryOp.Rotate90CCW))
+        {
+            for (var y = 0; y < height; y++)
+            {
+                var row = new Span<T>(dst + (long)(op == GeometryOp.FlipHorizontal ? y : height - 1 - y) * dstStride, width);
+                new ReadOnlySpan<T>(src + (long)y * srcStride, width).CopyTo(row);
+                if (op != GeometryOp.FlipVertical) row.Reverse();
+            }
+            return;
+        }
+
+        // 90°：來源的一欄是目的的一列。切成小塊走，兩邊都留在快取裡（整欄走的話每一點都換一條快取線）
+        const int Block = 16;
+        for (var by = 0; by < height; by += Block)
+        for (var bx = 0; bx < width; bx += Block)
+        {
+            var bottom = Math.Min(by + Block, height);
+            var right = Math.Min(bx + Block, width);
+            for (var x = bx; x < right; x++)
+            {
+                if (op == GeometryOp.Rotate90CW)
+                {
+                    var d = dst + (long)x * dstStride + (height - 1 - by); // (x, y) → (height−1−y, x)
+                    for (var y = by; y < bottom; y++) *d-- = src[(long)y * srcStride + x];
+                }
+                else
+                {
+                    var d = dst + (long)(width - 1 - x) * dstStride + by; // (x, y) → (y, width−1−x)
+                    for (var y = by; y < bottom; y++) *d++ = src[(long)y * srcStride + x];
                 }
             }
         }
-
-        result.ExtendBounds(dstRect);
-        return result;
     }
 }

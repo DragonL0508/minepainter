@@ -1,4 +1,3 @@
-using MinePainter.Core.Adjustments;
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Effects;
 using MinePainter.Core.History;
@@ -51,15 +50,20 @@ public static class OutputRender
         lock (doc.SyncRoot)
         {
             var frozen = new Document(doc.Width, doc.Height) { Dpi = doc.Dpi }; // .psd 要寫進檔案
-            foreach (var child in doc.Root.Children) frozen.Root.Add(LayerCommands.CloneNode(child, frozen: true));
+            CopyChildren(doc.Root, frozen.Root);
 
-            // 群組與物件的合成快取不帶：裡面可能有畫到一半的筆劃。效果快取要等複本都掛上去了才帶，掛的時候會標髒
+            // 群組與物件的合成快取不帶：裡面可能有畫到一半的筆劃。效果快取的像素已經跟著複製過來，
+            // 「算好了」要等複本都掛上去才補記，掛的時候會標髒
             foreach (var (live, copy) in doc.Descendants().Zip(frozen.Descendants()))
             {
                 var (from, to) = (live.FxCache, copy.FxCache);
-                if (!from.UpToDate) continue; // 剛好又被改過：帶過去就是舊的樣子，讓複本自己重算
-                foreach (var (idx, tile) in from.Surface.Tiles) to.Surface.RestoreTile(idx, tile);
-                (to.Rendered, to.DirtyAll) = (true, false);
+                if (!from.UpToDate)
+                {
+                    to.ClearTiles(); // 剛好又被改過：那是舊的樣子，讓複本自己重算
+                    to.Rendered = false;
+                    continue;
+                }
+                to.DirtyAll = false;
                 (to.LastRegion, to.LastClipped, to.LastCanvas) = (from.LastRegion, from.LastClipped, from.LastCanvas);
                 (to.LastOffset, to.HasLastOffset) = (from.LastOffset, from.HasLastOffset);
             }
@@ -83,17 +87,29 @@ public static class OutputRender
         var clone = new Document(Math.Max(1, width), Math.Max(1, height));
         var sx = clone.Width / (float)doc.Width;
         var sy = clone.Height / (float)doc.Height;
+        using var hold = LayerPixelSource.HoldPixels(); // 原圖是借來的：重畫要好幾百毫秒，途中不能被釋放
+        lock (doc.SyncRoot) CopyChildren(doc.Root, clone.Root); // 鎖內只加引用，重取樣留到鎖外
 
-        using var hold = LayerPixelSource.HoldPixels();
-        using var frozen = Freeze(doc); // 每層重取樣要好幾百毫秒，之後都從複本讀
-
-        var total = Math.Max(1, frozen.Descendants().Count());
-        var done = 0;
-        var ctx = new CloneContext(clone, sx, sy, resample, new ScaleRules.Budget(), clampEffects,
-            () => progress?.Report(++done / (double)total));
-        foreach (var child in frozen.Root.Children) clone.Root.Add(CloneNode(ctx, child));
+        var nodes = clone.Descendants().ToList();
+        var budget = new ScaleRules.Budget();
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            // 要當正式文件用的複本，原文件隨後會釋放：原始來源的像素不能共用
+            ScaleRules.ScaleNode(nodes[i], sx, sy, resample, clone.Bounds, budget, clampEffects, shareSource: !clampEffects);
+            progress?.Report((i + 1) / (double)nodes.Count);
+        }
         progress?.Report(1);
         return clone;
+    }
+
+    private static void CopyChildren(GroupLayer from, GroupLayer to)
+    {
+        foreach (var child in from.Children)
+        {
+            var copy = ContentDraft.Copy(child);
+            to.Add(copy);
+            if (child is GroupLayer group) CopyChildren(group, (GroupLayer)copy);
+        }
     }
 
     /// <summary>
@@ -111,12 +127,9 @@ public static class OutputRender
 
         using var temp = new Document(doc.OutputWidth, doc.OutputHeight);
         RasterLayer copy;
-        lock (doc.SyncRoot)
-        {
-            var ctx = new CloneContext(temp, sx, sy, ResampleMode.Bicubic, new ScaleRules.Budget(), false, () => { });
-            copy = (RasterLayer)CloneNode(ctx, layer);
-            temp.Root.Add(copy);
-        }
+        lock (doc.SyncRoot) copy = (RasterLayer)ContentDraft.Copy(layer);
+        temp.Root.Add(copy);
+        ScaleRules.ScaleNode(copy, sx, sy, ResampleMode.Bicubic, temp.Bounds, new ScaleRules.Budget(), clampEffects: false);
 
         if (copy.HasActiveEffects) LayerEffectRenderer.RenderLayerNow(temp, copy);
         var surface = copy.HasActiveEffects && copy.FxCache.Rendered ? copy.FxCache.Surface : copy.Surface;
@@ -124,81 +137,9 @@ public static class OutputRender
         if (region.Width <= 0 || region.Height <= 0) return null;
         if ((long)region.Width * region.Height > ScaleRules.MaxSourcePixels) return null;
 
-        using var bitmap = ImageCommands.ReadRegion(surface, region);
-        var image = SKImage.FromBitmap(bitmap);
-        if (image == null) return null;
-
         // 複本的 Offset 是 0：表面座標＝輸出 doc 座標；除回比例就是代理 doc 座標
-        return new LayerPixelSource(image, region, SKMatrix.CreateScale(1 / sx, 1 / sy), layer.Offset,
+        return new LayerPixelSource(surface.ToImage(region), region, SKMatrix.CreateScale(1 / sx, 1 / sy), layer.Offset,
             SKRect.Create(region.Left / sx, region.Top / sy, region.Width / sx, region.Height / sy),
             0f, new SKSize(region.Width, region.Height), 0);
-    }
-
-    private sealed record CloneContext(Document Target, float Sx, float Sy, ResampleMode Resample,
-        ScaleRules.Budget Budget, bool ClampEffects, Action Step);
-
-    private static LayerNode CloneNode(CloneContext ctx, LayerNode node)
-    {
-        var (clone, sx, sy, resample, budget, clamp, step) = ctx;
-        switch (node)
-        {
-            case GroupLayer group:
-            {
-                var copy = new GroupLayer { Name = group.Name, IsPassThrough = group.IsPassThrough };
-                CopyCommon(group, copy, sx, sy, clamp);
-                step();
-                foreach (var child in group.Children) copy.Add(CloneNode(ctx, child));
-                return copy;
-            }
-            case AdjustmentLayer adjustment:
-            {
-                // 調整不共用實例：複本有時會變成正式文件（開檔轉模式），原文件隨後釋放
-                var own = AdjustmentRegistry.Load(adjustment.Adjustment.TypeId, adjustment.Adjustment.SaveParams(),
-                    adjustment.Adjustment.SaveData());
-                var copy = new AdjustmentLayer(own) { Name = adjustment.Name };
-                CopyCommon(adjustment, copy, sx, sy, clamp);
-                step();
-                return copy;
-            }
-            case RasterLayer raster:
-            {
-                var copy = new RasterLayer { Name = raster.Name };
-                CopyCommon(raster, copy, sx, sy, clamp);
-
-                // 像素：有原始高清來源就從原圖重畫（放進來的大圖不會被放大兩次），沒有才重新取樣；
-                // 縮小時把原本的高清像素留給複本，之後輸出時就能從它重畫
-                var (surface, source) = ScaleRules.ScaleLayerPixels(raster, sx, sy, resample, clone.Bounds,
-                    budget, shareSource: false);
-                copy.ReplaceSurface(surface);
-                if (source != null)
-                {
-                    source.Revision = copy.Surface.Revision;
-                    copy.SetPixelSource(source);
-                }
-                copy.Offset = SKPointI.Empty;
-
-                // 物件：以新尺寸重新算（文字重新排版、形狀重畫）
-                var matrix = SKMatrix.CreateScale(sx, sy);
-                foreach (var element in raster.Elements)
-                    copy.AddElement(ScaleRules.ScaleElement(element, matrix, sx, sy));
-
-                step();
-                return copy;
-            }
-            default:
-                throw new NotSupportedException($"未知的圖層類型：{node.GetType().Name}");
-        }
-    }
-
-    private static void CopyCommon(LayerNode source, LayerNode target, float sx, float sy, bool clampEffects)
-    {
-        target.Name = source.Name;
-        target.IsVisible = source.IsVisible;
-        target.Opacity = source.Opacity;
-        target.BlendMode = source.BlendMode;
-        target.RestrictedChannels = source.RestrictedChannels;
-        target.Mask = source.Mask?.Scale(sx, sy);
-        if (source.HasEffects)
-            target.SetEffects([.. source.Effects.Select(fx => ScaleRules.ScaleEffect(fx, sx, sy, clampEffects))]);
     }
 }

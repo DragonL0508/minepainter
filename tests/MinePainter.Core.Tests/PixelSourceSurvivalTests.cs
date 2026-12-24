@@ -58,8 +58,11 @@ public class PixelSourceSurvivalTests
         return bitmap.GetPixel(x, y);
     }
 
+    /// <summary>圖層蓋在文件的 (x,y) 上的那一點。</summary>
     private static SKColor LayerPixel(RasterLayer layer, int x, int y)
     {
+        x -= layer.Offset.X;
+        y -= layer.Offset.Y;
         using var bitmap = ImageCommands.ReadRegion(layer.Surface, new SKRectI(x, y, x + 1, y + 1));
         return bitmap.GetPixel(0, 0);
     }
@@ -102,6 +105,30 @@ public class PixelSourceSurvivalTests
             Assert.NotNull(layer.ValidPixelSource);
             AssertOutputMatchesLayer(doc, layer, 16, 16);
             Assert.True(LayerPixel(layer, 16, 16).Red > 200 && LayerPixel(layer, 16, 16).Green < 50);
+        }
+    }
+
+    [Theory]
+    [InlineData(GeometryOp.FlipHorizontal)]
+    [InlineData(GeometryOp.FlipVertical)]
+    [InlineData(GeometryOp.Rotate90CW)]
+    [InlineData(GeometryOp.Rotate90CCW)]
+    [InlineData(GeometryOp.Rotate180)]
+    public void 搬過的圖層翻轉旋轉_原始來源連位移一起轉(GeometryOp op)
+    {
+        var (session, layer) = ProxyDoc();
+        using (session)
+        {
+            var doc = session.Document;
+            lock (doc.SyncRoot) layer.Offset = new SKPointI(24, -20);
+            DocumentCommands.ApplyGeometry(session, op, "翻轉");
+
+            Assert.NotNull(layer.ValidPixelSource);
+            AssertOutputMatchesLayer(doc, layer, 16, 16);
+            AssertOutputMatchesLayer(doc, layer, 110, 16);
+            AssertOutputMatchesLayer(doc, layer, 16, 110);
+            AssertOutputMatchesLayer(doc, layer, 110, 110);
+            AssertOutputMatchesLayer(doc, layer, 64, 64);
         }
     }
 

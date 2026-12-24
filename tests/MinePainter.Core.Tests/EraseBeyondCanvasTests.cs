@@ -87,4 +87,43 @@ public class EraseBeyondCanvasTests
         Assert.Equal(255, AlphaAt(layer, -100, -100));
         session.Dispose();
     }
+
+    /// <summary>原圖沒挖掉同一塊的話，輸出大圖時清掉的東西又會冒出來。對照組照定義一點一點算。</summary>
+    [Fact]
+    public void 帶原始高清來源的圖層_原圖與圖層挖掉同一塊_含畫布外()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(400, 400, SKColors.Transparent));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        layer.Offset = new SKPointI(-60, 45);
+        var area = new SKRectI(-160, 45, 560, 500); // 左、右、下都超出畫布
+        PixelProbe.Paint(layer, area);
+        var before = PixelProbe.Read(layer, area);
+        lock (doc.SyncRoot)
+        {
+            var pixels = layer.Surface.ToImage(new SKRectI(-100, 0, 620, 455)); // 同一塊，圖層座標
+            layer.SetPixelSource(new LayerPixelSource(pixels, area, SKMatrix.Identity, layer.Offset,
+                area, 0f, new SKSize(area.Width, area.Height), layer.Surface.Revision));
+        }
+        var selection = PixelProbe.Circle(doc.Bounds, 20, 210, 130); // 貼著左邊
+        session.ApplySelection(selection);
+
+        EditCommands.EraseSelection(session);
+
+        var expected = new uint[before.Length];
+        for (var y = area.Top; y < area.Bottom; y++)
+        for (var x = area.Left; x < area.Right; x++)
+        {
+            var at = (y - area.Top) * area.Width + x - area.Left;
+            var coverage = selection.CoverageAt(Math.Clamp(x, 0, 399), Math.Clamp(y, 0, 399));
+            expected[at] = LayerPixelSource.ScalePremul(before[at], (byte)(255 - coverage));
+        }
+        PixelProbe.Equal(expected, PixelProbe.Read(layer, area), tolerance: 2);
+        var source = layer.ValidPixelSource;
+        Assert.NotNull(source);
+        PixelProbe.Equal(expected, PixelProbe.Read(source.Pixels));
+
+        Assert.True(session.Undo());
+        PixelProbe.Equal(before, PixelProbe.Read(layer, area));
+    }
 }

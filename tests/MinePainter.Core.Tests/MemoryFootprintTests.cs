@@ -3,6 +3,7 @@ using MinePainter.Core.Documents;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using SkiaSharp;
@@ -153,6 +154,42 @@ public class MemoryFootprintTests
         {
             HistoryManager.GlobalMemoryLimit = savedGlobal;
         }
+    }
+
+    [Fact]
+    public void 歷史記帳_共用的格只算一份_文件上有的不算()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(2048, 2048, SKColors.White));
+        var history = session.History;
+
+        EditCommands.EraseSelection(session); // 沒有選取＝整層清掉：64 格其實是同一塊白色
+        Assert.InRange(history.TotalMemoryCost, 1, Tile.BytesPerTile);
+        Assert.True(session.Undo());          // 那塊白色回到圖層上，歷史手上什麼都不剩
+        Assert.Equal(0, history.TotalMemoryCost);
+
+        EditCommands.SelectAll(session);      // 換掉的是「沒有選取」
+        Assert.Equal(0, history.TotalMemoryCost);
+        using var path = new SKPath();
+        path.AddRect(new SKRect(10, 10, 300, 300)); // 跨 2×2 格，每格都只蓋到一部分
+        SelectionCommands.SetSelection(session, SelectionMask.FromPath(path, session.Document.Bounds), "矩形選取");
+        Assert.Equal(0, history.TotalMemoryCost); // 全選的每一格都是大家共用的那格滿格
+        SelectionCommands.SetSelection(session, null, "取消選取"); // 矩形的遮罩現在只有歷史握著
+        Assert.Equal(4 * MaskTile.Size * MaskTile.Size, history.TotalMemoryCost);
+    }
+
+    [Fact]
+    public void 歷史記帳_裁切只算被切掉的格()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(1024, 1024, SKColors.Transparent));
+        PixelProbe.Paint((RasterLayer)session.Document.ActiveLayer!, session.Document.Bounds); // 4×4 格，每格都不一樣
+        using var path = new SKPath();
+        path.AddRect(new SKRect(0, 0, 512, 512));
+        session.ApplySelection(SelectionMask.FromPath(path, session.Document.Bounds));
+        var mask = session.Selection!.Mask.MemoryCost;
+
+        DocumentCommands.CropToSelection(session); // 留下的 4 格跟圖層是同一塊
+
+        Assert.Equal(12 * Tile.BytesPerTile + mask, session.History.TotalMemoryCost);
     }
 
     [Fact]

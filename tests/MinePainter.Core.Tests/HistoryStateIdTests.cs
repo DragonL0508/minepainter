@@ -17,7 +17,7 @@ public class HistoryStateIdTests
         new(ImageCodec.CreateBlankDocument(32, 32, SKColors.White));
 
     private static void Push(EditorSession s, long cost = 0) =>
-        s.History.Push(new ActionHistoryEntry("步", SKRectI.Empty, _ => { }, _ => { }, memoryCost: cost));
+        s.History.Push(new ActionHistoryEntry("步", SKRectI.Empty, _ => { }, _ => { }, memoryCost: _ => cost));
 
     [Fact]
     public void Undo_Redo_拿回同一個編號()

@@ -53,6 +53,9 @@ public sealed unsafe class Tile
     public bool IsShared => Volatile.Read(ref _refCount) > 1;
     public bool IsAlive => Volatile.Read(ref _refCount) > 0;
 
+    /// <summary>歷史記帳用：這塊緩衝平分給每個持有者，共用的 tile 才不會被重複計價。</summary>
+    public long CostShare => BytesPerTile / Math.Max(1, Volatile.Read(ref _refCount));
+
     public IntPtr Pixels
     {
         get

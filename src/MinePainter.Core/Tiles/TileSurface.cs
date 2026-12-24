@@ -29,6 +29,18 @@ public sealed class TileSurface : IDisposable
     public IReadOnlyDictionary<TileIndex, Tile> Tiles => _tiles;
 
     /// <summary>
+    /// 這張表面多佔的記憶體：<paramref name="live"/>（圖層上那張）同一格是同一塊的不算，其餘照持有人數平分
+    /// （見 <see cref="Tile.CostShare"/>）。
+    /// </summary>
+    public long CostBeyond(TileSurface? live)
+    {
+        long total = 0;
+        foreach (var (idx, tile) in _tiles)
+            if (!ReferenceEquals(tile, live?.GetTileForRead(idx))) total += tile.CostShare;
+        return total;
+    }
+
+    /// <summary>
     /// 寫入版本號。<see cref="Layers.LayerPixelSource"/> 靠它判斷「這層像素從那次變形之後
     /// 有沒有被別的編輯改過」—— 變了就代表原始高清那份對不上目前的圖層，該作廢。
     /// </summary>
@@ -143,6 +155,36 @@ public sealed class TileSurface : IDisposable
         }
     }
 
+    /// <summary>把 <paramref name="keep"/> 以外的像素清成透明；整格都在外面的直接移除，整格在裡面的不碰。</summary>
+    public unsafe void ClearOutside(SKRectI keep)
+    {
+        foreach (var idx in _tiles.Keys)
+        {
+            var tileRect = idx.ToPixelRect();
+            var inter = SKRectI.Intersect(tileRect, keep);
+            if (inter.Width <= 0 || inter.Height <= 0)
+            {
+                RemoveTile(idx);
+                continue;
+            }
+            if (inter == tileRect) continue;
+            var tile = GetTileForWrite(idx);
+            var px = (uint*)tile.Pixels;
+            for (var y = tileRect.Top; y < tileRect.Bottom; y++)
+            {
+                var row = new Span<uint>(px + (y - tileRect.Top) * Tile.Size, Tile.Size);
+                if (y < inter.Top || y >= inter.Bottom)
+                {
+                    row.Clear();
+                    continue;
+                }
+                row[..(inter.Left - tileRect.Left)].Clear();
+                row[(inter.Right - tileRect.Left)..].Clear();
+            }
+            if (tile.IsBlank()) RemoveTile(idx);
+        }
+    }
+
     /// <summary>對所有 tile AddRef 的 O(tile 數) 快照。呼叫者用畢須 Dispose。</summary>
     public TileSnapshot Snapshot()
     {
@@ -213,6 +255,15 @@ public sealed class TileSurface : IDisposable
                 .CopyTo(dst);
         }
     });
+
+    /// <summary>把範圍內的像素做成一張影像。點陣圖標成不可變，影像直接接手那塊記憶體，不再複製一次。</summary>
+    public SKImage ToImage(SKRectI rect)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(rect.Width, rect.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        CopyTo(rect, bitmap.GetPixels(), bitmap.RowBytes);
+        bitmap.SetImmutable();
+        return SKImage.FromBitmap(bitmap);
+    }
 
     /// <summary>
     /// 從 SKPixmap 匯入像素，寫到 destPos 起（BGRA、RGBA 都收，非 premul 的順便轉）。

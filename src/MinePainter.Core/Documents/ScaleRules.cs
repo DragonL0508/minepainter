@@ -46,96 +46,111 @@ internal static class ScaleRules
         }
     }
 
+    /// <summary>
+    /// 一個節點（不含子節點）連同像素、物件、遮色片、效果縮放到新比例，像素歸到新文件的原點。
+    /// 對還沒掛上文件的草稿（<see cref="ContentDraft"/>）做，而且不可握著 SyncRoot：重取樣走
+    /// <see cref="TileStamp"/>，等的是 ThreadPool。
+    /// </summary>
+    /// <param name="canvas">新畫布範圍；從原圖重畫時畫布外只留效果吃得到的一圈。</param>
+    /// <param name="clampEffects">見 <see cref="ScaleEffect"/> 的 clampToSlider。</param>
+    /// <param name="shareSource">true＝沿用同一張原圖（只借用）；false＝複製一份，原本的文件釋放了也沒關係。</param>
+    internal static void ScaleNode(LayerNode node, float sx, float sy, ResampleMode resample, SKRectI canvas,
+        Budget budget, bool clampEffects = true, bool shareSource = true)
+    {
+        var offset = node.EffectOffset; // 下面會把位移併進像素
+        if (node is RasterLayer layer)
+        {
+            ScalePixels(layer, sx, sy, resample, canvas, budget, shareSource); // 要看縮放前的效果有多寬，得先做
+            var matrix = SKMatrix.CreateScale(sx, sy);
+            foreach (var element in layer.Elements.ToList())
+                layer.ReplaceElement(ScaleElement(element, matrix, sx, sy));
+        }
+        node.Mask = node.Mask?.Scale(sx, sy);
+        // 遮罩錨點是「圖層座標 → 遮罩座標」的差：位移併進像素之後要先扣掉，遮罩才留在原本的內容上
+        if (node.HasEffects)
+            node.SetEffects([.. node.Effects.Select(fx => ScaleEffect(
+                fx.MaskAnchor is { } a ? fx with { MaskAnchor = new SKPointI(a.X - offset.X, a.Y - offset.Y) } : fx,
+                sx, sy, clampEffects))]);
+        node.FxCache.ClearTiles(); // 舊尺寸算的，重算前不要拿來頂
+        node.FxCache.Rendered = false;
+    }
+
     // ---- 像素 ----
 
     /// <summary>
-    /// 把一層的像素縮放成新表面，並決定新表面的「原始高清來源」：
-    /// 　• 這層還留著有效的原始來源 → 直接從原圖以新比例重畫（不會愈縮愈糊、放大也清晰），
-    /// 　　新來源＝同一張原圖 × 串接後的矩陣（<paramref name="shareSource"/> 決定共用還是複製像素）
-    /// 　• 沒有 → 重新取樣；縮小時把現在的像素拍下來當來源（放大不會有更清楚的來源）
-    /// 回傳的來源 Revision 尚未對齊，呼叫端換好表面後要設成新表面的 Revision。
+    /// 把一層的像素縮放到新比例，並決定新的「原始高清來源」：
+    /// 　• 這層還留著有效的原始來源 → 直接從原圖以新比例重畫（不會愈縮愈糊、放大也清晰）
+    /// 　• 沒有 → 重新取樣；縮小時把縮放前的那張圖留下來當來源（放大不會有更清楚的來源）
     /// </summary>
-    /// <param name="clipDoc">從原圖重畫時只留這個範圍（新文件座標；畫布外整份留著在放大後可能非常大）。</param>
-    /// <param name="shareSource">
-    /// true＝新來源與舊來源共用同一張 SKImage（新來源不擁有它，舊來源仍是擁有者，給 undo 留著）；
-    /// false＝複製一份（跨文件用）。
-    /// </param>
-    internal static (TileSurface Surface, LayerPixelSource? Source) ScaleLayerPixels(
-        RasterLayer layer, float sx, float sy, ResampleMode resample, SKRectI clipDoc,
+    private static void ScalePixels(RasterLayer layer, float sx, float sy, ResampleMode resample, SKRectI canvas,
         Budget budget, bool shareSource)
     {
-        if (layer.ValidPixelSource is { } src && src.Pixels != null)
+        LayerPixelSource? source;
+        if (layer.ValidPixelSource is { } original)
         {
-            var chained = ChainSource(layer, src, sx, sy, shareSource);
-            var surface = RenderSource(chained, clipDoc, Reach(layer, (Math.Abs(sx) + Math.Abs(sy)) / 2f));
-            return (surface, chained);
+            source = (shareSource ? original : original.Copy())
+                .Rebased(SKMatrix.CreateScale(sx, sy), layer.Offset, SKPointI.Empty);
+            // 畫布外只留效果吃得到的範圍，不然一張旋轉過的 8K 原圖在 4K 輸出上整份留著會非常大
+            var margin = Reach(layer, (Math.Abs(sx) + Math.Abs(sy)) / 2f);
+            canvas.Inflate(margin, margin);
+            layer.ReplaceSurface(new TileSurface());
+            source.RenderInto(layer, canvas);
         }
+        else source = Resample(layer, sx, sy, resample, budget);
 
-        var keep = sx < 0.999f || sy < 0.999f ? CaptureSource(layer, sx, sy, budget) : null;
-        return (ImageCommands.ScaleSurface(layer, sx, sy, resample), keep);
-    }
-
-    /// <summary>原始來源跟著整份縮放：同一張原圖，矩陣多串一段（含圖層後來的平移）。</summary>
-    private static LayerPixelSource ChainSource(RasterLayer layer, LayerPixelSource src, float sx, float sy,
-        bool shareSource)
-    {
-        // 原始 → 目前呈現（doc 座標，BaseOffset 基準）→ 圖層後來的平移 → 新比例
-        var delta = new SKPointI(layer.Offset.X - src.BaseOffset.X, layer.Offset.Y - src.BaseOffset.Y);
-        var matrix = SKMatrix.Concat(
-            SKMatrix.CreateScale(sx, sy),
-            SKMatrix.Concat(SKMatrix.CreateTranslation(delta.X, delta.Y), src.Matrix));
-        var target = src.TargetRect;
-        target.Offset(delta.X, delta.Y);
-        var targetRect = SKRect.Create(target.Left * sx, target.Top * sy, target.Width * sx, target.Height * sy);
-
-        var pixels = shareSource ? src.Pixels : CopyImage(src.Pixels);
-        var chained = new LayerPixelSource(pixels, src.Bounds, matrix, SKPointI.Empty, targetRect,
-            src.RotationDeg, src.OriginalSize, 0);
-        if (shareSource) chained.Detach(); // 擁有者仍是舊來源（undo 會把它放回去）
-        return chained;
-    }
-
-    private static SKImage CopyImage(SKImage image)
-    {
-        using var bitmap = SKBitmap.FromImage(image);
-        return SKImage.FromBitmap(bitmap) ?? throw new InvalidOperationException("複製原始像素失敗");
+        layer.Offset = SKPointI.Empty;
+        if (source == null) return;
+        source.Revision = layer.Surface.Revision;
+        layer.SetPixelSource(source);
     }
 
     /// <summary>
-    /// 把原始來源依矩陣畫成新表面。畫布外只留 <paramref name="margin"/>（效果吃得到的範圍），
-    /// 不然一張旋轉過的 8K 原圖在 4K 輸出上整份留著會非常大。
+    /// 重新取樣圖層現在的像素（含畫布外的，位移併進去）。
+    /// 回傳值得留著的原始來源：縮小而且預算還夠時，就是剛剛拿來取樣的那一張，不另外拍。
     /// </summary>
-    private static TileSurface RenderSource(LayerPixelSource src, SKRectI clipDoc, int margin)
+    private static LayerPixelSource? Resample(RasterLayer layer, float sx, float sy, ResampleMode resample, Budget budget)
     {
-        var result = new TileSurface();
-        var bounds = new SKRect(src.Bounds.Left, src.Bounds.Top, src.Bounds.Right, src.Bounds.Bottom);
-        var dest = SKRectI.Round(src.Matrix.MapRect(bounds));
-        dest.Inflate(2, 2); // 重取樣的邊緣餘裕（同 LayerPixelSource.RenderInto）
-        var limit = clipDoc;
-        limit.Inflate(margin, margin);
-        dest = SKRectI.Intersect(dest, limit);
-        if (dest.Width <= 0 || dest.Height <= 0) return result;
+        var content = layer.Surface.ExactContentBounds();
+        if (content.Width <= 0 || content.Height <= 0) return null;
 
-        var info = new SKImageInfo(dest.Width, dest.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        if (surface == null) return result;
+        using var pixels = ImageCommands.ReadRegion(layer.Surface, content);
+        pixels.SetImmutable(); // 影像直接接手那塊記憶體
+        var image = SKImage.FromBitmap(pixels);
+        content.Offset(layer.Offset.X, layer.Offset.Y); // 之後都是文件座標
 
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Transparent);
-        canvas.Translate(-dest.Left, -dest.Top);
-        var matrix = src.Matrix;
-        canvas.Concat(ref matrix);
-        using (var paint = new SKPaint { FilterQuality = SKFilterQuality.High, IsAntialias = true })
+        // 像素圖：先用 Scale2x／3x 疊到不小於目標倍率，再（必要時）縮回精確尺寸；整數倍時一格不差
+        var passes = resample == ResampleMode.PixelArt ? PixelArtScale.PlanPasses(Math.Max(sx, sy)) : [];
+        using var enlarged = passes.Length > 0 ? PixelArtScale.Upscale(pixels, passes) : null;
+        using var enlargedImage = enlarged == null ? null : SKImage.FromBitmap(enlarged);
+        var input = enlargedImage ?? image;
+
+        var target = SKRectI.Round(new SKRect(content.Left * sx, content.Top * sy, content.Right * sx, content.Bottom * sy));
+        if (target.Width < 1) target.Right = target.Left + 1;
+        if (target.Height < 1) target.Bottom = target.Top + 1;
+        var quality = resample switch
         {
-            canvas.DrawImage(src.Pixels, src.Bounds.Left, src.Bounds.Top, paint);
-        }
-        canvas.Flush();
+            ResampleMode.Nearest => SKFilterQuality.None,
+            ResampleMode.Bilinear => SKFilterQuality.Low,
+            // 疊出來剛好是目標尺寸就直接搬，不然會被雙三次再糊一次
+            ResampleMode.PixelArt when enlarged != null && enlarged.Width == target.Width && enlarged.Height == target.Height
+                => SKFilterQuality.None,
+            _ => SKFilterQuality.High, // 雙三次（含縮小時的 mipmap）
+        };
+        layer.ReplaceSurface(new TileSurface());
+        TileStamp.Render(input, target, surface =>
+        {
+            using var paint = new SKPaint { FilterQuality = quality, IsAntialias = resample != ResampleMode.Nearest };
+            surface.DrawImage(input, target, paint);
+        }).LandOn(layer.Surface);
 
-        using var snapshot = surface.Snapshot();
-        using var bitmap = SKBitmap.FromImage(snapshot);
-        using var pixmap = bitmap.PeekPixels();
-        result.CopyFrom(pixmap, new SKPointI(dest.Left, dest.Top));
-        return result;
+        if ((sx >= 0.999f && sy >= 0.999f) || !budget.TryTake((long)content.Width * content.Height))
+        {
+            image.Dispose();
+            return null;
+        }
+        return new LayerPixelSource(image, content, SKMatrix.CreateScale(sx, sy), SKPointI.Empty,
+            SKRect.Create(content.Left * sx, content.Top * sy, content.Width * sx, content.Height * sy),
+            0f, new SKSize(content.Width, content.Height), 0);
     }
 
     /// <summary>
@@ -153,35 +168,6 @@ internal static class ScaleRules
                 if (def is SliderParam { Geometric: true } slider) reach += Math.Abs(slider.Get(entry.Effect));
         }
         return Math.Max(MinOutsideMargin, (int)Math.Ceiling(reach * scale * 2));
-    }
-
-    /// <summary>
-    /// 把圖層現在的像素拍成「原始高清來源」，讓之後輸出時能從它重畫。
-    /// 只在縮小時有意義：放大不會有更清楚的來源。超過預算就不留（回 null）。
-    /// </summary>
-    private static LayerPixelSource? CaptureSource(RasterLayer layer, float sx, float sy, Budget budget)
-    {
-        var content = layer.Surface.ExactContentBounds();
-        if (content.Width <= 0 || content.Height <= 0) return null;
-        if (!budget.TryTake((long)content.Width * content.Height)) return null;
-
-        var docRect = new SKRectI(
-            content.Left + layer.Offset.X, content.Top + layer.Offset.Y,
-            content.Right + layer.Offset.X, content.Bottom + layer.Offset.Y);
-
-        using var bitmap = ImageCommands.ReadRegion(layer.Surface, content);
-        var image = SKImage.FromBitmap(bitmap);
-        if (image == null) return null;
-
-        return new LayerPixelSource(
-            image,
-            docRect,
-            SKMatrix.CreateScale(sx, sy),
-            SKPointI.Empty,
-            SKRect.Create(docRect.Left * sx, docRect.Top * sy, docRect.Width * sx, docRect.Height * sy),
-            0f,
-            new SKSize(docRect.Width, docRect.Height),
-            0);
     }
 
     // ---- 效果堆疊 ----
@@ -207,7 +193,7 @@ internal static class ScaleRules
             value = clampToSlider ? Math.Clamp(value, slider.Min, slider.Max) : Math.Max(value, slider.Min);
             current = slider.With(current, value);
         }
-        // 遮罩的錨點是當時的圖層位移，圖層位移跟著縮，它也要
+        // 錨點是圖層座標與遮罩座標的差，兩邊都縮，它也要
         var anchor = entry.MaskAnchor is { } a
             ? new SKPointI((int)MathF.Round(a.X * sx), (int)MathF.Round(a.Y * sy))
             : (SKPointI?)null;
@@ -231,19 +217,7 @@ internal static class ScaleRules
         if (dstRect.Height < 1) dstRect.Bottom = dstRect.Top + 1;
 
         using var src = new SKBitmap(new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Alpha8, SKAlphaType.Unpremul));
-        var srcSpan = new Span<byte>((void*)src.GetPixels(), bounds.Width * bounds.Height);
-        srcSpan.Clear();
-        foreach (var (idx, tile) in mask.Tiles)
-        {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, bounds);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                tile.Alpha.AsSpan((y - tileRect.Top) * MaskTile.Size + (inter.Left - tileRect.Left), inter.Width)
-                    .CopyTo(srcSpan.Slice((y - bounds.Top) * bounds.Width + (inter.Left - bounds.Left), inter.Width));
-            }
-        }
+        mask.CopyTo(bounds, new Span<byte>((void*)src.GetPixels(), bounds.Width * bounds.Height));
 
         using var dst = new SKBitmap(new SKImageInfo(dstRect.Width, dstRect.Height, SKColorType.Alpha8, SKAlphaType.Unpremul));
         using (var canvas = new SKCanvas(dst))

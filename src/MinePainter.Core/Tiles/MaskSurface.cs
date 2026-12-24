@@ -76,6 +76,9 @@ public sealed class MaskSurface
 
     public IReadOnlyDictionary<TileIndex, MaskTile> Tiles => _tiles;
 
+    /// <summary>佔的記憶體（歷史記帳用）；整格滿的是大家共用的那一格，不算。</summary>
+    public long MemoryCost => (long)_tiles.Values.Count(tile => tile != MaskTile.Solid) * MaskTile.Size * MaskTile.Size;
+
     /// <summary>
     /// 與矩形（doc 座標）相交的遮罩格。把遮罩蓋到某一格圖層 tile 上時用這個，不要掃 <see cref="Tiles"/>：
     /// 一格 256×256 最多跨 4 格遮罩，全掃的話「圖層格數 × 遮罩格數」在 4K 全選是六萬多次建圖。
@@ -119,6 +122,23 @@ public sealed class MaskSurface
             }
         }
         return true;
+    }
+
+    /// <summary>把範圍內的覆蓋度抄成一整塊連續的陣列；沒有格子的地方寫 0。</summary>
+    public void CopyTo(SKRectI rect, Span<byte> destination)
+    {
+        foreach (var idx in TileIndex.CoveringRect(rect))
+        {
+            var tile = _tiles.GetValueOrDefault(idx);
+            var tileRect = idx.ToPixelRect();
+            var part = SKRectI.Intersect(tileRect, rect);
+            for (var y = part.Top; y < part.Bottom; y++)
+            {
+                var row = destination.Slice((y - rect.Top) * rect.Width + (part.Left - rect.Left), part.Width);
+                if (tile == null) row.Clear();
+                else tile.Alpha.AsSpan((y - tileRect.Top) * MaskTile.Size + (part.Left - tileRect.Left), part.Width).CopyTo(row);
+            }
+        }
     }
 
     /// <summary>

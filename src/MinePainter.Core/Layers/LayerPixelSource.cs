@@ -55,23 +55,44 @@ public sealed class LayerPixelSource : IDisposable
         Revision = revision;
     }
 
+    /// <summary>原圖佔的記憶體（歷史記帳用）。</summary>
+    internal long ByteCount => (long)Bounds.Width * Bounds.Height * 4;
+
     /// <summary>像素的擁有權已交給別人（變形 session 接手），本物件不再釋放它。</summary>
     public void Detach() => _detached = true;
 
     /// <summary>
-    /// 整份文件經過一個仿射映射（翻轉、旋轉 90°、裁切平移…）之後的來源：同一張原圖，
-    /// 矩陣多串一段、呈現框跟著映射、圖層位移歸零（呼叫端會把 Offset 設成 0）。
+    /// 同一張原圖的另一份紀錄，只借用、不負責釋放（草稿與凍結複本用，見 <see cref="History.ContentDraft"/>）。
+    /// 途中擋不住別人動文件的，借之前先 <see cref="HoldPixels"/>。
+    /// </summary>
+    internal LayerPixelSource Borrow(int revision)
+    {
+        var borrowed = new LayerPixelSource(Pixels, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, revision);
+        borrowed.Detach();
+        return borrowed;
+    }
+
+    /// <summary>這份要丟了：另一份用的是同一張原圖就把擁有權交給它；不是就什麼都不做（沒人握著的交給 GC）。</summary>
+    internal void HandOver(LayerPixelSource? other)
+    {
+        if (_detached || other == null || !ReferenceEquals(other.Pixels, Pixels)) return;
+        _detached = true;
+        other._detached = false;
+    }
+
+    /// <summary>
+    /// 內容在文件上經過一個仿射映射（翻轉、旋轉 90°、縮放…）之後的來源：同一張原圖，
+    /// 矩陣多串一段、呈現框跟著映射。矩陣與呈現框都是文件座標，圖層位移只記在 BaseOffset，不要再扣一次。
     /// 像素的擁有權轉給新來源（本物件之後不再釋放）；本物件若只是借用，新來源也只是借用。
     /// 回傳的 Revision 未對齊，呼叫端要設。
     /// </summary>
     /// <param name="docMap">文件座標的映射（舊 doc 座標 → 新 doc 座標）。</param>
     /// <param name="layerOffset">映射前圖層的 Offset。</param>
-    /// <param name="newBaseOffset">映射後圖層的 Offset（翻轉、裁切歸零；整層縮放落地維持原位移）。</param>
-    internal LayerPixelSource Rebased(SKMatrix docMap, SKPointI layerOffset, SKPointI newBaseOffset = default)
+    /// <param name="newBaseOffset">映射後圖層的 Offset。</param>
+    internal LayerPixelSource Rebased(SKMatrix docMap, SKPointI layerOffset, SKPointI newBaseOffset)
     {
         var delta = new SKPointI(layerOffset.X - BaseOffset.X, layerOffset.Y - BaseOffset.Y);
         var matrix = SKMatrix.Concat(docMap, SKMatrix.Concat(SKMatrix.CreateTranslation(delta.X, delta.Y), Matrix));
-        matrix = SKMatrix.Concat(SKMatrix.CreateTranslation(-newBaseOffset.X, -newBaseOffset.Y), matrix);
         // 框＝矩形繞自己的中心轉 RotationDeg 度，長寬要拿框自己的兩條邊去映射。拿外接矩形的話，
         // 轉 90° 時長寬已經對調、角度又加 90°，等於轉了兩次：之後的變形框會是一塊跟內容對不上的方形
         var axes = SKMatrix.CreateRotationDegrees(RotationDeg);
@@ -90,8 +111,7 @@ public sealed class LayerPixelSource : IDisposable
             original = new SKSize(original.Height, original.Width);
         }
         var center = docMap.MapPoint(TargetRect.MidX + delta.X, TargetRect.MidY + delta.Y);
-        var target = SKRect.Create(center.X - width / 2f - newBaseOffset.X, center.Y - height / 2f - newBaseOffset.Y,
-            width, height);
+        var target = SKRect.Create(center.X - width / 2f, center.Y - height / 2f, width, height);
 
         var owner = !_detached;
         Detach();
@@ -158,23 +178,15 @@ public sealed class LayerPixelSource : IDisposable
     /// </summary>
     internal unsafe LayerPixelSource WithRegionPixels(SKRectI region, uint[] pixels, CancellationToken ct = default)
     {
-        var bitmap = new SKBitmap(new SKImageInfo(Pixels.Width, Pixels.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
-        try
+        using var bitmap = new SKBitmap(new SKImageInfo(Pixels.Width, Pixels.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        var w = bitmap.Width;
+        var dst = (uint*)bitmap.GetPixels();
+        for (var y = region.Top; y < region.Bottom; y++)
         {
-            var w = bitmap.Width;
-            var dst = (uint*)bitmap.GetPixels();
-            for (var y = region.Top; y < region.Bottom; y++)
-            {
-                if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
-                pixels.AsSpan((y - region.Top) * region.Width, region.Width).CopyTo(new Span<uint>(dst + y * w + region.Left, region.Width));
-            }
-            var image = SKImage.FromBitmap(bitmap) ?? throw new InvalidOperationException("複製原始像素失敗");
-            return new LayerPixelSource(image, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
+            if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
+            pixels.AsSpan((y - region.Top) * region.Width, region.Width).CopyTo(new Span<uint>(dst + y * w + region.Left, region.Width));
         }
-        finally
-        {
-            bitmap.Dispose();
-        }
+        return WithPixels(bitmap);
     }
 
     /// <summary>原始像素座標的遮罩 → 圖層座標（縮小時取樣平均，不會有鋸齒）。</summary>
@@ -227,6 +239,13 @@ public sealed class LayerPixelSource : IDisposable
     internal LayerPixelSource Copy()
     {
         using var bitmap = SKBitmap.FromImage(Pixels);
+        return WithPixels(bitmap);
+    }
+
+    /// <summary>同樣的位置與矩陣、換一張原圖。點陣圖標成不可變，影像直接接手那塊記憶體，不再複製一次。</summary>
+    private LayerPixelSource WithPixels(SKBitmap bitmap)
+    {
+        bitmap.SetImmutable();
         var image = SKImage.FromBitmap(bitmap) ?? throw new InvalidOperationException("複製原始像素失敗");
         return new LayerPixelSource(image, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
     }
@@ -236,53 +255,79 @@ public sealed class LayerPixelSource : IDisposable
     /// 原始像素每一點依矩陣算出它在圖層上的位置，雙線性取遮罩值；
     /// 落在 <paramref name="crop"/> 外的用 <paramref name="outside"/>。
     /// 去背、清除選取、裁切到選取都靠這個讓原圖跟著變。回傳的 Revision 未對齊，呼叫端要設。
+    ///
+    /// 遮罩絕大部分是整片的 0 或 255：一次看一小塊，整塊同值的只搬像素或直接留白，只有跨到邊界的小塊才逐點取樣。
+    /// 清除選取是握著 Document.SyncRoot 呼叫的，平行只能用 <see cref="Compositing.CompositeWorkers"/>。
     /// </summary>
-    internal unsafe LayerPixelSource Masked(SKRectI crop, byte[] mask, byte outside = 0, CancellationToken ct = default)
+    internal unsafe LayerPixelSource Masked(SKRectI crop, byte[] mask, byte outside = 0)
     {
-        using var raw = SKBitmap.FromImage(Pixels);
-        SKBitmap bmp;
-        if (raw.ColorType != SKColorType.Bgra8888 || raw.AlphaType != SKAlphaType.Premul)
-        {
-            bmp = new SKBitmap(new SKImageInfo(raw.Width, raw.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
-            using var canvas = new SKCanvas(bmp);
-            canvas.DrawBitmap(raw, 0, 0);
-        }
-        else bmp = raw;
+        // 還沒解碼的圖每讀一次就整張解一遍；下面是一塊一塊讀
+        using var decoded = Pixels.IsLazyGenerated ? Pixels.ToRasterImage(true) : null;
+        var pixels = decoded ?? Pixels;
+        var w = Pixels.Width;
+        var h = Pixels.Height;
+        using var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul)); // 一開始全透明
 
-        try
+        var m = Matrix;
+        // 原始像素中心（BaseOffset 基準的 doc 座標）→ 矩陣 → 現在的 doc 座標（同基準）
+        // → 圖層座標（− BaseOffset）→ 遮罩座標（− crop 左上）；再 −0.5 對齊遮罩像素中心
+        var ox = Bounds.Left + 0.5f;
+        var oy = Bounds.Top + 0.5f;
+        var tx = m.TransX - BaseOffset.X - crop.Left - 0.5f;
+        var ty = m.TransY - BaseOffset.Y - crop.Top - 0.5f;
+        SKPoint ToMask(int x, int y)
         {
-            var w = bmp.Width;
-            var h = bmp.Height;
-            var m = Matrix;
-            // 原始像素中心（BaseOffset 基準的 doc 座標）→ 矩陣 → 現在的 doc 座標（同基準）
-            // → 圖層座標（− BaseOffset）→ 遮罩座標（− crop 左上）；再 −0.5 對齊遮罩像素中心
-            var ox = Bounds.Left + 0.5f;
-            var oy = Bounds.Top + 0.5f;
-            var tx = m.TransX - BaseOffset.X - crop.Left - 0.5f;
-            var ty = m.TransY - BaseOffset.Y - crop.Top - 0.5f;
-            var px = (uint*)bmp.GetPixels();
-            for (var y = 0; y < h; y++)
+            var sx = ox + x;
+            var sy = oy + y;
+            return new SKPoint(m.ScaleX * sx + m.SkewX * sy + tx, m.SkewY * sx + m.ScaleY * sy + ty);
+        }
+
+        var px = (uint*)bitmap.GetPixels();
+        const int Block = 64;
+        Compositing.CompositeWorkers.Run((h + Block - 1) / Block, strip =>
+        {
+            var top = strip * Block;
+            var bottom = Math.Min(top + Block, h);
+            for (var left = 0; left < w; left += Block)
             {
-                if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
-                var row = px + y * w;
-                var sy = oy + y;
-                for (var x = 0; x < w; x++)
+                var right = Math.Min(left + Block, w);
+                var uniform = UniformMask(mask, crop.Width, crop.Height, outside,
+                    ToMask(left, top), ToMask(right - 1, top), ToMask(left, bottom - 1), ToMask(right - 1, bottom - 1));
+                if (uniform == 0) continue;
+
+                var block = new SKImageInfo(right - left, bottom - top, SKColorType.Bgra8888, SKAlphaType.Premul);
+                if (!pixels.ReadPixels(block, (IntPtr)(px + (long)top * w + left), w * 4, left, top))
+                    throw new InvalidOperationException("讀取原始像素失敗");
+                if (uniform == 255) continue;
+
+                for (var y = top; y < bottom; y++)
+                for (var x = left; x < right; x++)
                 {
-                    ref var p = ref row[x];
+                    ref var p = ref px[(long)y * w + x];
                     if (p == 0) continue;
-                    var sx = ox + x;
-                    var mx = m.ScaleX * sx + m.SkewX * sy + tx;
-                    var my = m.SkewY * sx + m.ScaleY * sy + ty;
-                    p = ScalePremul(p, SampleMask(mask, crop.Width, crop.Height, mx, my, outside));
+                    var at = ToMask(x, y);
+                    p = ScalePremul(p, SampleMask(mask, crop.Width, crop.Height, at.X, at.Y, outside));
                 }
             }
-            var image = SKImage.FromBitmap(bmp) ?? throw new InvalidOperationException("複製原始像素失敗");
-            return new LayerPixelSource(image, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
-        }
-        finally
-        {
-            if (!ReferenceEquals(bmp, raw)) bmp.Dispose();
-        }
+        });
+        return WithPixels(bitmap);
+    }
+
+    /// <summary>四個角（遮罩座標）圍起來的範圍取樣到的值全都一樣就回傳它，否則 null。</summary>
+    private static byte? UniformMask(byte[] mask, int w, int h, byte outside, SKPoint a, SKPoint b, SKPoint c, SKPoint d)
+    {
+        // 雙線性會看到右下那一格；浮點誤差再各讓一格
+        var area = new SKRectI(
+            (int)MathF.Floor(MathF.Min(MathF.Min(a.X, b.X), MathF.Min(c.X, d.X))) - 1,
+            (int)MathF.Floor(MathF.Min(MathF.Min(a.Y, b.Y), MathF.Min(c.Y, d.Y))) - 1,
+            (int)MathF.Floor(MathF.Max(MathF.Max(a.X, b.X), MathF.Max(c.X, d.X))) + 3,
+            (int)MathF.Floor(MathF.Max(MathF.Max(a.Y, b.Y), MathF.Max(c.Y, d.Y))) + 3);
+        var inside = SKRectI.Intersect(area, new SKRectI(0, 0, w, h));
+        if (inside.Width <= 0 || inside.Height <= 0) return outside;
+        var value = inside == area ? mask[inside.Top * w + inside.Left] : outside;
+        for (var y = inside.Top; y < inside.Bottom; y++)
+            if (mask.AsSpan(y * w + inside.Left, inside.Width).IndexOfAnyExcept(value) >= 0) return null;
+        return value;
     }
 
     /// <summary>雙線性取遮罩；範圍外視為 outside。</summary>
@@ -310,14 +355,6 @@ public sealed class LayerPixelSource : IDisposable
         var r = (int)((p >> 16) & 0xFF) * mul >> 8;
         var a = (int)(p >> 24) * mul >> 8;
         return (uint)b | ((uint)g << 8) | ((uint)r << 16) | ((uint)a << 24);
-    }
-
-    /// <summary>同一張原圖的另一個來源，不負責釋放（給凍結複本用；用的期間要 <see cref="HoldPixels"/>）。Revision 未對齊。</summary>
-    internal LayerPixelSource Borrow()
-    {
-        var borrowed = new LayerPixelSource(Pixels, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
-        borrowed.Detach();
-        return borrowed;
     }
 
     private static readonly object HoldGate = new();
@@ -373,11 +410,14 @@ public sealed class LayerPixelSource : IDisposable
     /// （專案檔存的是原始那份，畫面上的縮放結果在這裡算回來）。
     /// 取樣品質與變形落地時同一份（High），結果才對得上存檔前。只給還沒加進文件的圖層用（不取鎖）。
     /// </summary>
-    public void RenderInto(RasterLayer layer)
+    /// <param name="limit">只算到這裡（文件座標）；省略＝整張。</param>
+    public void RenderInto(RasterLayer layer, SKRectI? limit = null)
     {
         var mapped = Matrix.MapRect(new SKRect(Bounds.Left, Bounds.Top, Bounds.Right, Bounds.Bottom));
         var docStamp = SKRectI.Ceiling(mapped);
         docStamp.Inflate(2, 2); // 重取樣的邊緣餘裕（同 TransformSession.Apply）
+        if (limit is { } within) docStamp = SKRectI.Intersect(docStamp, within);
+        if (docStamp.Width <= 0 || docStamp.Height <= 0) return;
         var layerRect = new SKRectI(
             docStamp.Left - BaseOffset.X, docStamp.Top - BaseOffset.Y,
             docStamp.Right - BaseOffset.X, docStamp.Bottom - BaseOffset.Y);

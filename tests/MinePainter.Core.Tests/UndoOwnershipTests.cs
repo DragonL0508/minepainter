@@ -94,6 +94,73 @@ public class UndoOwnershipTests
     }
 
     [Fact]
+    public void 平面化與向下合併被擠出歷史_回不來的圖層跟著釋放()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.White));
+        var doc = session.Document;
+        var history = session.History;
+        history.MemoryLimit = 1; // 只留得住最新的一步
+
+        var merged = AddRedLayer(session);
+        Assert.True(LayerCommands.MergeLayerDown(doc, history, merged));
+        Assert.NotEqual(0, merged.Surface.TileCount); // 還復原得回來
+        var top = AddRedLayer(session);               // 合併那一步被擠掉
+        Assert.Equal(0, merged.Surface.TileCount);
+
+        var bottom = (RasterLayer)doc.Root.Children[0];
+        Assert.True(LayerCommands.Flatten(doc, history));
+        Assert.NotEqual(0, top.Surface.TileCount);
+        EditCommands.FillSelection(session);          // 平面化那一步被擠掉
+        Assert.Equal(0, top.Surface.TileCount);
+        Assert.Equal(0, bottom.Surface.TileCount);
+    }
+
+    [Fact]
+    public void 平面化復原後再做別的事_放掉的是平面化的結果()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.White));
+        var doc = session.Document;
+        AddRedLayer(session);
+        Assert.True(LayerCommands.Flatten(doc, session.History));
+        var flattened = (RasterLayer)doc.Root.Children.Single();
+
+        Assert.True(session.Undo());
+        EditCommands.FillSelection(session); // 清掉 redo
+
+        Assert.Equal(0, flattened.Surface.TileCount);
+        Assert.All(doc.Root.Children, child => Assert.NotEqual(0, ((RasterLayer)child).Surface.TileCount));
+    }
+
+    private static RasterLayer AddRedLayer(EditorSession session)
+    {
+        var layer = new RasterLayer();
+        layer.Surface.Fill(new SKRectI(0, 0, 200, 200), SKColors.Red);
+        var root = session.Document.Root;
+        LayerCommands.InsertLayer(session.Document, session.History, root, root.Children.Count, layer);
+        return layer;
+    }
+
+    /// <summary>原圖可能有上百 MB：縮放那一步走了，要由還在用它的圖層接手釋放，不能誰都不管。</summary>
+    [Fact]
+    public void 縮放那一步被擠出歷史_原圖交給圖層繼續用()
+    {
+        var session = new EditorSession(ImageCodec.CreateBlankDocument(128, 128, SKColors.Red));
+        var layer = Assert.IsType<RasterLayer>(session.Document.ActiveLayer);
+        ImageCommands.ResizeImage(session, 64, 64); // 縮小：原本的 128×128 留成原始高清來源
+        ImageCommands.ResizeImage(session, 96, 96); // 從同一張原圖重畫
+        var original = layer.ValidPixelSource?.Pixels;
+        Assert.NotNull(original);
+
+        session.History.MemoryLimit = 1;
+        EditCommands.SelectAll(session);
+        Assert.Single(session.History.UndoStack);       // 前提：兩步縮放都被擠掉了
+        Assert.NotEqual(IntPtr.Zero, original.Handle);  // 圖層還在用
+
+        session.Dispose();
+        Assert.Equal(IntPtr.Zero, original.Handle);
+    }
+
+    [Fact]
     public void 復原失敗時_步驟留在堆疊而且不停在半套()
     {
         using var session = new EditorSession(ImageCodec.CreateBlankDocument(64, 64, SKColors.Transparent));

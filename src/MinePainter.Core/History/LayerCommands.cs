@@ -1,6 +1,5 @@
 ﻿using MinePainter.Core.Documents;
 using MinePainter.Core.Layers;
-using MinePainter.Core.Tiles;
 using MinePainter.Core.Vectors;
 using SkiaSharp;
 
@@ -10,7 +9,7 @@ namespace MinePainter.Core.History;
 /// 圖層樹操作：執行 + 產生對應 undo entry 一次完成。
 /// 所有方法都在 UI thread 呼叫；內部自行取 Document.SyncRoot。
 /// </summary>
-public static class LayerCommands
+public static partial class LayerCommands
 {
     public static void InsertLayer(Document doc, HistoryManager history,
         GroupLayer parent, int index, LayerNode layer, string label = "新增圖層")
@@ -27,6 +26,7 @@ public static class LayerCommands
                 parent.Remove(layer);
             },
             redo: _ => parent.Insert(Math.Min(index, parent.Children.Count), layer),
+            memoryCost: undone => undone ? ContentDraft.CostOf(layer) : 0,
             onDispose: undone =>
             {
                 if (undone && layer.Document == null) DisposeSubtree(layer);
@@ -36,8 +36,9 @@ public static class LayerCommands
     public static void RemoveLayer(Document doc, HistoryManager history, LayerNode layer) =>
         history.Push(RemoveEntry(doc, layer, "刪除圖層"));
 
-    /// <summary>執行「移除節點」並回傳對應的 undo 步驟（多選刪除把多個綑成一步用）。</summary>
-    private static IHistoryEntry RemoveEntry(Document doc, LayerNode layer, string label)
+    /// <summary>執行「移除節點」並回傳對應的 undo 步驟（多選刪除、向下合併把它綑進自己那一步用）。</summary>
+    /// <param name="next">移除的剛好是作用中圖層時，換誰當作用中圖層。</param>
+    private static IHistoryEntry RemoveEntry(Document doc, LayerNode layer, string label, LayerNode? next = null)
     {
         var parent = layer.Parent
             ?? throw new InvalidOperationException("節點沒有父群組，無法移除。");
@@ -46,7 +47,7 @@ public static class LayerCommands
         lock (doc.SyncRoot)
         {
             index = parent.IndexOf(layer);
-            if (ReferenceEquals(doc.ActiveLayer, layer)) doc.ActiveLayer = null;
+            if (ReferenceEquals(doc.ActiveLayer, layer)) doc.ActiveLayer = next;
             parent.RemoveAt(index);
         }
 
@@ -54,9 +55,10 @@ public static class LayerCommands
             undo: _ => parent.Insert(Math.Min(index, parent.Children.Count), layer),
             redo: d =>
             {
-                if (ReferenceEquals(d.ActiveLayer, layer)) d.ActiveLayer = null;
+                if (ReferenceEquals(d.ActiveLayer, layer)) d.ActiveLayer = next;
                 parent.Remove(layer);
             },
+            memoryCost: undone => undone ? 0 : ContentDraft.CostOf(layer),
             onDispose: undone =>
             {
                 if (!undone && layer.Document == null) DisposeSubtree(layer);
@@ -400,13 +402,12 @@ public static class LayerCommands
     }
 
     /// <summary>深複製一個節點（呼叫端持有 Document.SyncRoot）。複本還沒掛到任何群組上。</summary>
-    /// <param name="frozen">用完就丟的唯讀複本（見 <see cref="OutputRender.Freeze"/>）：物件、效果共用同一份，原始高清來源只借用。</param>
-    internal static LayerNode CloneNode(LayerNode source, bool frozen = false)
+    private static LayerNode CloneNode(LayerNode source)
     {
         LayerNode copy = source switch
         {
-            RasterLayer raster => CloneRaster(raster, frozen),
-            GroupLayer group => CloneGroup(group, frozen),
+            RasterLayer raster => CloneRaster(raster),
+            GroupLayer group => CloneGroup(group),
             // 調整參數是不可變物件，共用同一份即可
             AdjustmentLayer adjustment => new AdjustmentLayer(adjustment.Adjustment),
             _ => throw new NotSupportedException($"未知圖層類型：{source.GetType().Name}"),
@@ -421,29 +422,29 @@ public static class LayerCommands
         // 非破壞性效果堆疊也跟著複製（LayerEffect 與 IEffect 都是不可變的，遮罩共用同一份即可）；
         // 群組的效果作用在整組合成結果上，一樣要帶
         if (source.HasEffects)
-            copy.SetEffects(frozen ? source.Effects : [.. source.Effects.Select(fx => fx with { Id = Guid.NewGuid() })]);
+            copy.SetEffects([.. source.Effects.Select(fx => fx with { Id = Guid.NewGuid() })]);
         return copy;
     }
 
-    private static GroupLayer CloneGroup(GroupLayer source, bool frozen)
+    private static GroupLayer CloneGroup(GroupLayer source)
     {
         var copy = new GroupLayer { IsPassThrough = source.IsPassThrough };
         foreach (var child in source.Children)
-            copy.Add(CloneNode(child, frozen));
+            copy.Add(CloneNode(child));
         return copy;
     }
 
-    private static RasterLayer CloneRaster(RasterLayer source, bool frozen)
+    private static RasterLayer CloneRaster(RasterLayer source)
     {
         var copy = new RasterLayer { Offset = source.Offset };
         foreach (var (idx, tile) in source.Surface.Tiles) copy.Surface.RestoreTile(idx, tile); // 共用像素，誰先改哪一格才複製
-        foreach (var element in source.Elements) // 同一個實例才用得上已經量好的排版，換 Id 就得在鎖內整份重量
-            copy.AddElement(frozen ? element : element with { Id = Guid.NewGuid() });
+        foreach (var element in source.Elements)
+            copy.AddElement(element with { Id = Guid.NewGuid() });
 
         // 原始高清來源也複製一份（快速模式輸出時複本才能一樣從原圖重畫）
         if (source.ValidPixelSource is { } pixelSource)
         {
-            var own = frozen ? pixelSource.Borrow() : pixelSource.Copy();
+            var own = pixelSource.Copy();
             own.Revision = copy.Surface.Revision;
             copy.SetPixelSource(own);
         }
@@ -484,293 +485,6 @@ public static class LayerCommands
         InsertLayer(doc, history, parent, parent.IndexOf(source) + 1, layer, "複製物件到新圖層");
         lock (doc.SyncRoot) doc.ActiveLayer = layer;
         return (layer, clone);
-    }
-
-    /// <summary>
-    /// 向下合併：把上層以自己的混合模式與不透明度烘進下層，
-    /// 下層自己的混合模式與不透明度保持不變（相對於更下方圖層的關係不該改變）。
-    /// </summary>
-    public static bool MergeLayerDown(Document doc, HistoryManager history, RasterLayer source)
-    {
-        var parent = source.Parent;
-        if (parent == null) return false;
-        var index = parent.IndexOf(source);
-        if (index <= 0) return false;
-        if (parent.Children[index - 1] is not RasterLayer target) return false;
-
-        // 合併結果一定是純像素圖層（文字圖層不變式）：下層自己的文字先烙進像素，
-        // 上層的像素與文字再以上層的混合模式／不透明度烘上去；文字物件不搬家。
-        TileDeltaEntry? pixelEntry;
-        VectorElement[] targetElements;
-        lock (doc.SyncRoot)
-        {
-            using var before = target.Surface.Snapshot();
-            targetElements = target.Elements.ToArray();
-            var affected = MergeInto(source, target, targetElements);
-            pixelEntry = affected.IsEmpty
-                ? null
-                : TileDeltaEntry.Capture("合併圖層", target, before, affected);
-            foreach (var element in targetElements) target.RemoveElement(element.Id);
-        }
-
-        var elementEntry = new ActionHistoryEntry("合併物件", SKRectI.Empty,
-            undo: _ =>
-            {
-                foreach (var element in targetElements) target.AddElement(element);
-            },
-            redo: _ =>
-            {
-                foreach (var element in targetElements) target.RemoveElement(element.Id);
-            });
-
-        lock (doc.SyncRoot)
-        {
-            if (ReferenceEquals(doc.ActiveLayer, source)) doc.ActiveLayer = target;
-            parent.RemoveAt(index);
-        }
-
-        var removeEntry = new ActionHistoryEntry("移除已合併圖層", doc.Bounds,
-            undo: _ => parent.Insert(Math.Min(index, parent.Children.Count), source),
-            redo: d =>
-            {
-                if (ReferenceEquals(d.ActiveLayer, source)) d.ActiveLayer = target;
-                parent.Remove(source);
-            });
-
-        history.Push(pixelEntry != null
-            ? new CompositeHistoryEntry("向下合併圖層", pixelEntry, elementEntry, removeEntry)
-            : new CompositeHistoryEntry("向下合併圖層", elementEntry, removeEntry));
-        target.InvalidateAll();
-        return true;
-    }
-
-    /// <summary>
-    /// 把圖層上的文字物件烙成像素（PS 的「點陣化文字」）：文字畫進本層像素、物件移除，
-    /// 單一步 undo（像素差異 + 物件放回）。沒有文字物件回傳 false。
-    /// 文字物件本來就在像素之上合成，直接以 SrcOver 畫上去結果與原本畫面相同。
-    /// </summary>
-    public static bool FlattenText(Document doc, HistoryManager history, RasterLayer layer)
-    {
-        VectorElement[] elements;
-        TileDeltaEntry? pixelEntry;
-        SKRectI docRect;
-        lock (doc.SyncRoot)
-        {
-            elements = layer.Elements.ToArray();
-            if (elements.Length == 0) return false;
-
-            using var before = layer.Surface.Snapshot();
-            var layerRect = RasterizeElementsLocked(layer, elements);
-            docRect = layerRect.IsEmpty ? SKRectI.Empty : new SKRectI(
-                layerRect.Left + layer.Offset.X, layerRect.Top + layer.Offset.Y,
-                layerRect.Right + layer.Offset.X, layerRect.Bottom + layer.Offset.Y);
-            pixelEntry = layerRect.IsEmpty ? null : TileDeltaEntry.Capture("平面化文字", layer, before, layerRect);
-
-            foreach (var el in elements) layer.RemoveElement(el.Id);
-        }
-
-        var elementEntry = new ActionHistoryEntry("移除文字物件", docRect,
-            undo: _ =>
-            {
-                foreach (var el in elements) layer.AddElement(el); // 依原順序放回，疊放次序不變
-            },
-            redo: _ =>
-            {
-                foreach (var el in elements) layer.RemoveElement(el.Id);
-            });
-
-        history.Push(pixelEntry != null
-            ? new CompositeHistoryEntry("平面化文字", pixelEntry, elementEntry)
-            : elementEntry);
-        if (!docRect.IsEmpty) layer.Invalidate(docRect);
-        return true;
-    }
-
-    /// <summary>
-    /// 把物件以 SrcOver 畫進圖層像素（不移除物件、不記 history；在 SyncRoot 內）。
-    /// 回傳受影響範圍（圖層座標；沒有物件範圍時為 Empty）。
-    /// </summary>
-    internal static SKRectI RasterizeElementsLocked(RasterLayer layer, IReadOnlyList<VectorElement> elements)
-    {
-        var docRect = SKRectI.Empty;
-        foreach (var el in elements)
-        {
-            if (el.Bounds.IsEmpty) continue;
-            docRect = docRect.IsEmpty ? el.Bounds : SKRectI.Union(docRect, el.Bounds);
-        }
-        if (docRect.IsEmpty) return SKRectI.Empty;
-
-        var layerRect = new SKRectI(
-            docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
-            docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
-
-        foreach (var idx in TileIndex.CoveringRect(layerRect))
-        {
-            var tileRect = idx.ToPixelRect();
-            var tileDoc = new SKRectI(
-                tileRect.Left + layer.Offset.X, tileRect.Top + layer.Offset.Y,
-                tileRect.Right + layer.Offset.X, tileRect.Bottom + layer.Offset.Y);
-            // 沒有文字碰到的格子不要建（空 tile 也會進 undo 記錄）
-            if (!elements.Any(el => el.Bounds.IntersectsWith(tileDoc))) continue;
-
-            var tile = layer.Surface.GetTileForWrite(idx);
-            using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-            canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
-            foreach (var el in elements)
-            {
-                if (el.Bounds.IntersectsWith(tileDoc)) el.Render(canvas);
-            }
-            canvas.Flush();
-        }
-        return layerRect;
-    }
-
-    /// <summary>
-    /// 把 target 自己的文字、再把 source 的像素與文字（含 source 的 opacity/blend）畫進 target 像素；
-    /// 回傳受影響範圍（target 圖層座標）。
-    /// </summary>
-    private static SKRectI MergeInto(RasterLayer source, RasterLayer target, VectorElement[] targetElements)
-    {
-        var docBounds = source.Surface.ContentBounds;
-        if (!docBounds.IsEmpty)
-        {
-            docBounds = new SKRectI(
-                docBounds.Left + source.Offset.X, docBounds.Top + source.Offset.Y,
-                docBounds.Right + source.Offset.X, docBounds.Bottom + source.Offset.Y);
-        }
-        foreach (var el in source.Elements.Concat(targetElements))
-        {
-            var b = el.Bounds;
-            if (b.IsEmpty) continue;
-            docBounds = docBounds.IsEmpty ? b : SKRectI.Union(docBounds, b);
-        }
-        if (docBounds.IsEmpty) return SKRectI.Empty;
-
-        var targetRect = new SKRectI(
-            docBounds.Left - target.Offset.X, docBounds.Top - target.Offset.Y,
-            docBounds.Right - target.Offset.X, docBounds.Bottom - target.Offset.Y);
-
-        using var paint = new SKPaint
-        {
-            Color = SKColors.White.WithAlpha((byte)(source.Opacity * 255)),
-            BlendMode = source.BlendMode.ToSkia(),
-        };
-        var sourceElements = source.Elements.ToArray();
-
-        foreach (var idx in TileIndex.CoveringRect(targetRect))
-        {
-            var tileRect = idx.ToPixelRect();
-            var tileDoc = new SKRectI(
-                tileRect.Left + target.Offset.X, tileRect.Top + target.Offset.Y,
-                tileRect.Right + target.Offset.X, tileRect.Bottom + target.Offset.Y);
-            // 落在這格上的來源 tile（最多 4 格）；全掃的話兩張 4K 滿版圖層合併是六萬多次建圖，都在鎖內
-            var srcTiles = new List<(TileIndex Idx, Tile Tile)>(4);
-            foreach (var s in TileIndex.CoveringRect(new SKRectI(
-                         tileDoc.Left - source.Offset.X, tileDoc.Top - source.Offset.Y,
-                         tileDoc.Right - source.Offset.X, tileDoc.Bottom - source.Offset.Y)))
-            {
-                if (source.Surface.GetTileForRead(s) is { } st) srcTiles.Add((s, st));
-            }
-            var touched = srcTiles.Count > 0
-                || sourceElements.Concat(targetElements).Any(el => el.Bounds.IntersectsWith(tileDoc));
-            if (!touched) continue; // 沒東西落在這格：別建空 tile（會白進 undo）
-
-            var tile = target.Surface.GetTileForWrite(idx);
-            using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-            canvas.Translate(-tileRect.Left - target.Offset.X, -tileRect.Top - target.Offset.Y);
-
-            // 1) 下層自己的文字（原本就合成在它像素之上）
-            foreach (var el in targetElements)
-            {
-                if (el.Bounds.IntersectsWith(tileDoc)) el.Render(canvas);
-            }
-
-            // 2) 上層（像素＋文字）以上層的 opacity/blend 整體疊上（隔離層：物件與像素重疊處不算兩次）。
-            //    Skia 沒有的混合模式：先畫到暫存 tile，再由 CustomBlend 疊上去。
-            var custom = Compositing.CustomBlend.IsCustom(source.BlendMode);
-            using var scratch = custom ? SKSurface.Create(Tile.Info) : null;
-            var drawInto = scratch?.Canvas ?? canvas;
-            if (custom)
-            {
-                drawInto.Clear(SKColors.Transparent);
-                drawInto.Translate(-tileRect.Left - target.Offset.X, -tileRect.Top - target.Offset.Y);   // 與 canvas 同一套座標
-            }
-            else canvas.SaveLayer(paint);
-            foreach (var (srcIdx, srcTile) in srcTiles)
-            {
-                var srcRect = srcIdx.ToPixelRect();
-                using var pixmap = srcTile.AsPixmap();
-                using var img = SKImage.FromPixels(pixmap);
-                drawInto.DrawImage(img, srcRect.Left + source.Offset.X, srcRect.Top + source.Offset.Y);
-            }
-            foreach (var el in sourceElements)
-            {
-                if (el.Bounds.IntersectsWith(tileDoc)) el.Render(drawInto);
-            }
-            if (custom)
-            {
-                drawInto.Flush();
-                using var content = scratch!.Snapshot();
-                Compositing.CustomBlend.DrawImage(surface, content, 0, 0, source.Opacity, source.BlendMode);
-            }
-            else canvas.Restore();
-            canvas.Flush();
-            if (tile.IsBlank()) target.Surface.RemoveTile(idx);
-        }
-        return targetRect;
-    }
-
-    /// <summary>
-    /// 平面化：把整份文件合成成單一圖層，取代原本的所有節點。
-    /// undo 只要把舊的節點清單放回去（零像素拷貝）。
-    /// </summary>
-    public static bool Flatten(Document doc, HistoryManager history)
-    {
-        List<LayerNode> oldChildren = [];
-        lock (doc.SyncRoot)
-        {
-            if (doc.Root.Children.Count <= 1 && doc.Root.Children.FirstOrDefault() is RasterLayer { HasElements: false })
-                return false; // 已經是單一純點陣圖層
-        }
-
-        var flattened = new RasterLayer { Name = "背景" };
-        using (var composite = Compositing.Compositor.RenderComposite(doc))
-        {
-            var info = new SKImageInfo(doc.Width, doc.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var bitmap = new SKBitmap(info);
-            composite.ReadPixels(info, bitmap.GetPixels(), info.RowBytes, 0, 0);
-            using var pixmap = bitmap.PeekPixels();
-            flattened.Surface.CopyFrom(pixmap, SKPointI.Empty);
-        }
-
-        void ApplyFlatten()
-        {
-            lock (doc.SyncRoot)
-            {
-                oldChildren = [.. doc.Root.Children]; // 換上去這一刻才記：合成期間從浮動面板加減的圖層，復原才對得上
-                while (doc.Root.Children.Count > 0) doc.Root.RemoveAt(doc.Root.Children.Count - 1);
-                doc.Root.Add(flattened);
-                doc.ActiveLayer = flattened;
-            }
-        }
-
-        void RestoreLayers()
-        {
-            lock (doc.SyncRoot)
-            {
-                doc.Root.Remove(flattened);
-                foreach (var child in oldChildren) doc.Root.Add(child);
-                doc.ActiveLayer = oldChildren.LastOrDefault();
-            }
-        }
-
-        ApplyFlatten();
-        history.Push(new ActionHistoryEntry("平面化", doc.Bounds,
-            undo: _ => RestoreLayers(),
-            redo: _ => ApplyFlatten()));
-        return true;
     }
 
     private static void DisposeSubtree(LayerNode node)

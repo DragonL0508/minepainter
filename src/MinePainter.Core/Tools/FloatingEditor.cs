@@ -266,7 +266,8 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
 
             var selectionEntry = new ActionHistoryEntry("選取範圍", SKRectI.Empty,
                 undo: _ => ApplySelection(restoredSelection),
-                redo: _ => ApplySelection(newSelection));
+                redo: _ => ApplySelection(newSelection),
+                memoryCost: SelectionCommands.HeldMask(restoredSelection, newSelection));
 
             IHistoryEntry entry = pixelEntry != null
                 ? new CompositeHistoryEntry(label, pixelEntry, selectionEntry)
@@ -359,6 +360,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
                 parent.Remove(inserted);
             },
             redo: _ => parent.Insert(Math.Min(index, parent.Children.Count), inserted),
+            memoryCost: undone => undone ? ContentDraft.CostOf(inserted) : 0,
             onDispose: undone =>
             {
                 if (undone && inserted.Document == null) inserted.Dispose();

@@ -169,6 +169,20 @@ public class AltModifierTests
     }
 
     [Fact]
+    public void 擦完把畫布加大置中_像素沒動_還是同一輪()
+    {
+        using var session = NewSession();
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+
+        Stroke(session.Eraser, session, new SKPoint(20, 32), new SKPoint(44, 32), ToolModifiers.None);
+        MinePainter.Core.History.ImageCommands.ResizeCanvas(session, 84, 84, 0.5f, 0.5f); // 內容往右下搬 10
+        Stroke(session.Eraser, session, new SKPoint(20, 66), new SKPoint(44, 66), ToolModifiers.None);
+
+        Stroke(session.Eraser, session, new SKPoint(30, 42), new SKPoint(54, 42), ToolModifiers.Alt);
+        Assert.True(AlphaAt(layer, 42, 42) > 250);
+    }
+
+    [Fact]
     public void 筆刷按_Alt_變成擦除()
     {
         using var session = NewSession();
