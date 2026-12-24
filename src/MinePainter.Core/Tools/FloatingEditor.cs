@@ -173,13 +173,16 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             return;
         }
 
-        Floating = null;
-
         if (Document.FindLayer(floating.LayerId) is not RasterLayer layer)
         {
+            Floating = null;
             floating.Dispose();
             return;
         }
+
+        // 先算好再讓浮動內容消失：算的時候畫面還是由它代表，也就不必握著鎖算
+        var stamp = RenderFloating(layer, floating);
+        Floating = null;
 
         var label = floating.CommitLabel;
         var affected = floating.AffectedBounds;
@@ -196,9 +199,9 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
                 && (floating.IsWholeContent || (floating.IsPasted && !floating.BeforeSnapshot.Tiles.Any()))
                 && (long)floating.PixelSize.Width * floating.PixelSize.Height <= Documents.ScaleRules.MaxSourcePixels;
             var sourceBefore = layer.ValidPixelSource;
-            if (sourceBefore != null) layer.TakePixelSource(); // 留給 undo（StampFloating 會讓它失效）
+            if (sourceBefore != null) layer.TakePixelSource(); // 留給 undo（換像素會讓它失效）
 
-            StampFloating(layer, floating);
+            stamp.LandOn(layer.Surface);
 
             var layerRect = new SKRectI(
                 affected.Left - layer.Offset.X, affected.Top - layer.Offset.Y,
@@ -478,26 +481,21 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         return (Math.Max(1, (int)MathF.Round(width * scale)), Math.Max(1, (int)MathF.Round(height * scale)));
     }
 
-
-    private static void StampFloating(RasterLayer layer, FloatingSelection floating)
+    /// <summary>浮動內容疊到圖層現有像素上的結果（還沒寫進圖層）。</summary>
+    private TileStamp RenderFloating(RasterLayer layer, FloatingSelection floating)
     {
-        var docRect = SKRectI.Round(floating.TargetRect);
-        docRect.Inflate(2, 2);
-        var layerRect = new SKRectI(
-            docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
-            docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
-
-        foreach (var idx in Tiles.TileIndex.CoveringRect(layerRect))
+        var offset = layer.Offset;
+        var rect = floating.TargetBounds;
+        rect.Offset(-offset.X, -offset.Y);
+        TileSnapshot under;
+        lock (Document.SyncRoot) under = layer.Surface.Snapshot(rect);
+        using (under)
         {
-            var tile = layer.Surface.GetTileForWrite(idx);
-            using var surface = SKSurface.Create(Tiles.Tile.Info, tile.Pixels, Tiles.Tile.RowBytes);
-            var canvas = surface.Canvas;
-            var tileRect = idx.ToPixelRect();
-            canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
-            floating.DrawInto(canvas);
-            canvas.Flush();
-
-            if (tile.IsBlank()) layer.Surface.RemoveTile(idx);
+            return TileStamp.Render(floating.Pixels, rect, canvas =>
+            {
+                canvas.Translate(-offset.X, -offset.Y);
+                floating.DrawInto(canvas);
+            }, under);
         }
     }
 

@@ -246,9 +246,10 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     }
 
     /// <summary>
-    /// 變形手勢（縮放/旋轉拖曳）期間的預覽：像素已從合成結果拿掉，
+    /// 變形手勢（縮放/旋轉拖曳）期間的預覽，只給合成器路徑用：像素已從合成結果拿掉，
     /// 由這裡以目前矩陣直接畫（見 TransformSession.BeginGesturePreview）——
     /// 拖曳中一格 tile 都不重寫、不重合成，成本與步數無關。
+    /// GPU 路徑是照層序畫的（GpuLayerRenderer.DrawRaster），輪不到這裡。
     /// 手勢結束後殘影（HandingOver）會蓋在剛寫入的 High 蓋章上，等合成器追上才收。
     /// </summary>
     private void DrawTransformOverlay(SKCanvas canvas, bool gpuDrew)
@@ -261,14 +262,14 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         if (overlay.Warp is { } warp)
         {
             // 彎曲：矩陣之後再套貝茲網格（三角網格貼圖，拖曳中同樣只換網格不重合成）
-            foreach (var (_, image, src, wm) in overlay.Items)
+            foreach (var (_, image, src, wm, _) in overlay.Items)
                 warp.Draw(canvas, image, src, wm, SKFilterQuality.Low);
             return;
         }
 
         using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low, IsAntialias = true };
         // 逐項的矩陣：像素與物件快照的基準時間不同（見 TransformSession.GestureOverlay.Items）
-        foreach (var (_, image, src, itemMatrix) in overlay.Items)
+        foreach (var (_, image, src, itemMatrix, _) in overlay.Items)
         {
             var m = itemMatrix;
             canvas.Save();

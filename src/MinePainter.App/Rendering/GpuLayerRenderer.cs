@@ -158,24 +158,9 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
     /// <summary>這條路徑還沒接手的狀態：有任何一個就整份退回原本的合成器。</summary>
     private static bool CanHandle(EditorSession session)
     {
-        // 變形手勢的覆疊由 CanvasDrawOperation.DrawTransformOverlay 另外畫（在所有圖層之上，
-        // 而覆疊本來就只在「上面沒有看得見的東西」時才成立），這裡照常畫圖層樹即可 ——
-        // 被變形的那層此刻沒有像素（手勢開始時已經拆下來），畫出來也是空的。
-
         // 逐像素的調整（3D LUT）：色彩濾鏡表達不了，整份退回 CPU 合成器。
         // Skia 沒有的混合模式以前也退回，現在由 PSD 合成路徑用 runtime shader 算（見 GpuLayerRenderer.Psd）。
-        return !HasPixelAdjustment(session.Document.Root);
-    }
-
-    private static bool HasPixelAdjustment(GroupLayer group)
-    {
-        foreach (var child in group.Children)
-        {
-            if (!child.IsVisible) continue;
-            if (child is AdjustmentLayer { Adjustment.RequiresPixelPath: true }) return true;
-            if (child is GroupLayer nested && HasPixelAdjustment(nested)) return true;
-        }
-        return false;
+        return !session.Document.HasPixelAdjustment;
     }
 
     /// <summary>
@@ -277,7 +262,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
     private void DrawNestedGroup(SKCanvas canvas, EditorSession session, GroupLayer group, SKRectI visibleDoc)
     {
         // 整組套過效果的那份已經算好了就直接畫它（外框／陰影包住整組，而不是每個子層各一份）
-        if (group.EffectsRendered)
+        if (group.EffectsRendered && GestureOf(session)?.IsInside(group) != true)
         {
             DrawSurface(canvas, GroupImages(group), group.FxCache.Surface, SKPointI.Empty, visibleDoc,
                 group.Opacity, group.BlendMode);
@@ -317,11 +302,13 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
             canvas.SaveLayer(paint);
         }
 
-        if (GestureItem(session, raster) is { } item)
+        var gesture = GestureOf(session); // 只讀一次：介面執行緒隨時會換掉它
+        var gestureItem = gesture?.ItemOf(raster);
+        if (gestureItem is { } item)
         {
-            // 變形手勢中的這一層：像素已經拆下來了，改用手勢矩陣把那張圖畫在**這個層序位置**
-            // （舊路徑只能畫在所有圖層之上，所以上面一有東西就只好退回逐步蓋章）
-            DrawGesture(canvas, session.Transform!.Overlay!, item);
+            // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
+            // 放開之後也一直頂到新像素換進圖層、效果算好為止，中間不會露出舊的樣子
+            DrawGesture(canvas, gesture!, item);
         }
         else
         {
@@ -332,15 +319,15 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         if (session.ElementOverlay is { Image: not null } drag && ReferenceEquals(drag.Layer, raster))
             DrawElementOverlay(canvas, drag);
 
-        if (!elementsInSource)
+        if (!elementsInSource && gestureItem is not { IsElements: true }) // 那張圖就是物件本身，再畫就是兩份
         {
             // 變形手勢進行中：文字物件每幀都被換成新角度的實例（TransformSession.UpdateElements），
             // 每幀因此都要重排版、重描邊、重模糊一次 —— 走快照那條路（見 RotatedTextCache）。
-            var gesture = session.Transform is { GestureActive: true };
+            var transforming = session.Transform is { GestureActive: true };
             foreach (var element in raster.Elements)
             {
                 if (raster.IsElementHidden(element.Id)) continue;
-                if (gesture && element is TextElement text && _rotatedText.TryDraw(canvas, text)) continue;
+                if (transforming && element is TextElement text && _rotatedText.TryDraw(canvas, text)) continue;
                 element.Render(canvas);
             }
         }
@@ -348,20 +335,16 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         if (isolate) canvas.Restore();
     }
 
-    /// <summary>這一層現在是不是變形手勢的一員（交接中的殘影不算 —— 那時像素已經蓋回層裡了）。</summary>
-    private static (RasterLayer Layer, SKImage Image, SKRectI SrcBounds, SKMatrix Matrix)? GestureItem(
-        EditorSession session, RasterLayer raster)
-    {
-        if (session.Transform?.Overlay is not { HandingOver: false } overlay) return null;
-        foreach (var item in overlay.Items)
-        {
-            if (ReferenceEquals(item.Layer, raster)) return item;
-        }
-        return null;
-    }
+    /// <summary>
+    /// 變形手勢正由覆疊頂替著的那些層（交接中的殘影不算 —— 那時像素已經蓋回層裡了）。
+    /// 所在群組有效果的話也不能用整組套好效果的那份：它還是舊的樣子，拖了半天畫面動也不動；
+    /// 改成逐層畫，手勢中先不看整組的效果（同單層的作法）。
+    /// </summary>
+    private static TransformSession.GestureOverlay? GestureOf(EditorSession session) =>
+        session.Transform?.Overlay is { HandingOver: false } overlay ? overlay : null;
 
     private static void DrawGesture(SKCanvas canvas, TransformSession.GestureOverlay overlay,
-        (RasterLayer Layer, SKImage Image, SKRectI SrcBounds, SKMatrix Matrix) item)
+        TransformSession.GestureItem item)
     {
         var m = item.Matrix; // 逐項的矩陣：像素與物件快照的基準時間不同（見 GestureOverlay.Items）
         if (overlay.Warp is { } warp)

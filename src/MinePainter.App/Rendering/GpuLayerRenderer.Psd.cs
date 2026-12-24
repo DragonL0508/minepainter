@@ -411,7 +411,7 @@ public sealed unsafe partial class GpuLayerRenderer
         if (isolated == null) return false;
         isolated.Canvas.SetMatrix(target.Canvas.TotalMatrix);
         isolated.Canvas.ClipRect(new SKRect(visibleDoc.Left, visibleDoc.Top, visibleDoc.Right, visibleDoc.Bottom));
-        if (group.EffectsRendered)
+        if (group.EffectsRendered && GestureOf(session)?.IsInside(group) != true)
         {
             // 整組套過效果的那份已經算好了就直接畫它（外框／陰影包住整組，而不是每個子層各一份）
             DrawSurface(isolated.Canvas, GroupImages(group), group.FxCache.Surface, SKPointI.Empty,

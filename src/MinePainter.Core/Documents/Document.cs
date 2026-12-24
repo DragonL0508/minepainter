@@ -169,6 +169,20 @@ public sealed class Document : IDisposable
         }
     }
 
+    /// <summary>畫面上有沒有逐像素的調整（3D LUT）：色彩濾鏡表達不了，GPU 路徑得整份退回合成器。</summary>
+    public bool HasPixelAdjustment => HasPixelAdjustmentIn(Root);
+
+    private static bool HasPixelAdjustmentIn(GroupLayer group)
+    {
+        foreach (var child in group.Children)
+        {
+            if (!child.IsVisible) continue;
+            if (child is AdjustmentLayer { Adjustment.RequiresPixelPath: true }) return true;
+            if (child is GroupLayer nested && HasPixelAdjustmentIn(nested)) return true;
+        }
+        return false;
+    }
+
     private static LayerNode? FindRecursive(LayerNode node, Guid id)
     {
         if (node.Id == id) return node;

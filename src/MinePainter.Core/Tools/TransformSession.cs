@@ -25,7 +25,7 @@ namespace MinePainter.Core.Tools;
 /// 開始時不動任何像素（零成本）；第一次偏離 identity 才清掉原像素改為蓋章。
 /// 只在 UI thread 操作；像素/元素的讀寫都在 Document.SyncRoot 內。
 /// </summary>
-public sealed class TransformSession : IDisposable
+public sealed partial class TransformSession : IDisposable
 {
     /// <summary>
     /// 文字物件在目前狀態下該長什麼樣：矩形模式走參數式 TransformedBy；
@@ -130,6 +130,7 @@ public sealed class TransformSession : IDisposable
         if (_disposed) return false;
         if (_quad != null) return true;
         if (!CanUseQuad) return false;
+        FinishStamp();
 
         _quadBase = Matrix; // 矩形模式的累積矩陣（此時 _quad 仍為 null）
         // 起始四角用「含效果外擴」的框：把手才會框在外框／陰影之外。單應映射定義在整個平面上，
@@ -177,6 +178,7 @@ public sealed class TransformSession : IDisposable
         if (_disposed) return false;
         if (_warp != null) return true;
         if (!CanUseQuad) return false;
+        FinishStamp();
 
         _warpBase = Matrix; // 目前（矩形或四角模式）的累積矩陣
         // 網格框同樣含效果外擴（貝茲映射的參考框取哪個都一樣）
@@ -240,6 +242,7 @@ public sealed class TransformSession : IDisposable
     public void ResetAll()
     {
         if (_disposed) return;
+        FinishStamp();
         var frame = FrameRect;
         var center = new SKPoint(frame.MidX, frame.MidY);
         var pixelMatrixBefore = PixelMatrixOf(_items[0]); // 下面會丟掉前段，先記住原始像素目前落在哪
@@ -312,7 +315,24 @@ public sealed class TransformSession : IDisposable
         /// 樣子已經含了本 session 先前的位移／縮放）。共用同一個矩陣的話，先拖過再轉的文字
         /// 會被那段位移套第二次 —— 畫面上就是「一按下去文字瞬間跳到奇怪的位置，放開又回來」。
         /// </summary>
-        public required (RasterLayer Layer, SKImage Image, SKRectI SrcBounds, SKMatrix Matrix)[] Items { get; init; }
+        public required GestureItem[] Items { get; init; }
+
+        /// <summary>這一層在手勢裡的那一項；不在手勢中是 null。</summary>
+        public GestureItem? ItemOf(RasterLayer layer)
+        {
+            foreach (var item in Items)
+                if (ReferenceEquals(item.Layer, layer)) return item;
+            return null;
+        }
+
+        /// <summary>群組裡（不限層數）有沒有手勢中的圖層。</summary>
+        public bool IsInside(GroupLayer group)
+        {
+            foreach (var item in Items)
+                for (var g = item.Layer.Parent; g != null; g = g.Parent)
+                    if (ReferenceEquals(g, group)) return true;
+            return false;
+        }
 
         /// <summary>彎曲模式：各項的矩陣之後再套這張網格（WarpMesh.Draw）；null＝只有矩陣。</summary>
         public WarpMesh? Warp { get; init; }
@@ -323,8 +343,14 @@ public sealed class TransformSession : IDisposable
         public required SKRectI HandoverRegion { get; init; }
     }
 
+    /// <summary><paramref name="IsElements"/>＝這張圖就是那一層的物件（含效果）：照層序畫它的人不必再畫一次物件。</summary>
+    public readonly record struct GestureItem(
+        RasterLayer Layer, SKImage Image, SKRectI SrcBounds, SKMatrix Matrix, bool IsElements);
+
     private volatile GestureOverlay? _overlay;
-    private bool _gestureOverlay;      // 手勢覆疊進行中（像素已從合成結果拿掉）
+    private bool _gestureOverlay;      // 手勢覆疊進行中
+    private bool _liveOverlay;         // 覆疊由畫面端照層序頂替圖層（GPU 路徑）；false＝像素得先從圖層拿掉、覆疊畫在最上面
+    private bool _handoverReady;       // 頂替中的覆疊：圖層已換成新的，等效果算好就收
     private readonly TransformElementPreviews _elementPreviews;
     private bool _overlayEverPublished;
 
@@ -548,17 +574,24 @@ public sealed class TransformSession : IDisposable
     }
 
     /// <summary>
-    /// 縮放/旋轉手勢開始：符合覆疊條件（各層上方都沒有看得見的東西）時，
-    /// 把像素從合成結果拿掉一次，改由 render thread 每幀以目前矩陣直接畫。
-    /// 條件不成立就維持逐步蓋章的合成器路徑（畫面正確優先於流暢）。
+    /// 縮放/旋轉手勢開始：改由 render thread 每幀以目前矩陣直接畫，手勢中一格 tile 都不寫。
+    ///
+    /// <paramref name="live"/>＝畫面端照層序走圖層樹（GPU 路徑），輪到這一層時畫覆疊就好，圖層本身不必動 ——
+    /// 不用讓合成器與效果重算一次「少了這層」的樣子，手勢中自動備份存到的也還是完整的圖層。
+    /// 否則畫面吃的是合成結果：符合覆疊條件（各層上方都沒有看得見的東西）才把像素從圖層拿掉一次，
+    /// 條件不成立就維持逐步蓋章（畫面正確優先於流暢）。
     /// </summary>
     public void BeginGesturePreview(bool live = false)
     {
         if (_disposed || _gestureOverlay || _startMasks.Count > 0 || MoveTool.HasMaskInAncestry(Target.Parent)) return;
+        if (_pending != null)
+        {
+            // 剛放開又抓起來：背景那一章不要了，覆疊與物件快照原封不動接著用，不必等它算完
+            DropStamp();
+            _gestureOverlay = true;
+            return;
+        }
 
-        // 覆疊畫在所有圖層之上，所以舊路徑要求「這層上面沒有看得見的東西」，否則只好逐步蓋章
-        // —— 那就是大圖旋轉時「手勢中完全沒有畫面、放開才跳出來」的來源。
-        // 畫面端能照層序把覆疊畫在對的位置時（GPU 路徑），這個限制就不需要了。
         if (!live)
         {
             lock (_doc.SyncRoot)
@@ -571,55 +604,24 @@ public sealed class TransformSession : IDisposable
         }
 
         _gestureOverlay = true;
-        _pixelsStamped = true; // 像素被拿掉了，就算手勢回到 identity 也得還原快照
-        foreach (var item in _items)
+        _liveOverlay = live;
+        _handoverReady = false;
+        if (!live)
         {
-            lock (_doc.SyncRoot)
+            _pixelsStamped = true; // 像素被拿掉了，就算手勢回到 identity 也得還原快照
+            foreach (var item in _items)
             {
-                ClearPixelTiles(item.Layer);
+                lock (_doc.SyncRoot)
+                {
+                    ClearPixelTiles(item.Layer);
+                }
+                var display = OffsetRect(item.LastStamp, OffsetDelta);
+                if (!display.IsEmpty) item.Layer.Invalidate(display);
+                item.LastStamp = SKRectI.Empty;
             }
-            var display = OffsetRect(item.LastStamp, OffsetDelta);
-            if (!display.IsEmpty) item.Layer.Invalidate(display);
-            item.LastStamp = SKRectI.Empty;
         }
-        _elementPreviews.Capture(Matrix, IsMeshMode);
+        _elementPreviews.Capture(Matrix, IsMeshMode, hideOriginals: !live);
         PublishOverlay(handingOver: false);
-    }
-
-    /// <summary>
-    /// 手勢結束：走覆疊時補一次 High 蓋章（覆疊殘影等合成器追上才收，不閃）；
-    /// 沒走覆疊就照舊補 High。
-    /// </summary>
-    public void EndGesture()
-    {
-        if (_disposed) return;
-        if (!_gestureOverlay)
-        {
-            Apply(preview: false);
-            return;
-        }
-        _gestureOverlay = false;
-
-        // 交接的範圍要含物件快照的落點：合成器把那塊畫好之前，快照得繼續頂著（不然會閃一下）
-        var elementHandover = ElementHandoverRegion();
-        _elementPreviews.Unfreeze(); // 先放回原件，下面才落地得到正確的位置
-
-        if (IsIdentity)
-        {
-            RestoreOriginal();
-        }
-        else
-        {
-            var (sx, sy) = Scales;
-            var rot = DeltaRotation;
-            StampAll(preview: false, sx, sy, rot);
-        }
-        foreach (var item in _items)
-        {
-            if (item.ElementPreview == null) continue;
-            item.Layer.Invalidate(elementHandover); // 舊位置與新位置都要重畫
-        }
-        PublishOverlay(handingOver: true, elementHandover);
     }
 
     /// <summary>
@@ -649,9 +651,10 @@ public sealed class TransformSession : IDisposable
         var items = _items
             .Select(i => (i.Layer, Image: i.Pixels ?? i.ElementPreview,
                 Bounds: i.Pixels != null ? i.SrcBounds : i.ElementPreviewBounds,
-                Matrix: i.Pixels != null ? PixelMatrixOf(i) : SKMatrix.Concat(elementMatrix, i.PreviewInverse)))
+                Matrix: i.Pixels != null ? PixelMatrixOf(i) : SKMatrix.Concat(elementMatrix, i.PreviewInverse),
+                IsElements: i.Pixels == null))
             .Where(t => t.Image != null)
-            .Select(t => (t.Layer, t.Image!, t.Bounds, t.Matrix))
+            .Select(t => new GestureItem(t.Layer, t.Image!, t.Bounds, t.Matrix, t.IsElements))
             .ToArray();
         if (items.Length == 0)
         {
@@ -683,22 +686,27 @@ public sealed class TransformSession : IDisposable
     /// <summary>UI thread 每幀：合成器把蓋章區域畫完了，就收掉手勢覆疊的殘影。</summary>
     internal void CollectOverlay(Compositor compositor, bool liveRendering = false)
     {
-        var state = _overlay;
+        if (_overlay is not { } state || !(_handoverReady || state.HandingOver)) return;
         // 效果快取還不是最新的就先別交還：合成結果裡的效果還在舊位置（或還沒套上），
-        // 這時收掉覆疊，畫面會閃一下（見 LayerEffectCache.UpToDate）
-        foreach (var item in _items)
-        {
-            if (item.Layer.HasActiveEffects && !item.Layer.FxCache.UpToDate) return;
-        }
+        // 這時收掉覆疊，畫面會閃一下（見 LayerEffectCache.UpToDate）。群組的效果包住整組，一樣要等
+        if (NodesWithEffects().Any(n => !n.FxCache.UpToDate)) return;
 
-        // GPU 路徑不看合成結果，圖層自己畫得出來就可以收（見 EditorSession.CompositeCaughtUp）
-        if (state is { HandingOver: true } &&
-            (liveRendering || state.HandoverRegion.IsEmpty ||
-             compositor.IsRegionClean(state.HandoverRegion)))
+        // GPU 路徑不看合成結果，圖層自己畫得出來就可以收（見 SessionOverlays.CompositeCaughtUp）
+        if (_handoverReady || liveRendering || state.HandoverRegion.IsEmpty ||
+            compositor.IsRegionClean(state.HandoverRegion))
         {
             _overlay = null;
+            _handoverReady = false;
             _elementPreviews.Release(compositor, _overlayEverPublished);
         }
+    }
+
+    /// <summary>變形中的各層與它們的祖先裡，套了效果的那些（群組的效果包住整組，內容一動它也得重算）。</summary>
+    private IEnumerable<LayerNode> NodesWithEffects()
+    {
+        foreach (var item in _items)
+            for (LayerNode? node = item.Layer; node != null; node = node.Parent)
+                if (node.HasActiveEffects) yield return node;
     }
 
     public void Apply(bool preview) => Apply(preview, null);
@@ -711,6 +719,7 @@ public sealed class TransformSession : IDisposable
     public void Apply(bool preview, Func<RasterLayer, bool>? pixelsHandledExternally)
     {
         if (_disposed) return;
+        FinishStamp();
 
         // 手勢覆疊中：像素由 render thread 以目前矩陣直接畫，這裡只發布新矩陣、更新文字物件
         if (_gestureOverlay)
@@ -720,6 +729,8 @@ public sealed class TransformSession : IDisposable
             if (!_elementPreviews.Frozen) UpdateElements();
             return;
         }
+        // 放開了但效果還在算、覆疊還頂著：接著搬動的話它要跟著走，不然內容看起來釘在原地
+        if (_handoverReady) PublishOverlay(handingOver: false);
 
         if (IsIdentity)
         {
@@ -739,7 +750,7 @@ public sealed class TransformSession : IDisposable
                 TranslateTo(warpDelta, pixelsHandledExternally);
                 return;
             }
-            StampAll(preview, sx, sy, rot);
+            StampAll(preview);
             return;
         }
 
@@ -752,7 +763,7 @@ public sealed class TransformSession : IDisposable
                 TranslateTo(quadDelta, pixelsHandledExternally);
                 return;
             }
-            StampAll(preview, sx, sy, rot);
+            StampAll(preview);
             return;
         }
 
@@ -770,7 +781,7 @@ public sealed class TransformSession : IDisposable
             return;
         }
 
-        StampAll(preview, sx, sy, rot);
+        StampAll(preview);
     }
 
     /// <summary>純平移：只改各層 Offset 與文字物件位置，像素蓋章原地不動。</summary>
@@ -826,66 +837,6 @@ public sealed class TransformSession : IDisposable
         }
     }
 
-    /// <summary>縮放/旋轉變了：位移歸零、以累積矩陣全量重蓋章。</summary>
-    private void StampAll(bool preview, float sx, float sy, float rot)
-    {
-        var oldDelta = OffsetDelta;
-        OffsetDelta = SKPointI.Empty;
-        _stampedParams = (sx, sy, rot, TargetRect.Width, TargetRect.Height);
-        _stampedOrigin = new SKPoint(TargetRect.Left, TargetRect.Top);
-        _stampedQuad = _quad == null ? null : (SKPoint[])_quad.Clone();
-        _stampedWarp = _warp;
-        var m = Matrix;
-        lock (_doc.SyncRoot)
-            foreach (var (node, mask) in _startMasks)
-            {
-                // 遮罩已在本 session 起點的文件座標；續接像素的前段矩陣不可重套。
-                node.Mask = mask.Transformed(m, _warp);
-                node.InvalidateComposite(_doc.Bounds);
-            }
-        _stampedHigh = true;
-        _pixelsStamped = true;
-
-        foreach (var item in _items)
-        {
-            // 無損＝像素矩陣（含續接的前段）是整數平移：None 取樣、逐位元不變。
-            // 續接時本輪就算是純平移，前段仍帶縮放/旋轉，得照常重取樣。彎曲一律重取樣。
-            var pm = PixelMatrixOf(item);
-            var lossless = _warp == null && IsIntegerTranslation(pm);
-            _stampedHigh &= lossless || !preview;
-            var newStamp = SKRectI.Empty;
-            lock (_doc.SyncRoot)
-            {
-                item.Layer.Offset = item.BaseOffset; // 蓋章一律以基準位移為準
-                ClearPixelTiles(item.Layer);
-
-                if (item.Pixels != null)
-                {
-                    var mapped = _warp != null
-                        ? _warp.Bounds // 曲面落在控制點凸包內
-                        : pm.MapRect(new SKRect(
-                            item.SrcBounds.Left, item.SrcBounds.Top,
-                            item.SrcBounds.Right, item.SrcBounds.Bottom));
-                    newStamp = SKRectI.Ceiling(mapped);
-                    newStamp.Inflate(2, 2); // 重取樣的邊緣餘裕
-                    Stamp(item, pm, newStamp, lossless, preview);
-                }
-
-                foreach (var start in item.StartElements)
-                {
-                    if (item.Layer.FindElement(start.Id) != null)
-                        item.Layer.ReplaceElement(TransformedElement(item, start, m, sx, sy));
-                }
-            }
-
-            var oldDisplay = OffsetRect(item.LastStamp, oldDelta);
-            var dirty = oldDisplay.IsEmpty ? newStamp
-                : newStamp.IsEmpty ? oldDisplay : SKRectI.Union(oldDisplay, newStamp);
-            if (!dirty.IsEmpty) item.Layer.Invalidate(dirty);
-            item.LastStamp = newStamp;
-        }
-    }
-
     private static SKRectI OffsetRect(SKRectI r, SKPointI d) =>
         r.IsEmpty ? r : new SKRectI(r.Left + d.X, r.Top + d.Y, r.Right + d.X, r.Bottom + d.Y);
 
@@ -907,47 +858,11 @@ public sealed class TransformSession : IDisposable
         }
     }
 
-    private void Stamp(TransformItem item, SKMatrix m, SKRectI docStamp, bool lossless, bool preview)
-    {
-        var layer = item.Layer;
-        var layerRect = new SKRectI(
-            docStamp.Left - item.BaseOffset.X, docStamp.Top - item.BaseOffset.Y,
-            docStamp.Right - item.BaseOffset.X, docStamp.Bottom - item.BaseOffset.Y);
-
-        using var paint = new SKPaint
-        {
-            FilterQuality = lossless ? SKFilterQuality.None
-                : preview ? SKFilterQuality.Low
-                : SKFilterQuality.High,
-            IsAntialias = !lossless,
-        };
-
-        foreach (var idx in TileIndex.CoveringRect(layerRect))
-        {
-            var tile = layer.Surface.GetTileForWrite(idx);
-            using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-            var tileRect = idx.ToPixelRect();
-            canvas.Translate(-tileRect.Left - item.BaseOffset.X, -tileRect.Top - item.BaseOffset.Y);
-            if (_warp != null)
-            {
-                _warp.Draw(canvas, item.Pixels!, item.SrcBounds, m, paint.FilterQuality);
-            }
-            else
-            {
-                canvas.Concat(ref m);
-                canvas.DrawImage(item.Pixels, item.SrcBounds.Left, item.SrcBounds.Top, paint);
-            }
-            canvas.Flush();
-
-            if (tile.IsBlank()) layer.Surface.RemoveTile(idx);
-        }
-    }
-
     /// <summary>回到開始時的原狀：還原像素快照、位移與文字物件（無損）。</summary>
     public void RestoreOriginal()
     {
         if (_disposed) return;
+        DropStamp();
         lock (_doc.SyncRoot)
             foreach (var (node, mask) in _startMasks)
             {
@@ -968,7 +883,8 @@ public sealed class TransformSession : IDisposable
                 }
                 foreach (var start in item.StartElements)
                 {
-                    if (item.Layer.FindElement(start.Id) != null)
+                    // 手勢中取消時原件根本沒動過：再換一次只是讓效果白白重算
+                    if (item.Layer.FindElement(start.Id) is { } current && !ReferenceEquals(current, start))
                         item.Layer.ReplaceElement(start);
                 }
             }
@@ -1103,6 +1019,7 @@ public sealed class TransformSession : IDisposable
     private void DisposeCore(Compositor? compositor)
     {
         if (_disposed) return;
+        DropStamp();
         _disposed = true;
         _overlay = null;
         _elementPreviews.Release(compositor, _overlayEverPublished);

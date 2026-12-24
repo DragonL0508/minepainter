@@ -43,7 +43,7 @@ public class RotationDisplayTests(ITestOutputHelper output)
         if (session.Transform?.Overlay is { } overlay && (!gpuDrew || overlay.HandingOver))
         {
             using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low, IsAntialias = true };
-            foreach (var (_, image, src, m) in overlay.Items)
+            foreach (var (_, image, src, m, _) in overlay.Items)
             {
                 var matrix = m;
                 canvas.Save();
@@ -173,5 +173,74 @@ public class RotationDisplayTests(ITestOutputHelper output)
         using var session = new EditorSession(doc) { LiveElementRendering = true };
         session.ActiveTool = session.Move;
         RotateAndCheck(session, "帶效果的文字");
+    }
+
+    /// <summary>抓著把手把內容搬到右下、還沒放開的那一幀：新位置要有、舊位置要空（圖層裡其實還是舊的樣子）。</summary>
+    private static void DragAwayAndCheck(EditorSession session, SKRectI oldPlace)
+    {
+        using var renderer = new GpuLayerRenderer();
+        using var target = SKSurface.Create(new SKImageInfo(W, H, SKColorType.Bgra8888, SKAlphaType.Premul));
+        Settle(session);
+        using (var still = Frame(session, renderer, target))
+            Assert.True(InkIn(still, oldPlace) > 100, "一開始就該看得到內容");
+
+        var t = session.BeginTransform()!;
+        t.BeginGesturePreview(session.LiveElementRendering);
+        t.TargetRect = SKRect.Create(t.SourceRect.Left + 380, t.SourceRect.Top + 300, t.SourceRect.Width, t.SourceRect.Height);
+        t.Apply(preview: true);
+
+        var newPlace = oldPlace;
+        newPlace.Offset(380, 300);
+        using var dragged = Frame(session, renderer, target);
+        Assert.True(InkIn(dragged, newPlace) > 100, "拖曳中內容沒有跟著動");
+        Assert.Equal(0, InkIn(dragged, oldPlace)); // 留著就是同一個東西畫了兩份
+    }
+
+    private static int InkIn(SKBitmap bitmap, SKRectI rect)
+    {
+        var ink = 0;
+        for (var y = rect.Top; y < rect.Bottom; y++)
+        for (var x = rect.Left; x < rect.Right; x++)
+            if (bitmap.GetPixel(x, y) != SKColors.White) ink++;
+        return ink;
+    }
+
+    [Fact]
+    public void 群組有效果時_拖曳中內容跟著動()
+    {
+        // 整組的效果是一張算好的圖：手勢中還畫那一張的話，拖了半天畫面動也不動
+        using var doc = ImageCodec.CreateBlankDocument(W, H, SKColors.White);
+        var group = new GroupLayer { Name = "群組" };
+        var art = new RasterLayer { Name = "方塊" };
+        art.Surface.Fill(new SKRectI(60, 60, 200, 200), SKColors.Red);
+        lock (doc.SyncRoot)
+        {
+            doc.Root.Add(group);
+            group.Add(art);
+            group.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+            doc.ActiveLayer = art;
+        }
+        using var session = new EditorSession(doc) { LiveElementRendering = true };
+        session.ActiveTool = session.Move;
+        DragAwayAndCheck(session, new SKRectI(40, 40, 220, 220));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 文字拖曳中只有一份(bool withEffect)
+    {
+        using var doc = ImageCodec.CreateBlankDocument(W, H, SKColors.White);
+        var layer = new RasterLayer { Name = "文字" };
+        lock (doc.SyncRoot)
+        {
+            doc.Root.Add(layer);
+            layer.AddElement(new TextElement { Text = "字", Position = new SKPoint(80, 80), FontSize = 96, Color = SKColors.Black });
+            if (withEffect) layer.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+            doc.ActiveLayer = layer;
+        }
+        using var session = new EditorSession(doc) { LiveElementRendering = true };
+        session.ActiveTool = session.Move;
+        DragAwayAndCheck(session, new SKRectI(40, 40, 260, 260));
     }
 }

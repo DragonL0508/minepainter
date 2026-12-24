@@ -823,7 +823,7 @@ public sealed class MoveTool : ITool
         if (!_rotateActive) return;
         _rotateActive = false;
         if (session.Transform is not { } transform) return;
-        transform.EndGesture();
+        transform.EndGesture(session.DeferStamping);
         session.RefreshSelectionHandles();
     }
 

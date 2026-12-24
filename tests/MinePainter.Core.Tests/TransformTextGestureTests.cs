@@ -43,23 +43,27 @@ public class TransformTextGestureTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void 手勢期間物件改由快照代表_原件不動(bool withGlow)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void 手勢期間物件改由快照代表_原件不動(bool withGlow, bool live)
     {
         var (doc, layer, text) = NewTextDoc(withGlow);
         using (doc)
         using (var transform = TransformSession.Begin(doc, layer, out var reason)!)
         {
             Assert.Null(reason);
-            transform.BeginGesturePreview(live: true);
+            transform.BeginGesturePreview(live);
 
             // 只有文字的圖層沒有像素，以前這裡拿不到覆疊 → 只好每幀重算整串效果
             var overlay = transform.Overlay;
             Assert.NotNull(overlay);
             Assert.Single(overlay!.Items);
             Assert.Same(layer, overlay.Items[0].Layer);
-            Assert.True(layer.ElementsHidden, "原件要藏起來，否則畫面上會有兩份文字");
+            Assert.True(overlay.Items[0].IsElements, "畫面端靠它知道物件已經在圖裡，不然會畫出兩份文字");
+            Assert.True(layer.ElementsHidden != live,
+                "合成器路徑要藏原件（否則兩份文字）；照層序頂替時不藏，藏了就得把整串效果重算兩次");
 
             transform.RotationDeg = 30f;
             transform.Apply(preview: true);

@@ -35,6 +35,9 @@ internal sealed class SessionOverlays(EditorSession session)
     /// <summary>UI thread 每幀呼叫：合成器追上了就把殘影／圖層覆疊收掉。</summary>
     public void CollectOverlayGhost()
     {
+        Transform?.LandFinishedStamp();
+        // 沒東西可收就不碰鎖：這裡每幀都跑，合成器一批算幾十毫秒，跟它搶就是每幀掉一格
+        if (_ghost == null && _layerOverlay == null && Transform?.Overlay == null) return;
         lock (Document.SyncRoot) CollectOverlayGhostLocked();
     }
 
@@ -352,6 +355,7 @@ internal sealed class SessionOverlays(EditorSession session)
     public bool BeginLayerDrag(RasterLayer layer)
     {
         if (_layerOverlay != null) return _layerOverlay.Layer == layer;
+        Transform?.FinishStamp(); // 下面要拍這一層現在的樣子
 
         SKRectI region;
         lock (Document.SyncRoot)

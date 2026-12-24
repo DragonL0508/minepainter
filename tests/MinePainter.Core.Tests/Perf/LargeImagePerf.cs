@@ -386,7 +386,7 @@ public sealed partial class LargeImagePerf
     private EditorSession NewSession(Document doc)
     {
         // App 一律開著 GPU 圖層渲染（CanvasView.SetSession）：覆疊與殘影什麼時候交還，是跟著它走的
-        var s = new EditorSession(doc) { LiveElementRendering = true };
+        var s = new EditorSession(doc) { LiveElementRendering = true, DeferStamping = true };
         s.Move.ViewScale = ViewScale;
         s.Move.HandleTolerance = HandleTolerance;
         return s;
@@ -444,6 +444,7 @@ public sealed partial class LargeImagePerf
                 // 順序有意義：效果寫回時是在同一把文件鎖裡把格子標髒的，先問效果、再問髒格才不會漏接
                 var asked = Stopwatch.GetTimestamp();
                 var pending = LayerEffectRenderer.HasPendingWork(s.Document);
+                pending |= s.Transform?.Overlay != null; // 變形放開後還在背景重取樣，換進圖層才算完
                 worstLockWait = Math.Max(worstLockWait, Stopwatch.GetElapsedTime(asked).TotalMilliseconds);
                 if (!pending && compositor.DirtyCount == 0) return worstLockWait;
                 if (sw.ElapsedMilliseconds > CanvasTimeoutMs)

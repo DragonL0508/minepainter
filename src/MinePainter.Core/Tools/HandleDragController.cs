@@ -602,7 +602,7 @@ public sealed class HandleDragController
             case TargetKind.Transform when session.Transform is { } transform:
                 // 手勢結束補一次 High 品質蓋章（覆疊殘影等合成器追上才收）；
                 // history 等整個 session 落地時一次記
-                transform.EndGesture();
+                transform.EndGesture(session.DeferStamping);
                 session.RefreshSelectionHandles();
                 break;
         }

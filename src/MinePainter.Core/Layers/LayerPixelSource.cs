@@ -311,7 +311,7 @@ public sealed class LayerPixelSource : IDisposable
     /// <summary>
     /// 把原始高清像素依 <see cref="Matrix"/> 重取樣進圖層 —— 開檔時用它重建「縮放後的樣子」
     /// （專案檔存的是原始那份，畫面上的縮放結果在這裡算回來）。
-    /// 取樣品質與變形落地時同一份（High），結果才對得上存檔前。須在 Document.SyncRoot 內呼叫。
+    /// 取樣品質與變形落地時同一份（High），結果才對得上存檔前。只給還沒加進文件的圖層用（不取鎖）。
     /// </summary>
     public void RenderInto(RasterLayer layer)
     {
@@ -322,19 +322,13 @@ public sealed class LayerPixelSource : IDisposable
             docStamp.Left - BaseOffset.X, docStamp.Top - BaseOffset.Y,
             docStamp.Right - BaseOffset.X, docStamp.Bottom - BaseOffset.Y);
 
-        using var paint = new SKPaint { FilterQuality = SKFilterQuality.High, IsAntialias = true };
-        foreach (var idx in TileIndex.CoveringRect(layerRect))
+        TileStamp.Render(Pixels, layerRect, canvas =>
         {
-            var tile = layer.Surface.GetTileForWrite(idx);
-            using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-            var tileRect = idx.ToPixelRect();
-            canvas.Translate(-tileRect.Left - BaseOffset.X, -tileRect.Top - BaseOffset.Y);
+            using var paint = new SKPaint { FilterQuality = SKFilterQuality.High, IsAntialias = true };
+            canvas.Translate(-BaseOffset.X, -BaseOffset.Y);
             var m = Matrix;
             canvas.Concat(ref m);
             canvas.DrawImage(Pixels, Bounds.Left, Bounds.Top, paint);
-            canvas.Flush();
-            if (tile.IsBlank()) layer.Surface.RemoveTile(idx);
-        }
+        }).LandOn(layer.Surface);
     }
 }

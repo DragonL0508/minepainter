@@ -25,11 +25,14 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
     /// 使用者回報「移動工具轉文字會卡、文字工具不會」就是這個 —— 文字工具走的正是快照那條路
     /// （<see cref="EditorSession.BeginElementOverlayLocked"/>），這裡把同一套補給變形手勢。
     ///
-    /// 拍完就把原件藏起來、手勢期間不再動它（<see cref="Frozen"/>），放開時由
-    /// 蓋章／還原原件時一次落地。
+    /// 拍完之後手勢期間不再動原件（<see cref="Frozen"/>），放開時由蓋章／還原原件時一次落地。
     /// 拍不成（沒有效果快取、範圍太大…）就整份放棄，照舊每幀重算 —— 慢，但不會畫錯。
     /// </summary>
-    internal void Capture(SKMatrix matrix, bool isMeshMode)
+    /// <param name="hideOriginals">
+    /// 把原件藏起來，合成結果裡才不會有兩份。畫面端照層序拿快照頂替那一層時不必：
+    /// 藏了反而要把整串效果重算成「沒有字」的樣子，放開再算回來。
+    /// </param>
+    internal void Capture(SKMatrix matrix, bool isMeshMode, bool hideOriginals)
     {
         // 網格／四角模式的位移是套在網格上的，物件走的是另一條路（TransformedElement），
         // 這裡不接手 —— 照舊每幀重算，慢但不會畫錯。
@@ -55,8 +58,8 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
         {
             foreach (var item in withElements)
             {
-                item.Layer.ElementsHidden = true;
-                item.ElementsWereHidden = true;
+                if (hideOriginals) item.Layer.ElementsHidden = true;
+                item.ElementsWereHidden = hideOriginals;
                 item.PreviewInverse = inverse;
             }
         }

@@ -40,6 +40,8 @@ public partial class MainWindow
             }
             var stateId = document.Session.History.StateId;
             if (stateId == tab.BackupStateId) continue;
+            // 把手拖到一半：不走 GPU 的文件，那一層的像素此刻是拿掉的，存了就是一張空圖層。下一輪再存
+            if (document.Session.Transform is { GestureActive: true }) continue;
 
             var path = tab.RecoveryPath ??= Recovery.NewPath(document.Name);
             var doc = document.Session.Document;

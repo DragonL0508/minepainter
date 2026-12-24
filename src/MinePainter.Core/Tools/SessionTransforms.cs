@@ -212,6 +212,7 @@ internal sealed class SessionTransforms(EditorSession session)
         // 把手還拖著就落地（Enter、工具快捷鍵、Ctrl+Z）：手勢期間圖層像素是清空的、畫面由預覽圖代替，
         // 不先結束手勢的話 BuildCommit 什麼都蓋不回去，記下來的那一步等於「清空圖層」
         if (t.GestureActive) t.EndGesture();
+        t.FinishStamp(); // 先換進圖層再放掉 session：反過來的話，等它算完的那段時間畫面會露出變形前的樣子
         Transform = null;
 
         if (t.IsIdentity)

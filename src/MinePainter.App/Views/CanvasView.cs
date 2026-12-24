@@ -207,10 +207,18 @@ public sealed class CanvasView : Control
         // 以前不在這張清單上 —— 只有指標事件會把它標髒，畫面更新率就等於指標事件的到達率
         // （量到的畫面成本只有 0.6 ms／幀，卻只跑到 30fps，就是卡在這裡）。
         if (_panning || _toolActive || _handleDragging || _transformRotating || _elementRotating) return true;
-        if (_stats.PendingTiles > 0) return true;
-        var session = _session;
-        if (session == null) return false;
-        return session.Ghost != null || session.IsFloatingOverlaid;
+        return _stats.PendingTiles > 0;
+    }
+
+    private bool _overlayShown;
+
+    /// <summary>畫面上有覆疊或殘影就持續重畫；收掉之後還要再畫一幀 —— 畫布是有變才畫的，不補的話最後那張會停在畫面上。</summary>
+    private bool OverlayNeedsRedraw()
+    {
+        var shown = _session is { } s && (s.Ghost != null || s.IsFloatingOverlaid || s.Transform?.Overlay != null);
+        var redraw = shown || _overlayShown;
+        _overlayShown = shown;
+        return redraw;
     }
 
     /// <summary>有會動的虛線（選取螞蟻線／工具預覽）——不必 144fps，30fps 就夠。</summary>
@@ -234,6 +242,7 @@ public sealed class CanvasView : Control
         _nudge.Finish(_session); // 方向鍵還按著就換分頁：滑行算在原本那份文件上，不帶到新的
         _session = session;
         session.LiveElementRendering = true; // 每個分頁各有一個 session，切過去要跟著設
+        session.DeferStamping = true;        // 下面的 Frame 每幀都會收
         SubscribeSession(session);
         if (viewport is { } vp)
         {
@@ -304,7 +313,8 @@ public sealed class CanvasView : Control
             if (_lastTickMs != 0) _maxTickGapMs = Math.Max(_maxTickGapMs, nowMs - _lastTickMs);
             _lastTickMs = nowMs;
             var since = nowMs - _lastDrawMs;
-            if (_dirty || NeedsContinuousRedraw() || (since >= 33 && HasAnimatedDashes()) || since >= 250)
+            var overlayRedraw = OverlayNeedsRedraw();
+            if (_dirty || overlayRedraw || NeedsContinuousRedraw() || (since >= 33 && HasAnimatedDashes()) || since >= 250)
             {
                 _dirty = false;
                 _lastDrawMs = nowMs;

@@ -56,12 +56,9 @@ internal static class TransformSourceCapture
                         SKColorType.Bgra8888, SKAlphaType.Premul);
                     using var surface = SKSurface.Create(info);
                     if (surface == null) continue;
-                    surface.Canvas.Clear(SKColors.Transparent);
-                    surface.Canvas.Save();
-                    surface.Canvas.Translate(-docRect.Left, -docRect.Top);
-                    Selections.FloatingSelection.DrawLayerPixels(layer, surface.Canvas, docRect);
-                    surface.Canvas.Restore();
-                    surface.Canvas.Flush();
+                    // 直接抄記憶體：逐格 DrawImage 在 8000×4501 上要 65 ms，全是按下滑鼠那一刻的停頓
+                    using (var pixmap = surface.PeekPixels())
+                        layer.Surface.CopyTo(content, pixmap.GetPixels(), pixmap.RowBytes);
                     pixels = surface.Snapshot();
                     Accumulate(new SKRect(docRect.Left, docRect.Top, docRect.Right, docRect.Bottom));
                 }
