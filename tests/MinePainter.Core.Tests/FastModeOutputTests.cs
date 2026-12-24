@@ -416,6 +416,45 @@ public class FastModeOutputTests
             Assert.Equal(960, scaled.Width);
         }
     }
+
+    private sealed class OnReport(Action action) : IProgress<double>
+    {
+        public void Report(double value) => action();
+    }
+
+    /// <summary>放大一張大圖要好幾秒，不能握著原文件的鎖做；放手之後原文件會變，複本不能跟著變。</summary>
+    [Fact]
+    public void 放大複本途中別人拿得到鎖_改了原文件也不影響複本()
+    {
+        using var doc = new Document(480, 270);
+        var first = new RasterLayer();
+        var second = new RasterLayer();
+        first.Surface.Fill(doc.Bounds, SKColors.White);
+        second.Surface.Fill(doc.Bounds, SKColors.Red);
+        doc.Root.Add(first);
+        doc.Root.Add(second);
+
+        var painted = false;
+        using var scaled = OutputRender.CloneScaled(doc, 960, 540, progress: new OnReport(() =>
+        {
+            // 才算完第一層，使用者就把第二層塗成藍色
+            var painter = new Thread(() =>
+            {
+                if (painted || !Monitor.TryEnter(doc.SyncRoot)) return;
+                second.Surface.Fill(doc.Bounds, SKColors.Blue);
+                painted = true;
+                Monitor.Exit(doc.SyncRoot);
+            });
+            painter.Start();
+            painter.Join();
+        }));
+
+        Assert.True(painted, "放大途中拿不到原文件的鎖：畫面會跟著停到放大完");
+        var copy = Assert.IsType<RasterLayer>(scaled.Root.Children[1]);
+        var pixel = copy.Surface.GetTileForRead(new Tiles.TileIndex(1, 1))!.PixelSpan[..4].ToArray();
+        Assert.True(pixel[2] > 250 && pixel[0] < 5, $"複本變成 BGRA（{string.Join(", ", pixel)}），跟著原文件變色了");
+    }
+
     /// <summary>效果的選取遮罩是 doc 座標的，放大時要跟著重取樣，不然遮罩只蓋到左上角。</summary>
     [Fact]
     public void 效果的遮罩會跟著放大()

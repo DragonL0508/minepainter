@@ -43,33 +43,54 @@ internal static partial class TileCompositing
         return pixels;
     }
 
+    /// <summary>整張合成時，握一次鎖做幾格：夠分給每條執行緒好幾格，又只佔著鎖幾毫秒。</summary>
+    private const int CellsPerLock = 32;
+
     /// <summary>
-    /// 同步合成整份文件（匯出/縮圖用）。在呼叫端執行緒完成，內部自行取 SyncRoot。
+    /// 同步合成整份文件（匯出、縮圖、平面化用）。內部自行取 SyncRoot，做一批放一次手：
+    /// 8000×4501 整張握到底，介面執行緒會跟著停幾百毫秒。算壞任何一格都會丟出來，不會默默少一塊。
     /// </summary>
     public static SKImage RenderComposite(Document doc)
     {
         // 效果堆疊要先是最新的（含 worker 正在算的）；群組效果的來源不含進行中的預覽
         Effects.LayerEffectRenderer.RenderAllNow(doc, Compositor.StaticGroupSourceLocked);
-        var info = new SKImageInfo(doc.Width, doc.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var full = SKSurface.Create(info);
-        full.Canvas.Clear(SKColors.Transparent);
+        var bounds = doc.Bounds;
+        using var full = new SKBitmap(new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
 
-        lock (doc.SyncRoot)
+        foreach (var cells in TileIndex.CoveringRect(bounds).Chunk(CellsPerLock))
         {
-            foreach (var idx in TileIndex.CoveringRect(doc.Bounds))
+            var tiles = new Tile?[cells.Length];
+            try
             {
-                var tileRect = idx.ToPixelRect();
-                using var tileSurface = SKSurface.Create(Tile.Info);
-                tileSurface.Canvas.Clear(SKColors.Transparent);
-                if (!CompositeGroup(doc.Root, tileSurface, tileRect, null, null, (null, false))) continue;
-                tileSurface.Canvas.Flush();
-                using var img = tileSurface.Snapshot();
-                full.Canvas.DrawImage(img, tileRect.Left, tileRect.Top);
+                lock (doc.SyncRoot)
+                {
+                    CompositeWorkers.Run(cells.Length, i =>
+                    {
+                        var tile = tiles[i] = Tile.Rent(TilePool.Shared);
+                        using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
+                        CompositeGroup(doc.Root, surface, cells[i].ToPixelRect(), null, null, (null, false));
+                    });
+                }
+
+                // 抄進大圖在鎖外做：這一小段就是別人拿得到鎖的空檔
+                CompositeWorkers.Run(cells.Length, i =>
+                {
+                    var tileRect = cells[i].ToPixelRect();
+                    var part = SKRectI.Intersect(tileRect, bounds);
+                    using var pixels = tiles[i]!.AsPixmap();
+                    var to = full.GetPixels() + (nint)part.Top * full.RowBytes + part.Left * 4;
+                    if (!pixels.ReadPixels(Tile.Info.WithSize(part.Size), to, full.RowBytes, 0, 0))
+                        throw new InvalidOperationException("合成結果讀取失敗");
+                });
+            }
+            finally
+            {
+                foreach (var tile in tiles) tile?.Release();
             }
         }
 
-        full.Canvas.Flush();
-        return full.Snapshot();
+        full.SetImmutable(); // 影像直接共用這塊像素，不再複製一份
+        return SKImage.FromBitmap(full) ?? throw new InvalidOperationException("合成結果建立失敗");
     }
 
     /// <summary>

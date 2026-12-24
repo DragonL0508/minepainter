@@ -58,14 +58,20 @@ public static class OutputRender
         var sx = clone.Width / (float)doc.Width;
         var sy = clone.Height / (float)doc.Height;
 
+        // 每層重取樣要好幾百毫秒，不能握著原文件的鎖做：鎖內只抓一份原尺寸的凍結複本
+        // （tile 共用、原始來源借用，幾毫秒），之後都從它讀
+        using var hold = LayerPixelSource.HoldPixels();
+        using var frozen = new Document(doc.Width, doc.Height);
         lock (doc.SyncRoot)
         {
-            var total = Math.Max(1, doc.Descendants().Count());
-            var done = 0;
-            var ctx = new CloneContext(clone, sx, sy, resample, new ScaleRules.Budget(), clampEffects,
-                () => progress?.Report(++done / (double)total));
-            foreach (var child in doc.Root.Children) clone.Root.Add(CloneNode(ctx, child));
+            foreach (var child in doc.Root.Children) frozen.Root.Add(LayerCommands.CloneNode(child, borrowSource: true));
         }
+
+        var total = Math.Max(1, frozen.Descendants().Count());
+        var done = 0;
+        var ctx = new CloneContext(clone, sx, sy, resample, new ScaleRules.Budget(), clampEffects,
+            () => progress?.Report(++done / (double)total));
+        foreach (var child in frozen.Root.Children) clone.Root.Add(CloneNode(ctx, child));
         progress?.Report(1);
         return clone;
     }
@@ -127,7 +133,8 @@ public static class OutputRender
             case AdjustmentLayer adjustment:
             {
                 // 調整不共用實例：複本有時會變成正式文件（開檔轉模式），原文件隨後釋放
-                var own = AdjustmentRegistry.Load(adjustment.Adjustment.TypeId, adjustment.Adjustment.SaveParams());
+                var own = AdjustmentRegistry.Load(adjustment.Adjustment.TypeId, adjustment.Adjustment.SaveParams(),
+                    adjustment.Adjustment.SaveData());
                 var copy = new AdjustmentLayer(own) { Name = adjustment.Name };
                 CopyCommon(adjustment, copy, sx, sy, clamp);
                 step();

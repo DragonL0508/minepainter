@@ -312,6 +312,14 @@ public sealed class LayerPixelSource : IDisposable
         return (uint)b | ((uint)g << 8) | ((uint)r << 16) | ((uint)a << 24);
     }
 
+    /// <summary>同一張原圖的另一個來源，不負責釋放（給凍結複本用；用的期間要 <see cref="HoldPixels"/>）。Revision 未對齊。</summary>
+    internal LayerPixelSource Borrow()
+    {
+        var borrowed = new LayerPixelSource(Pixels, Bounds, Matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
+        borrowed.Detach();
+        return borrowed;
+    }
+
     private static readonly object HoldGate = new();
     private static readonly List<SKImage> Released = [];
     private static int _holds;

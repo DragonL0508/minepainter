@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace MinePainter.Core.Adjustments;
@@ -20,6 +22,9 @@ public sealed class Lut3D
     /// <summary>N³×3 個 0..1 的輸出值。</summary>
     public float[] Data { get; }
 
+    /// <summary>同一份值，一個格點一個向量（W 不用）：查表時紅綠藍一起內插，不必一個通道跑一遍。</summary>
+    private readonly Vector4[] _points;
+
     public Lut3D(int size, float[] data, string name)
     {
         if (size < MinSize || size > MaxSize) throw new ArgumentOutOfRangeException(nameof(size), $"LUT 邊長 {size} 不在 {MinSize}..{MaxSize}");
@@ -27,6 +32,8 @@ public sealed class Lut3D
         Size = size;
         Data = data;
         Name = name;
+        _points = new Vector4[data.Length / 3];
+        for (var i = 0; i < _points.Length; i++) _points[i] = new Vector4(data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 0f);
     }
 
     /// <summary>單位表（輸入＝輸出），套了等於沒套。</summary>
@@ -52,11 +59,18 @@ public sealed class Lut3D
     /// <summary>三線性內插查表（輸入輸出都是 0..255）。</summary>
     public void Lookup(int r, int g, int b, out int outR, out int outG, out int outB)
     {
+        var scale = (Size - 1) / 255f;
+        var rgb = Interpolate(r * scale, g * scale, b * scale) * 255f + new Vector4(0.5f);
+        outR = (int)rgb.X;
+        outG = (int)rgb.Y;
+        outB = (int)rgb.Z;
+    }
+
+    /// <summary>格點座標（每軸 0..N−1）上的值：先沿紅、再沿綠、最後沿藍。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Vector4 Interpolate(float fr, float fg, float fb)
+    {
         var n = Size;
-        var scale = (n - 1) / 255f;
-        var fr = r * scale;
-        var fg = g * scale;
-        var fb = b * scale;
         var r0 = Math.Min((int)fr, n - 2);
         var g0 = Math.Min((int)fg, n - 2);
         var b0 = Math.Min((int)fb, n - 2);
@@ -64,30 +78,13 @@ public sealed class Lut3D
         var tg = fg - g0;
         var tb = fb - b0;
 
-        var d = Data;
-        var strideG = n * 3;
-        var strideB = n * n * 3;
-        var i000 = (b0 * n + g0) * n * 3 + r0 * 3;
-        var i100 = i000 + 3;
-        var i010 = i000 + strideG;
-        var i110 = i010 + 3;
-        var i001 = i000 + strideB;
-        var i101 = i001 + 3;
-        var i011 = i001 + strideG;
-        var i111 = i011 + 3;
-
-        outR = (int)(Tri(d[i000], d[i100], d[i010], d[i110], d[i001], d[i101], d[i011], d[i111], tr, tg, tb) * 255f + 0.5f);
-        outG = (int)(Tri(d[i000 + 1], d[i100 + 1], d[i010 + 1], d[i110 + 1], d[i001 + 1], d[i101 + 1], d[i011 + 1], d[i111 + 1], tr, tg, tb) * 255f + 0.5f);
-        outB = (int)(Tri(d[i000 + 2], d[i100 + 2], d[i010 + 2], d[i110 + 2], d[i001 + 2], d[i101 + 2], d[i011 + 2], d[i111 + 2], tr, tg, tb) * 255f + 0.5f);
-    }
-
-    private static float Tri(float c000, float c100, float c010, float c110, float c001, float c101, float c011, float c111,
-        float tr, float tg, float tb)
-    {
-        var c00 = c000 + (c100 - c000) * tr;
-        var c10 = c010 + (c110 - c010) * tr;
-        var c01 = c001 + (c101 - c001) * tr;
-        var c11 = c011 + (c111 - c011) * tr;
+        var p = _points;
+        var low = (b0 * n + g0) * n + r0;
+        var high = low + n * n;
+        var c00 = p[low] + (p[low + 1] - p[low]) * tr;
+        var c10 = p[low + n] + (p[low + n + 1] - p[low + n]) * tr;
+        var c01 = p[high] + (p[high + 1] - p[high]) * tr;
+        var c11 = p[high + n] + (p[high + n + 1] - p[high + n]) * tr;
         var c0 = c00 + (c10 - c00) * tg;
         var c1 = c01 + (c11 - c01) * tg;
         return c0 + (c1 - c0) * tb;
@@ -196,23 +193,11 @@ public sealed class Lut3D
     /// <summary>浮點版查表（0..1）。</summary>
     public void LookupF(float r, float g, float b, out float outR, out float outG, out float outB)
     {
-        var n = Size;
-        var fr = Math.Clamp(r, 0f, 1f) * (n - 1);
-        var fg = Math.Clamp(g, 0f, 1f) * (n - 1);
-        var fb = Math.Clamp(b, 0f, 1f) * (n - 1);
-        var r0 = Math.Min((int)fr, n - 2);
-        var g0 = Math.Min((int)fg, n - 2);
-        var b0 = Math.Min((int)fb, n - 2);
-        var tr = fr - r0;
-        var tg = fg - g0;
-        var tb = fb - b0;
-        var d = Data;
-        var strideG = n * 3;
-        var strideB = n * n * 3;
-        var i000 = (b0 * n + g0) * n * 3 + r0 * 3;
-        outR = Tri(d[i000], d[i000 + 3], d[i000 + strideG], d[i000 + strideG + 3], d[i000 + strideB], d[i000 + strideB + 3], d[i000 + strideB + strideG], d[i000 + strideB + strideG + 3], tr, tg, tb);
-        outG = Tri(d[i000 + 1], d[i000 + 4], d[i000 + strideG + 1], d[i000 + strideG + 4], d[i000 + strideB + 1], d[i000 + strideB + 4], d[i000 + strideB + strideG + 1], d[i000 + strideB + strideG + 4], tr, tg, tb);
-        outB = Tri(d[i000 + 2], d[i000 + 5], d[i000 + strideG + 2], d[i000 + strideG + 5], d[i000 + strideB + 2], d[i000 + strideB + 5], d[i000 + strideB + strideG + 2], d[i000 + strideB + strideG + 5], tr, tg, tb);
+        var last = Size - 1;
+        var rgb = Interpolate(Math.Clamp(r, 0f, 1f) * last, Math.Clamp(g, 0f, 1f) * last, Math.Clamp(b, 0f, 1f) * last);
+        outR = rgb.X;
+        outG = rgb.Y;
+        outB = rgb.Z;
     }
 
     // ---- 存檔（.mpp 與效果堆疊的 data 欄位）----

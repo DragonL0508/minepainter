@@ -78,6 +78,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 
 1. **所有像素讀寫都在 `Document.SyncRoot` 內。** 合成器在背景執行緒讀，工具在 UI 執行緒寫；連 `Snapshot()` 也要在鎖內。長時間的運算（推論、重取樣）在鎖外做，只在讀出／寫回時短暫持鎖。鎖內要分給多核心只能用 `Compositing/CompositeWorkers`，**不要用 `Parallel.For`**：它等的是 ThreadPool，池子裡剛好有人在等同一把鎖，整個行程就卡死。
    沿遮罩往圖層寫像素（筆劃落地、油漆桶、填色、清除、提起挖洞、選取裡畫形狀與鋼筆路徑）只有 `Tiles/MaskPainter` 一條路；整格同色、複製圖層、undo 快照都是**共用 tile**（誰先寫誰才複製）。守門：`MaskPainterTests`、`TileSurfaceTests`。
+   要讀完整份文件的輸出也不能一路握著鎖：整張合成（`Compositor.RenderComposite`）做 32 格放一次手；每一層都要重取樣的（快速模式輸出、開檔轉模式）先在鎖內抓凍結複本（`LayerCommands.CloneNode(borrowSource: true)`，tile 共用、幾毫秒），之後都從複本算。守門：`OfflineCompositeTests`、`FastModeOutputTests`。
 2. **一個使用者動作＝一步 undo。** 每個改文件的指令都 `History.Push` 一個 `IHistoryEntry`；多個子步驟用 `CompositeHistoryEntry` 綁成一步。像素變更用 `TileDeltaEntry.Capture`（只存動到的格）；互為反操作的（翻轉、旋轉）不存像素。undo 之後畫面上「什麼都沒變」的空步驟是 bug。
 3. **UI 走 `EditorSession.Undo/Redo`**，不直接碰 `HistoryManager`（它是 internal）。session 會先落地浮動內容與變形。
    **變形手勢從頭到尾不動圖層。** 畫面端照層序拿 `TransformSession.Overlay` 頂替那一層；放開後在背景重取樣（`EndGesture(defer)`），算好才一次換進去，覆疊頂到效果也算好為止。變形還開著時要讀那一層像素的程式先 `FinishStamp()`。只有退回合成器的文件（有 3D LUT 調整）才照舊先把像素拿掉。算不出來（放大到記憶體不夠）時變形要留在使用者手上並講一聲：成功了才能放掉 session。整張圖的重取樣（蓋章、浮動內容落地、開檔重建）只有 `Tiles/TileStamp` 一條路，它等的是 ThreadPool，**不可以握著 `SyncRoot` 呼叫**。守門：`DeferredStampTests`、`TileStampTests`、`RotationDisplayTests`。

@@ -400,12 +400,15 @@ public static class LayerCommands
     }
 
     /// <summary>深複製一個節點（呼叫端持有 Document.SyncRoot）。複本還沒掛到任何群組上。</summary>
-    private static LayerNode CloneNode(LayerNode source)
+    /// <param name="borrowSource">
+    /// 原始高清來源只借用、不複製（一張就是一百多 MB）：給用完就丟的複本，期間要 <see cref="LayerPixelSource.HoldPixels"/>。
+    /// </param>
+    internal static LayerNode CloneNode(LayerNode source, bool borrowSource = false)
     {
         LayerNode copy = source switch
         {
-            RasterLayer raster => CloneRaster(raster),
-            GroupLayer group => CloneGroup(group),
+            RasterLayer raster => CloneRaster(raster, borrowSource),
+            GroupLayer group => CloneGroup(group, borrowSource),
             // 調整參數是不可變物件，共用同一份即可
             AdjustmentLayer adjustment => new AdjustmentLayer(adjustment.Adjustment),
             _ => throw new NotSupportedException($"未知圖層類型：{source.GetType().Name}"),
@@ -424,15 +427,15 @@ public static class LayerCommands
         return copy;
     }
 
-    private static GroupLayer CloneGroup(GroupLayer source)
+    private static GroupLayer CloneGroup(GroupLayer source, bool borrowSource)
     {
         var copy = new GroupLayer { IsPassThrough = source.IsPassThrough };
         foreach (var child in source.Children)
-            copy.Add(CloneNode(child));
+            copy.Add(CloneNode(child, borrowSource));
         return copy;
     }
 
-    private static RasterLayer CloneRaster(RasterLayer source)
+    private static RasterLayer CloneRaster(RasterLayer source, bool borrowSource)
     {
         var copy = new RasterLayer { Offset = source.Offset };
         foreach (var (idx, tile) in source.Surface.Tiles)
@@ -443,7 +446,7 @@ public static class LayerCommands
         // 原始高清來源也複製一份（快速模式輸出時複本才能一樣從原圖重畫）
         if (source.ValidPixelSource is { } pixelSource)
         {
-            var own = pixelSource.Copy();
+            var own = borrowSource ? pixelSource.Borrow() : pixelSource.Copy();
             own.Revision = copy.Surface.Revision;
             copy.SetPixelSource(own);
         }

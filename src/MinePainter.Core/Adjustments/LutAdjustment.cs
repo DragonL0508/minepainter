@@ -1,4 +1,6 @@
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Effects;
+using MinePainter.Core.Tiles;
 using SkiaSharp;
 using static MinePainter.Core.Effects.EffectMath;
 
@@ -90,7 +92,12 @@ public sealed record LutAdjustment : IAdjustment
         if (k == 0) return;
         var lut = Lut;
         const int chunk = 8192;
-        Parallel.For(0, (count + chunk - 1) / chunk, c =>
+        var chunks = (count + chunk - 1) / chunk;
+        // 合成器一次給一格，而且正握著文件鎖：那時不能等 ThreadPool（README 鐵律 1）。整張的效果在鎖外算，用上所有核心
+        if (count <= Tile.Size * Tile.Size) CompositeWorkers.Run(chunks, Apply);
+        else Parallel.For(0, chunks, Apply);
+
+        void Apply(int c)
         {
             var end = Math.Min(count, (c + 1) * chunk);
             for (var i = c * chunk; i < end; i++)
@@ -107,6 +114,6 @@ public sealed record LutAdjustment : IAdjustment
                 }
                 pixels[i] = Premul(Clamp255(nb), Clamp255(ng), Clamp255(nr), a);
             }
-        });
+        }
     }
 }

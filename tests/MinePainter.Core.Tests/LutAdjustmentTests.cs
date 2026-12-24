@@ -68,6 +68,51 @@ public class LutAdjustmentTests : IDisposable
     }
 
     [Fact]
+    public void 解析cube_輸入範圍不是0到1_先對應過去()
+    {
+        var lut = Lut3D.ParseCube(SwapCube.Replace("DOMAIN_MAX 1 1 1", "DOMAIN_MAX 2 2 2"), "x");
+        lut.Lookup(255, 0, 0, out var r, out var g, out var b);
+        Assert.Equal((0, 0), (r, g));
+        Assert.InRange(b, 127, 128); // 輸入 1.0 只到這張表的一半
+    }
+
+    /// <summary>查表是三個通道放在同一個向量裡一起算；與照定義一個通道一個通道內插的要逐值相同。</summary>
+    [Fact]
+    public void 查表_與照定義逐通道內插相同()
+    {
+        const int n = 9;
+        var random = new Random(3);
+        var lut = new Lut3D(n, [.. Enumerable.Range(0, n * n * n * 3).Select(_ => random.NextSingle())], "亂數");
+        for (var i = 0; i < 20_000; i++)
+        {
+            var rgb = new int[3];
+            for (var axis = 0; axis < 3; axis++) rgb[axis] = i < 8 ? (i >> axis & 1) * 255 : random.Next(256); // 先走八個角
+            lut.Lookup(rgb[0], rgb[1], rgb[2], out var r, out var g, out var b);
+            Assert.Equal((Expected(0), Expected(1), Expected(2)), (r, g, b));
+
+            int Expected(int channel)
+            {
+                var cell = new int[3];
+                var t = new float[3];
+                for (var axis = 0; axis < 3; axis++)
+                {
+                    var position = rgb[axis] * ((n - 1) / 255f);
+                    cell[axis] = Math.Min((int)position, n - 2);
+                    t[axis] = position - cell[axis];
+                }
+                return (int)(Mix(AlongG(0), AlongG(1), t[2]) * 255f + 0.5f);
+
+                float AlongG(int db) => Mix(AlongR(0, db), AlongR(1, db), t[1]);
+                float AlongR(int dg, int db) => Mix(Point(0, dg, db), Point(1, dg, db), t[0]);
+                float Point(int dr, int dg, int db) =>
+                    lut.Data[(((cell[2] + db) * n + cell[1] + dg) * n + cell[0] + dr) * 3 + channel];
+            }
+        }
+
+        static float Mix(float low, float high, float t) => low + (high - low) * t;
+    }
+
+    [Fact]
     public void 解析cube_格式錯誤要丟例外()
     {
         Assert.Throws<InvalidDataException>(() => Lut3D.ParseCube("不是 cube", "x"));
@@ -109,6 +154,26 @@ public class LutAdjustmentTests : IDisposable
         Unpremul(px3[0], out b, out _, out r, out _);
         Assert.InRange(b, 95, 105);
         Assert.InRange(r, 95, 105);
+    }
+
+    /// <summary>一格（合成器，握著文件鎖）與整張（效果，在鎖外）分工的方式不同，哪一段都不能漏。</summary>
+    [Fact]
+    public void 逐像素_一格一格套與整張一次套相同()
+    {
+        const int cell = Tile.Size * Tile.Size;
+        var random = new Random(9);
+        var pixels = new uint[cell * 2 + 123];
+        for (var i = 0; i < pixels.Length; i++) pixels[i] = 0xFF000000u | (uint)random.Next(1 << 24);
+        var adj = new LutAdjustment().WithCube(SwapCube);
+
+        var whole = (uint[])pixels.Clone();
+        adj.ApplyPixels(whole, whole.Length);
+        for (var at = 0; at < pixels.Length; at += cell)
+        {
+            var part = pixels.AsSpan(at, Math.Min(cell, pixels.Length - at)).ToArray();
+            adj.ApplyPixels(part, part.Length);
+            Assert.True(part.AsSpan().SequenceEqual(whole.AsSpan(at, part.Length)), $"第 {at / cell} 格與整張算的不同");
+        }
     }
 
     [Fact]
@@ -183,6 +248,16 @@ public class LutAdjustmentTests : IDisposable
         Assert.Equal("紅藍對調", a.LutName);
         var p = Assert.IsType<LutAdjustment>(Assert.IsType<AdjustmentLayer>(loaded.Root.Children[2]).Adjustment);
         Assert.Equal(1, p.Preset);
+    }
+
+    [Fact]
+    public void 縮放過的複本_自訂LUT還是那張表()
+    {
+        using var doc = ImageCodec.CreateBlankDocument(64, 64, new SKColor(255, 0, 0));
+        lock (doc.SyncRoot) doc.Root.Add(new AdjustmentLayer(new LutAdjustment().WithCube(SwapCube)));
+        using var scaled = Documents.OutputRender.CloneScaled(doc, 128, 128); // 快速模式的輸出、開檔轉模式都走這裡
+        var lut = Assert.IsType<LutAdjustment>(Assert.IsType<AdjustmentLayer>(scaled.Root.Children[1]).Adjustment);
+        Assert.Equal("紅藍對調", lut.LutName);
     }
 
     [Fact]
