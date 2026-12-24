@@ -118,6 +118,73 @@ public class EffectPlacementTests
         }
     }
 
+    /// <summary>碰到畫布邊的可能是前一道效果長出去的外框，不是內容自己：搬開了一樣要重算，不然那兩側永遠沒有光暈。</summary>
+    [Fact]
+    public void 只有外框碰到畫布邊_搬開了後面的效果也照新位置算()
+    {
+        foreach (var effect in new IEffect[] { new InnerGlowEffect { Size = 30 }, new ObjectFeatherEffect { Radius = 30 } })
+        {
+            using var session = Open(800, 600);
+            var doc = session.Document;
+            var layer = LayerOf(session);
+            lock (doc.SyncRoot)
+            {
+                layer.Offset = new SKPointI(10, 10);
+                layer.Surface.Fill(SKRectI.Create(200, 120), SKColors.SteelBlue);
+                layer.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 20 }), LayerEffect.Create(effect)]);
+            }
+            LayerEffectRenderer.RenderLayerNow(doc, layer);
+            lock (doc.SyncRoot) layer.MoveTo(new SKPointI(300, 200), []);
+            LayerEffectRenderer.RenderLayerNow(doc, layer);
+            var view = OnLayer(layer, doc.Bounds);
+            PixelProbe.Equal(EffectReference.FromScratch(layer, view), LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, view));
+        }
+    }
+
+    /// <summary>
+    /// 藏起一層、改不透明度、去背只標了畫布那麼大：伸出畫布的那一截不一起算的話，
+    /// 整組、整層拖進來，看到的還是以前的樣子。
+    /// </summary>
+    [Fact]
+    public void 整個換過樣子_伸出畫布的那一截也要重算()
+    {
+        using var session = Open(400, 300);
+        var doc = session.Document;
+        var (group, small, big) = (new GroupLayer(), new RasterLayer(), new RasterLayer());
+        var outline = LayerEffect.Create(new ObjectOutlineEffect { Width = 6 });
+        lock (doc.SyncRoot)
+        {
+            doc.Root.Add(group);
+            group.Add(big);
+            group.Add(small);
+            small.Surface.Fill(new SKRectI(100, 100, 200, 200), SKColors.Orange);
+            big.Surface.Fill(new SKRectI(-60, -60, 460, 360), SKColors.SteelBlue);
+            big.SetEffects([outline]);
+            group.SetEffects([outline]);
+        }
+        LayerEffectRenderer.RenderAllNow(doc);
+
+        LayerCommands.SetVisible(doc, session.History, big, false);
+        SameAsAfresh(group);
+        LayerCommands.SetVisible(doc, session.History, big, true);
+        lock (doc.SyncRoot)
+        {
+            big.Surface.Fill(new SKRectI(-60, -60, 460, 360), SKColors.Crimson);
+            big.InvalidateAll();
+        }
+        SameAsAfresh(big);
+
+        void SameAsAfresh(LayerNode node)
+        {
+            var around = new SKRectI(-100, -100, 500, 400);
+            LayerEffectRenderer.RenderAllNow(doc);
+            var shown = LayerEffectRenderer.ReadPixels(node.FxCache.Surface, around);
+            lock (doc.SyncRoot) node.FxCache.MarkAllDirty();
+            LayerEffectRenderer.RenderAllNow(doc);
+            PixelProbe.Equal(LayerEffectRenderer.ReadPixels(node.FxCache.Surface, around), shown);
+        }
+    }
+
     /// <summary>搬到畫布邊、又馬上畫了一筆：先補那一小塊的話，不能把「邊換了地方」給忘了。</summary>
     [Fact]
     public void 剛搬到畫布邊就畫一筆_貼著的那一側也補得到()

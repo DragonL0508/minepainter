@@ -324,14 +324,15 @@ public static partial class LayerEffectRenderer
     }
 
     /// <summary>
-    /// 圖層搬過，而且搬之前或之後內容碰到畫布的邊：放過畫布邊的效果（<see cref="IEffect.SparesCanvasEdge"/>），
-    /// 邊上那幾格要換樣子了。內容框是 tile 粒度的，寧可多算一次。
+    /// 圖層搬過，而且搬之前或之後碰到畫布的邊：放過畫布邊的效果（<see cref="IEffect.SparesCanvasEdge"/>），
+    /// 邊上那幾格要換樣子了。碰到的可能是前一道效果長出去的外框、陰影，不只內容自己；框抓大一點，寧可多算一次。
     /// </summary>
     private static bool ReachedCanvasEdge(LayerNode layer, SKRectI canvas)
     {
         var cache = layer.FxCache;
         if (canvas == cache.LastCanvas || !cache.Stack.Any(e => e.Effect.SparesCanvasEdge)) return false;
         var content = ContentRegion(layer);
+        if (!content.IsEmpty) content = LayerEffectCache.Inflated(content, TotalMargin(layer));
         return !LayerEffectCache.Inflated(cache.LastCanvas, -1).Contains(content) ||
                !LayerEffectCache.Inflated(canvas, -1).Contains(content);
     }
@@ -402,7 +403,10 @@ public static partial class LayerEffectRenderer
 
         // 上次裁掉一部分、這次整份都要：以前沒算的那些從來沒有人標髒過，得整層補齊。畫布的邊換了地方也一樣
         job.TakenAll |= (wasClipped && !cache.LastClipped) || edgeMoved;
-        job.Full = job.TakenAll || !job.Local || job.Restacked || cache.Shift != SKPointI.Empty || region.IsEmpty;
+        // 整張畫布都髒了＝整個換過樣子（藏起一層、改不透明度、去背……），標的人只知道畫布多大：
+        // 伸出畫布的那一截不一起算的話，整組、整層搬進來看到的還是以前的
+        job.Full = job.TakenAll || !job.Local || job.Restacked || cache.Shift != SKPointI.Empty || region.IsEmpty ||
+                   job.Taken.Contains(canvas);
         if (job.Full)
         {
             job.Write = region;
