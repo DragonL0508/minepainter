@@ -231,6 +231,28 @@ public class EffectPreviewFrameTests
         Assert.Equal(new[] { (uint)SKColors.Lime, (uint)SKColors.Red }, Settled(stage, session, viewport).Distinct().Order());
     }
 
+    /// <summary>改內容的代理畫原寸的，檢視卻是縮小的：貼圖一塊蓋好幾格，代理的邊落在貼圖中間，不能漏出底下的東西。</summary>
+    [Theory]
+    [InlineData(.3)]
+    [InlineData(.2)]
+    public void 縮小檢視時改一小塊_看不出代理的邊(double scale)
+    {
+        using var session = FrameStage.Open(ImageCodec.CreateBlankDocument(3400, 2600, SKColors.White));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        Restack(layer, Fx(new ObjectFillEffect { Color = SKColors.Lime }));
+        LayerEffectRenderer.RenderLayerNow(doc, layer);
+        using var stage = new FrameStage();
+        var viewport = new ViewportTransform(scale, -30.25, -20.25);
+        AssertFilled(SKColors.Lime, stage.Frame(session, viewport));
+
+        layer.Invalidate(new SKRectI(620, 620, 640, 640));
+        layer.FxCache.Speed = (15, 0); // 別讓跑測試的機器快慢決定畫多清楚
+        Assert.True(LayerEffectRenderer.RenderProxy(doc, doc.Bounds, GpuLayerRenderer.LodLevelFor(scale)));
+        Assert.Equal((0, new SKRectI(512, 512, 768, 768)), (layer.FxCache.Proxy!.Level, layer.FxCache.Proxy.Window));
+        AssertFilled(SKColors.Lime, stage.Frame(session, viewport));
+    }
+
     // ---- 對話框 ----
 
     private sealed class SlowTarget : IEffectPreviewTarget

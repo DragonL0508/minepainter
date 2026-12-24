@@ -32,7 +32,7 @@ public sealed record ObjectFeatherEffect : IEffect
     public string Category => "物件";
 
     /// <summary>距離場要看到削去＋柔邊之外一點才算得準；輸出不會長出去。</summary>
-    public int SourceMargin => Math.Clamp(Radius, 1, 100) + Math.Clamp(Softness, 0, 50) + 2;
+    public int SourceMargin => Math.Clamp(Radius, 0, 100) + Math.Clamp(Softness, 0, 50) + 2;
     public int OutputMargin => 0;
 
     private static readonly ParamDef[] Params =
@@ -51,7 +51,7 @@ public sealed record ObjectFeatherEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var erode = (float)Math.Clamp(Radius, 1, 100);
+        var erode = (float)Math.Clamp(Radius, 0, 100); // 滑桿最少 1；縮小了算預覽時會縮到 0，還削一格的話細線整條不見
         var soft = (float)Math.Clamp(Softness, 0, 50);
         var pad = SourceMargin;
         var w = ctx.Width + pad * 2;

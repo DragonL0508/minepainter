@@ -153,17 +153,25 @@ public static partial class LayerEffectRenderer
         return true;
     }
 
+    /// <summary>
+    /// 縮小 2^<paramref name="level"/> 倍來算時的參數。整數的長度四捨五入，而且縮得到 0：
+    /// 1 像素的外框縮四倍還畫 1 像素的話，看起來是四倍粗。
+    /// </summary>
+    private static IEffect Shrunk(IEffect effect, int level)
+    {
+        var small = ScaleRules.ScaleLengths(effect, 1.0 / (1 << level), (slider, value) => slider.Decimals > 0
+            ? value
+            : Math.Max(Math.Min(slider.Min, 0), Math.Round(value, MidpointRounding.AwayFromZero)));
+        return effect is ObjectShadowEffect shadow
+            ? ((ObjectShadowEffect)small) with { ExtrudeAlong = (shadow.OffsetX, shadow.OffsetY) }
+            : small;
+    }
+
     private static (EffectJob, EffectProxy) BuildProxyLocked(Document doc, RasterLayer layer, SKRectI part, int level,
         CancellationToken ct)
     {
         var cache = layer.FxCache;
-        // 整數的長度四捨五入，而且縮得到 0：1 像素的外框縮四倍還畫 1 像素的話，看起來是四倍粗
-        var effects = level == 0 ? cache.Stack : cache.Stack.Select(e => e with
-        {
-            Effect = ScaleRules.ScaleLengths(e.Effect, 1.0 / (1 << level), (slider, value) => slider.Decimals > 0
-                ? value
-                : Math.Max(Math.Min(slider.Min, 0), Math.Round(value, MidpointRounding.AwayFromZero))),
-        }).ToList();
+        var effects = level == 0 ? cache.Stack : cache.Stack.Select(e => e with { Effect = Shrunk(e.Effect, level) }).ToList();
         // 進位到 16 的倍數：拖滑桿時前後幾步要的暫存才會一樣大，撿得回上一張用過的（ScratchArrays）。
         // 多出來那一圈是透明的，不影響結果；只有這三個看得出範圍到哪裡（雲朵連透明的地方都畫，
         // 圓盤模糊碰到邊就少算幾格），原寸時要跟正式的一樣大

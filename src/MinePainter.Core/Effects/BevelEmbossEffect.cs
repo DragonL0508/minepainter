@@ -77,6 +77,7 @@ public sealed record BevelEmbossEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
+        if (Size < 1) { ctx.CopySrcToDst(); return; } // 滑桿最少 1；縮小了算預覽時會縮到 0，照 1 畫就粗了好幾倍
         var size = ClampedSize;
         var soften = ClampedSoften;
         var pad = size + soften * 2 + 2;

@@ -24,6 +24,9 @@ public sealed record ObjectShadowEffect : IEffect
     /// 與傾斜、漸層的同名選項是同一件事（見 <see cref="EffectContext.ContentRotation"/>）。</summary>
     public bool RelativeToObject { get; init; } = true;
 
+    /// <summary>厚度往哪邊擠；null＝沿著位移。縮小了算預覽時位移捨入過，(1,2) 縮一半變成 (1,1)，方向要照原本的。</summary>
+    internal (int X, int Y)? ExtrudeAlong { get; init; }
+
     public string Name => "陰影";
     public string Category => "物件";
 
@@ -60,8 +63,9 @@ public sealed record ObjectShadowEffect : IEffect
     {
         // 位移方向跟著物件轉：厚度是沿位移方向擠出的，所以擠出方向也一起跟著轉
         var (ox, oy) = ctx.FollowedOffset(OffsetX, OffsetY, RelativeToObject);
+        (float, float)? along = ExtrudeAlong is { } to ? ctx.FollowedOffset(to.X, to.Y, RelativeToObject) : null;
         var shadow = ShadowMask(ctx, (int)MathF.Round(ox), (int)MathF.Round(oy), 0, Blur,
-            Color, Opacity / 100f, Thickness);
+            Color, Opacity / 100f, Thickness, along);
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -75,13 +79,14 @@ public sealed record ObjectShadowEffect : IEffect
     /// <summary>
     /// 來源 alpha → 位移、擠出（thickness：沿位移方向每 px 疊一次輪廓）、外擴（spread，方形近似）、模糊、上色（Src 大小）。
     /// </summary>
-    internal static uint[] ShadowMask(EffectContext ctx, int offsetX, int offsetY, int spread, int blur, SKColor color, float opacity, int thickness = 0)
+    internal static uint[] ShadowMask(EffectContext ctx, int offsetX, int offsetY, int spread, int blur, SKColor color, float opacity,
+        int thickness = 0, (float X, float Y)? along = null)
     {
         var w = ctx.SrcWidth;
         var h = ctx.SrcHeight;
         var alpha = ScratchArrays.Rent<byte>(w * h);
         var src = ctx.Src;
-        var offsets = ExtrusionOffsets(offsetX, offsetY, thickness);
+        var offsets = ExtrusionOffsets(offsetX, offsetY, thickness, along);
         var options = BackgroundCores.Options(ctx.Cancellation);
         // 每列只由一條執行緒寫（取最大值與位移的順序無關）：厚度大時是幾十趟整片掃描，單執行緒會卡
         Parallel.For(0, h, options, y =>
@@ -147,14 +152,15 @@ public sealed record ObjectShadowEffect : IEffect
     }
 
     /// <summary>
-    /// 擠出用的位移清單：從 (offsetX, offsetY) 起，沿位移方向每 1px 一步、共 thickness 步（去重）。
+    /// 擠出用的位移清單：從 (offsetX, offsetY) 起，沿位移方向（或 <paramref name="along"/>）每 1px 一步、共 thickness 步（去重）。
     /// 位移為零時沿右下 45° 擠出，厚度才不會沒地方長。
     /// </summary>
-    internal static IReadOnlyList<(int X, int Y)> ExtrusionOffsets(int offsetX, int offsetY, int thickness)
+    internal static IReadOnlyList<(int X, int Y)> ExtrusionOffsets(int offsetX, int offsetY, int thickness,
+        (float X, float Y)? along = null)
     {
         var list = new List<(int, int)> { (offsetX, offsetY) };
         if (thickness <= 0) return list;
-        float dx = offsetX, dy = offsetY;
+        var (dx, dy) = along ?? (offsetX, offsetY);
         var len = MathF.Sqrt(dx * dx + dy * dy);
         if (len < 0.5f) { dx = 1; dy = 1; len = MathF.Sqrt(2); }
         dx /= len; dy /= len;

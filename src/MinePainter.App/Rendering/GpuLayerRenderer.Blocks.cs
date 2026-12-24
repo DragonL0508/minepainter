@@ -326,7 +326,12 @@ public sealed unsafe partial class GpuLayerRenderer
     // ---- 畫（鎖外）----
 
     /// <summary>把一張 tile 表面畫上去（只畫看得到的那幾塊）。</summary>
-    private void DrawSurface(SKCanvas canvas, BlockSet set, float opacity = 1f, BlendMode blend = BlendMode.Normal)
+    /// <param name="within">
+    /// 這張表面只管這一塊（格線對齊），以外沒有內容。縮小檢視時一塊貼圖蓋好幾格，它的邊會落在貼圖中間：
+    /// 不說的話，邊上那排會混到外面的透明，底下就漏出一條細線。
+    /// </param>
+    private void DrawSurface(SKCanvas canvas, BlockSet set, float opacity = 1f, BlendMode blend = BlendMode.Normal,
+        SKRectI? within = null)
     {
         using var paint = new SKPaint
         {
@@ -335,7 +340,8 @@ public sealed unsafe partial class GpuLayerRenderer
             // 縮小過的貼上去大約是 1:1（0.5～1 倍），不是整倍時靠雙線性把鋸齒吃掉
             FilterQuality = set.Level + set.Shrink > 0 ? SKFilterQuality.Low : SKFilterQuality.None,
         };
-        DrawBlocks(canvas, set, new SKPoint(set.Offset.X, set.Offset.Y), Tile.Size << (set.Level + set.Shrink), _docBounds, paint);
+        DrawBlocks(canvas, set, new SKPoint(set.Offset.X, set.Offset.Y), Tile.Size << (set.Level + set.Shrink),
+            within is { } window ? SKRectI.Intersect(window, _docBounds) : _docBounds, paint);
     }
 
     /// <summary>

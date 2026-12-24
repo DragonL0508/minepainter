@@ -202,7 +202,8 @@ public sealed record MotionBlurEffect : IEffect
         var dx = MathF.Cos(rad);
         var dy = -MathF.Sin(rad);
         var n = Math.Max(2, Distance);
-        var start = Centered ? -(Distance - 1) / 2f : 0f;
+        var reach = Math.Max(0, Distance - 1); // 距離 1 就是沒動；縮小了算預覽時還會縮到 0
+        var start = Centered ? -reach / 2f : 0f;
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -210,7 +211,7 @@ public sealed record MotionBlurEffect : IEffect
                 long sb = 0, sg = 0, sr = 0, sa = 0;
                 for (var i = 0; i < n; i++)
                 {
-                    var t = start + i * (Distance - 1f) / (n - 1);
+                    var t = start + i * (float)reach / (n - 1);
                     var p = ctx.SrcBilinearClamp(x + 0.5f + dx * t, y + 0.5f + dy * t);
                     sb += B(p); sg += G(p); sr += R(p); sa += A(p);
                 }
@@ -374,7 +375,7 @@ public sealed record SurfaceBlurEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var r = Math.Clamp(Radius, 1, 100);
+        var r = Math.Clamp(Radius, 0, 100); // 滑桿最少 1；縮小了算預覽時會縮到 0
         var step = Math.Max(1, (int)Math.Ceiling(r / 12.0)); // 大半徑時抽樣，保持可互動
         var thr = Threshold * 2.55f;
         var r2 = r * r;

@@ -195,7 +195,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
             DrawPixelsAndElements(canvas, layer);
             DrawLanded(canvas, layer, Missing.Pixels);
             canvas.Restore();
-            DrawSurface(canvas, proxy);
+            DrawSurface(canvas, proxy, within: layer.Window);
             canvas.Save();
             canvas.ClipRect(layer.Window);
             DrawLanded(canvas, layer, Missing.Proxy);
