@@ -62,6 +62,9 @@ public partial class MainWindow : Window
 
     public MainWindow(string? initialFile)
     {
+        // 從檔案總管點開的檔案：啟動畫面還在就先讀，視窗一出來圖就在
+        if (File.Exists(initialFile)) _initialLoad = Task.Run(() => LoadDocument(initialFile));
+        _initialFile = initialFile;
         InitializeComponent();
 
         // 預設最大化（使用者上次是視窗模式就沿用）；要在 Show 之前設好，
@@ -176,7 +179,6 @@ public partial class MainWindow : Window
         Activated += (_, _) => EnsurePanelsVisible(); // 從最小化／別的程式切回來時對齊一次
         Activated += (_, _) => Task.Run(Platform.ClipboardImage.Own); // 別的程式換掉了剪貼簿，就不必再留著我們複製的那份像素
 
-        _initialFile = initialFile;
         Opened += (_, _) =>
         {
             Services.StartupSounds.MainWindowShown();
@@ -516,6 +518,7 @@ public partial class MainWindow : Window
     }
 
     private readonly string? _initialFile;
+    private readonly Task<LoadedFile>? _initialLoad;
     private bool _prepared;
 
     /// <summary>MINEPAINTER_DEBUG_OFFSCREEN 驗證模式：視窗被硬搬到螢幕外，配置不該存回設定。</summary>
@@ -541,8 +544,8 @@ public partial class MainWindow : Window
             panel.Arrange(new Rect(panel.DesiredSize));
         }
 
-        if (_initialFile != null && File.Exists(_initialFile))
-            Services.WindowStartup.WhenShown(this, () => _ = OpenFileAsync(_initialFile));
+        if (_initialLoad != null)
+            Services.WindowStartup.WhenShown(this, () => _ = OpenFileAsync(_initialFile!, _initialLoad));
         else
             SetDocument(ImageCodec.CreateBlankDocument(1920, 1080, SKColors.White));
     }

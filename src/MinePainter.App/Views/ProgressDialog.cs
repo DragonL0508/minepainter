@@ -36,6 +36,8 @@ public sealed class ProgressDialog : ModalDialog
         _bar.Value = Math.Clamp(value, 0, 1);
     }
 
+    protected override bool FadesOut => false; // 做完就該看到結果，不陪它淡出
+
     /// <summary>工作完成（成功或失敗都要呼叫），關掉對話框讓 ShowDialog 返回。</summary>
     public void Finish()
     {

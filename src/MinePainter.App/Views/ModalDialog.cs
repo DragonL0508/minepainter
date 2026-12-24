@@ -198,13 +198,16 @@ public abstract class ModalDialog : Window
         WindowAnimator.PlayIn(_root);
     }
 
+    /// <summary>關掉時要不要播退場動畫。</summary>
+    protected virtual bool FadesOut => true;
+
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
 
         // 同 LayerPropertiesWindow：只在使用者關窗時播退場動畫；
         // 主視窗/應用程式關閉時直接放行，否則會中止整個關閉流程。
-        if (_closing || WindowAnimator.IsShuttingDown ||
+        if (_closing || !FadesOut || WindowAnimator.IsShuttingDown ||
             e.CloseReason != WindowCloseReason.WindowClosing)
         {
             return;

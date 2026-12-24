@@ -68,4 +68,29 @@ public class ProgressDialogTests
         Assert.Empty(during);
         Assert.Equal(all, after);
     }
+
+    /// <summary>等它淡出的話，每個背景作業做完都要平白多等 0.1 秒才看得到結果。</summary>
+    [AvaloniaFact]
+    public async Task 做完進度視窗當場就關()
+    {
+        var owner = new Window();
+        owner.Show();
+        using var gate = new ManualResetEventSlim();
+        var job = ProgressDialog.RunAsync(owner, "背景作業", _ => gate.Wait());
+        var closed = false;
+        try
+        {
+            for (var i = 0; i < 1000 && owner.OwnedWindows.Count == 0; i++) await Task.Delay(10);
+            var dialog = (ProgressDialog)owner.OwnedWindows.Single();
+            dialog.Finish();
+            closed = !dialog.IsVisible;
+        }
+        finally
+        {
+            gate.Set(); // 先收工再斷言，理由同上
+            await job;
+            owner.Close();
+        }
+        Assert.True(closed);
+    }
 }

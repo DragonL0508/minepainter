@@ -81,13 +81,15 @@ public partial class MainWindow
     }
 
     /// <summary>開一個檔成為新分頁。失敗以 toast 回報、不丟例外，呼叫端可以不等它。</summary>
-    private async Task OpenFileAsync(string path)
+    /// <param name="loading">已經先開始讀了的話，等它就好。</param>
+    private async Task OpenFileAsync(string path, Task<LoadedFile>? loading = null)
     {
         await _openGate.WaitAsync();
         try
         {
             var name = Path.GetFileName(path);
-            var (loaded, kind, warnings) = await InBackgroundAsync("開啟檔案", () => LoadDocument(path));
+            var (loaded, kind, warnings) = await InBackgroundAsync("開啟檔案",
+                () => loading != null ? loading.GetAwaiter().GetResult() : LoadDocument(path));
             var doc = kind switch
             {
                 FileKind.Project => await AskFastModeOnOpen(loaded, "這份專案"),
@@ -122,13 +124,15 @@ public partial class MainWindow
         }
     }
 
+    private sealed record LoadedFile(Core.Documents.Document Doc, FileKind Kind, IReadOnlyList<string> Warnings);
+
     /// <summary>認格式也在背景做：雲端資料夾裡還沒下載的檔案，光是打開就要等它下載完。</summary>
-    private static (Core.Documents.Document Doc, FileKind Kind, IReadOnlyList<string> Warnings) LoadDocument(string path)
+    private static LoadedFile LoadDocument(string path)
     {
-        if (HasExtension(path, [".mpp"])) return (MppFormat.Load(path), FileKind.Project, []);
-        if (PdnFormat.IsPdnFile(path)) return (PdnFormat.Load(path, out var fromPdn), FileKind.PaintDotNet, fromPdn);
-        if (PsdFormat.IsPsdFile(path)) return (PsdFormat.Load(path, out var fromPsd), FileKind.Photoshop, fromPsd);
-        return (ImageCodec.LoadAsDocument(path), FileKind.Image, []);
+        if (HasExtension(path, [".mpp"])) return new(MppFormat.Load(path), FileKind.Project, []);
+        if (PdnFormat.IsPdnFile(path)) return new(PdnFormat.Load(path, out var fromPdn), FileKind.PaintDotNet, fromPdn);
+        if (PsdFormat.IsPsdFile(path)) return new(PsdFormat.Load(path, out var fromPsd), FileKind.Photoshop, fromPsd);
+        return new(ImageCodec.LoadAsDocument(path), FileKind.Image, []);
     }
 
     /// <summary>
