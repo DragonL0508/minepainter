@@ -128,6 +128,38 @@ public class TransformTextGestureTests
         }
     }
 
+    /// <summary>連續調好幾次大小：每次抓起來都等上一次的效果算完的話，頭一下就要卡好幾百毫秒。</summary>
+    [Fact]
+    public void 剛放開又抓起來_接著用原本的快照_不等效果算完()
+    {
+        var (doc, layer, _) = NewTextDoc(withGlow: true);
+        using (doc)
+        using (var transform = TransformSession.Begin(doc, layer, out _)!)
+        {
+            transform.BeginGesturePreview(live: true);
+            var snapshot = transform.Overlay!.Items[0].Image;
+            Turn(30f);
+            transform.EndGesture();
+            Assert.False(layer.FxCache.UpToDate, "前提：效果還沒追上");
+
+            transform.BeginGesturePreview(live: true);
+            Assert.True(transform.GestureActive);
+            Assert.False(transform.HasLanded);
+            Assert.False(layer.FxCache.UpToDate, "在介面執行緒上把整串效果算完了");
+            Turn(50f);
+            Assert.Same(snapshot, transform.Overlay!.Items[0].Image);
+            Assert.Equal(30f, ((TextElement)layer.Elements[0]).Rotation, 2); // 手勢中原件不動
+            transform.EndGesture();
+            Assert.Equal(50f, ((TextElement)layer.Elements[0]).Rotation, 2);
+
+            void Turn(float degrees)
+            {
+                transform.RotationDeg = degrees;
+                transform.Apply(preview: true);
+            }
+        }
+    }
+
     [Fact]
     public void 先移動再開始手勢_快照不會被同一段位移套第二次()
     {

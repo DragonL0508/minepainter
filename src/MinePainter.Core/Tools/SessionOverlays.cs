@@ -144,7 +144,7 @@ internal sealed class SessionOverlays(EditorSession session)
         {
             // 帶效果拖曳：物件單獨跑一遍這層的效果堆疊（外框／陰影／漸層跟著走）。
             // 快取剛好蓋得到就直接裁一塊（省下重跑一遍）。
-            var cached = TryReadEffectCache(layer, element, bounds);
+            var cached = TryReadEffectCache(layer, bounds);
             OverlayReusedCache = cached != null;
             image = ImageFrom(cached ?? LayerEffectRenderer.RenderElementPreview(layer, element, out _), bounds);
         }
@@ -208,14 +208,14 @@ internal sealed class SessionOverlays(EditorSession session)
     }
 
     /// <summary>
-    /// 從效果快取裁出這個物件那一塊（圖層座標 → doc 座標）。
-    /// 快取不是最新的、或這層還有別的物件（裁出來會夾帶到）就回 null，交給完整重算那條路。
+    /// 從算好的效果裁出這個物件那一塊（圖層座標 → doc 座標）。
+    /// 沒有最新的可以裁、或這層還有別的物件（裁出來會夾帶到）就回 null，交給完整重算那條路。
     /// </summary>
-    private static uint[]? TryReadEffectCache(RasterLayer layer, Vectors.VectorElement element, SKRectI docRect)
+    private static uint[]? TryReadEffectCache(RasterLayer layer, SKRectI docRect)
     {
-        if (!layer.FxCache.UpToDate || layer.Elements.Count != 1 || layer.Surface.Tiles.Count != 0) return null;
+        if (layer.Elements.Count != 1 || layer.Surface.Tiles.Count != 0) return null;
 
-
+        var cache = layer.FxCache;
         var layerRect = new SKRectI(
             docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
             docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
@@ -229,9 +229,13 @@ internal sealed class SessionOverlays(EditorSession session)
         // 判斷時把餘裕還回去：真正要問的是「效果算過的那塊蓋不蓋得到物件」。
         var wanted = layerRect;
         wanted.Inflate(-Slack, -Slack);
-        if (layer.FxCache.LastClipped || !layer.FxCache.LastRegion.Contains(wanted)) return null;
+        if (cache.UpToDate)
+            return cache.LastClipped || !cache.LastRegion.Contains(wanted) ? null : LayerEffectRenderer.ReadPixels(cache.Surface, layerRect);
 
-        return LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, layerRect);
+        // 剛打完字就按下去，正式的還在算：原寸的預覽跟它一模一樣
+        return cache.HasCurrentProxy && cache.Proxy is { Level: 0 } proxy && proxy.Window.Contains(wanted)
+            ? LayerEffectRenderer.ReadPixels(proxy.Surface, layerRect)
+            : null;
     }
 
     public void MoveElementOverlay(float dx, float dy)

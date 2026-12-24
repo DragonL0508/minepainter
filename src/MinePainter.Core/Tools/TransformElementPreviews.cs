@@ -129,6 +129,9 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
         }
     }
 
+    /// <summary>放開過的快照還頂在畫面上就又抓起來：接著由它代表原件。</summary>
+    internal void Refreeze() => Frozen = _items.Exists(i => i.ElementPreview != null);
+
     /// <summary>收掉物件快照（合成器已追上，或 session 結束）。</summary>
     internal void Release(Compositor? compositor, bool overlayEverPublished)
     {

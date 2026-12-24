@@ -50,6 +50,28 @@ public class ElementOverlayCostTests
     }
 
     [Fact]
+    public void 剛打完字就按下去_沿用原寸的預覽()
+    {
+        // 正式的效果還在背景算。預覽是原寸的就跟它逐像素相同，不必在介面執行緒上再算一次
+        var (session, layer, element) = NewText(LayerEffect.Create(new ObjectOutlineEffect { Width = 6 }));
+        session.Compositor.StopRendering();
+        var doc = session.Document;
+        LayerEffectRenderer.RenderAllNow(doc);
+        var typed = element with { Text = "字字" };
+        lock (doc.SyncRoot) layer.ReplaceElement(typed);
+        layer.FxCache.Speed = (15, 0); // 別讓跑測試的機器快慢決定畫多清楚
+        Assert.True(LayerEffectRenderer.RenderProxy(doc, doc.Bounds, 0));
+
+        lock (doc.SyncRoot) session.BeginElementOverlayLocked(layer, typed);
+
+        Assert.True(session.OverlayReusedCache, "預覽明明就在，還是把整個物件重算了一遍");
+        var overlay = session.ElementOverlay!;
+        var recomputed = LayerEffectRenderer.RenderElementPreview(layer, typed, out var bounds);
+        Assert.Equal(bounds, overlay.Bounds);
+        PixelProbe.Equal(recomputed, PixelProbe.Read(overlay.Image!), 1);
+    }
+
+    [Fact]
     public void 剛落地的殘影要能被下一趟手勢接手()
     {
         // 放開之後效果要在背景重算（0.2–0.3 秒），這扇窗內再按下去，快取不是最新的，

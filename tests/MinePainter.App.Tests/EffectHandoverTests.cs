@@ -89,7 +89,10 @@ public sealed class EffectHandoverTests : IDisposable
     private static void CatchUp(EditorSession session, Background background)
     {
         if (background == Background.預覽到了)
+        {
+            foreach (var layer in session.Document.Descendants()) layer.FxCache.Speed = (15, 0); // 一律畫原寸的，不看機器快慢
             while (LayerEffectRenderer.RenderProxy(session.Document, session.Document.Bounds, 0)) { }
+        }
         if (background == Background.算好了) LayerEffectRenderer.RenderAllNow(session.Document);
     }
 

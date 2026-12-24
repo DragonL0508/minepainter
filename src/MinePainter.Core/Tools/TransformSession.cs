@@ -513,6 +513,14 @@ public sealed partial class TransformSession : IDisposable
             _gestureOverlay = true;
             return;
         }
+        if (_handoverReady && live && !IsMeshMode)
+        {
+            // 落地了、效果還在背景算就又抓起來：覆疊還頂著，接著用。重拍物件快照要等整串效果算完，大字得好幾百毫秒
+            _handoverReady = false;
+            _elementPreviews.Refreeze();
+            _gestureOverlay = true;
+            return;
+        }
 
         if (!live)
         {
