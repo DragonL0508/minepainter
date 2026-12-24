@@ -248,7 +248,7 @@ public sealed class LayerPropertiesWindow : Window
     public void RefreshPreview()
     {
         if (_node.Document == null) return;
-        _preview.Source = Rendering.LayerThumbnail.Render(_session.Document, _node, 176, 132);
+        Rendering.LayerThumbnail.Show(_preview, _session.Document, _node, 176, 132);
     }
 
     public void SyncFromModel()
@@ -277,7 +277,7 @@ public sealed class LayerPropertiesWindow : Window
         }
         _suppress = false;
 
-        _preview.Source = Rendering.LayerThumbnail.Render(_session.Document, _node, 176, 132);
+        RefreshPreview();
         BuildAdjustmentEditor();
         _effects.Refresh();
         BuildDetails();

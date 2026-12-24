@@ -18,9 +18,6 @@ internal sealed class OpenDocument : IDisposable
     // undo 也會讓計數增加，永遠回不去。背景存檔期間又畫了東西，StateId 已經不同，存完自然仍 dirty。
     private long _savedStateId;
 
-    // 縮圖要的是「有沒有動過」，不是「等不等於存檔點」：undo 也算動過，這裡才用計數
-    private int _changeVersion;
-
     // History.Changed 可能在背景執行緒（平面化、調整大小、去背都是背景 Push），CompleteSave 在 UI 執行緒。
     // 「算 dirty → 跟上次通知比 → 記下來」要在同一把鎖裡做，不然兩邊交錯會漏掉一次翻轉，標題的 * 就卡住。
     private readonly object _gate = new();
@@ -35,9 +32,6 @@ internal sealed class OpenDocument : IDisposable
     public string? ImportedName { get; }
 
     public string Name => FilePath != null ? Path.GetFileName(FilePath) : ImportedName ?? "未命名";
-
-    /// <summary>History 累計的變更次數（含 undo/redo）；縮圖用它判斷「有沒有變」。</summary>
-    public int ChangeVersion => Volatile.Read(ref _changeVersion);
 
     public bool IsDirty
     {
@@ -86,7 +80,6 @@ internal sealed class OpenDocument : IDisposable
 
     private void OnHistoryChanged()
     {
-        Interlocked.Increment(ref _changeVersion); // History.Changed 可能來自非 UI 執行緒
         bool flipped;
         lock (_gate)
         {

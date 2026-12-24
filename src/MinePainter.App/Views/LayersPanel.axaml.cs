@@ -73,32 +73,9 @@ public partial class LayersPanel : UserControl
         _drag = new LayerDragController(this);
         BuildActionBar();
 
-        // 效果堆疊在 worker 上算完 → 縮圖要跟著換（縮圖只在 history 變動時重畫，
+        // 效果堆疊在背景算完 → 縮圖要跟著換（縮圖只在 history 變動時更新，
         // 效果剛套上時快取多半還沒算好，不接這條會一直停在沒效果的樣子）
         LayerEffectRenderer.LayerRendered += OnLayerEffectsRendered;
-        _thumbTimer.Tick += (_, _) =>
-        {
-            _thumbTimer.Stop();
-            if (_session == null) return;
-            LayerNode[] pending;
-            lock (_thumbDirty)
-            {
-                pending = _thumbDirty.ToArray();
-                _thumbDirty.Clear();
-            }
-            foreach (var node in pending)
-            {
-                var row = _rows.FirstOrDefault(r => ReferenceEquals(r.Node, node));
-                if (row != null) row.Thumb.Source = LayerThumbnail.Render(_session.Document, node, ThumbWidth, ThumbHeight);
-                // 祖先群組的縮圖也含這層
-                for (var g = node.Parent; g != null; g = g.Parent)
-                {
-                    var groupRow = _rows.FirstOrDefault(r => ReferenceEquals(r.Node, g));
-                    if (groupRow != null) groupRow.Thumb.Source = LayerThumbnail.Render(_session.Document, g, ThumbWidth, ThumbHeight);
-                }
-                if (_propsWindow is { } win && ReferenceEquals(win.Node, node)) win.RefreshPreview();
-            }
-        };
 
         // 拖曳排序：tunnel 才收得到列上（含 ListBoxItem 內部）的指標事件
         LayerList.AddHandler(PointerPressedEvent, _drag.OnListPointerPressed, RoutingStrategies.Tunnel);
@@ -129,26 +106,27 @@ public partial class LayersPanel : UserControl
         _refreshQueued = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            // 排隊期間已經有人明確 Refresh() 過（RunCommand 等）＝列與縮圖都是新的，不必整份再畫一次
-            //（50 層的文件光縮圖就二十幾毫秒）；屬性視窗照舊再同步一次，時序不變
+            // 排隊期間已經有人明確 Refresh() 過（RunCommand 等）＝列都是新的，不必整份再走一次；
+            // 屬性視窗照舊再同步一次，時序不變
             if (_refreshQueued) Refresh();
             else _propsWindow?.SyncFromModel();
         });
     }
 
-    private readonly HashSet<LayerNode> _thumbDirty = new();
-    private readonly Avalonia.Threading.DispatcherTimer _thumbTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
-
-    /// <summary>worker 執行緒：記下哪層算完，UI 端節流 120ms 一次重畫縮圖（連續繪畫時每步都會觸發）。</summary>
+    /// <summary>背景執行緒：某層的效果算完了。祖先群組與屬性視窗的縮圖也含這層，所以整排都問一次，內容沒變的不會重畫。</summary>
     private void OnLayerEffectsRendered(LayerNode layer)
     {
-        if (_session == null || layer.Document != _session.Document) return;
-        lock (_thumbDirty) _thumbDirty.Add(layer);
+        if (_session is not { } session || layer.Document != session.Document) return;
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            if (!_thumbTimer.IsEnabled) _thumbTimer.Start();
+            if (!ReferenceEquals(session, _session)) return;
+            foreach (var row in _rows) ShowThumbnail(row, session);
+            _propsWindow?.RefreshPreview();
         });
     }
+
+    private static void ShowThumbnail(Row row, EditorSession session) =>
+        LayerThumbnail.Show(row.Thumb, session.Document, row.Node, ThumbWidth, ThumbHeight);
 
     /// <summary>
     /// 刷新圖層列表（顯示順序：最上層在最前）。
@@ -517,7 +495,7 @@ public partial class LayersPanel : UserControl
             row.Badge.IsVisible = false;
         }
 
-        row.Thumb.Source = LayerThumbnail.Render(session.Document, node, ThumbWidth, ThumbHeight);
+        ShowThumbnail(row, session);
     }
 
     private LayerNode? SelectedNode => _session?.Document.ActiveLayer;

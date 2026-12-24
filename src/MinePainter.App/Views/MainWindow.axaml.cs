@@ -103,6 +103,10 @@ public partial class MainWindow : Window
         };
         Canvas.PointerDocMoved += p =>
             CursorPosLabel.Text = $"{(int)p.X}, {(int)p.Y} 像素";
+        // 按著滑鼠時縮圖先讓路。問的是「指標還被畫布抓著嗎」，不是數按下與放開 —— 漏接一次也不會從此不畫
+        IPointer? canvasPointer = null;
+        Canvas.AddHandler(PointerPressedEvent, (_, e) => canvasPointer = e.Pointer, handledEventsToo: true);
+        Rendering.LayerThumbnail.GestureActive = () => ReferenceEquals(canvasPointer?.Captured, Canvas);
         _layersContent.CommandStarting += () => CommitCanvasTextEdit();
         _layersContent.StateChanged += () =>
         {

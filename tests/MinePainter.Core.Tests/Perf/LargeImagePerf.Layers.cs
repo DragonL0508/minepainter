@@ -3,6 +3,7 @@ using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using MinePainter.Core.Vectors;
 using SkiaSharp;
@@ -29,6 +30,7 @@ public sealed partial class LargeImagePerf
         Measure(s, "圖層縮圖 48×38", () => Thumbnail(doc, photo, 48, 38));
         Measure(s, "整份文件縮圖 46×34", () => Thumbnail(doc, doc.Root, 46, 34));
         Measure(s, "圖層屬性預覽 176×132", () => Thumbnail(doc, photo, 176, 132));
+        RefreshThumbnail(s, photo);
 
         Command(s, "新增圖層", () => AddLayer(s));
         s.SetActiveLayer(photo);
@@ -117,12 +119,38 @@ public sealed partial class LargeImagePerf
         lock (doc.SyncRoot) doc.ActiveLayer = layer;
     }
 
-    /// <summary>畫一張縮圖，照 App 的做法（Rendering.LayerThumbnail）：開一張盒子大小的表面交給 LayerThumbnailRenderer。</summary>
-    private static void Thumbnail(Document doc, LayerNode node, int width, int height)
+    /// <summary>
+    /// 改了一格之後更新一列縮圖，照 App 的背景執行緒（Rendering.LayerThumbnail）拆開量：抄內容握著文件鎖，
+    /// 畫的時候不握；內容沒變的列只有抄這一步。介面執行緒只排隊，不在這裡面。
+    /// </summary>
+    private void RefreshThumbnail(EditorSession s, RasterLayer layer)
+    {
+        var doc = s.Document;
+        lock (doc.SyncRoot) layer.Surface.GetTileForWrite(new TileIndex(1, 1));
+        LayerThumbnailScene? scene = null;
+        try
+        {
+            if (!Measure(s, "更新縮圖：抄內容（背景，握著文件鎖）", () => scene = LayerThumbnailScene.Capture(doc, layer))) return;
+            Measure(s, "更新縮圖：畫 48×38（背景，不握鎖）",
+                () => Thumbnail(48, 38, canvas => LayerThumbnailRenderer.Draw(canvas, scene!, 48, 38)));
+            Measure(s, "更新縮圖：內容沒變（背景，握著文件鎖）",
+                () => Must(LayerThumbnailScene.Capture(doc, layer, scene) == null, "內容沒變卻要重畫"));
+        }
+        finally
+        {
+            scene?.Dispose();
+        }
+    }
+
+    /// <summary>畫一張縮圖：開一張盒子大小的表面交給 LayerThumbnailRenderer。</summary>
+    private static void Thumbnail(Document doc, LayerNode node, int width, int height) =>
+        Thumbnail(width, height, canvas => LayerThumbnailRenderer.Draw(canvas, doc, node, width, height));
+
+    private static void Thumbnail(int width, int height, Action<SKCanvas> draw)
     {
         using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
         surface.Canvas.Clear(SKColors.Transparent);
-        LayerThumbnailRenderer.Draw(surface.Canvas, doc, node, width, height);
+        draw(surface.Canvas);
         surface.Canvas.Flush();
     }
 }

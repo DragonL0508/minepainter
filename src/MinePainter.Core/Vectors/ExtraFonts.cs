@@ -23,6 +23,12 @@ public static class ExtraFonts
         get { lock (Gate) return ByFamily.Keys.ToArray(); }
     }
 
+    /// <summary>登記過幾個字型檔。變了＝同一段文字可能畫出不同的字，畫好存著的東西要重畫。</summary>
+    public static int Revision
+    {
+        get { lock (Gate) return Files.Count; }
+    }
+
     public static bool Has(string family)
     {
         lock (Gate) return ByFamily.ContainsKey(family ?? "");

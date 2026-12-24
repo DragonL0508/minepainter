@@ -227,9 +227,8 @@ public partial class MainWindow
                        $"compTiles={tiles - lastTiles} compMs={(render - lastRender).TotalMilliseconds:F0} dirty={comp?.DirtyCount ?? 0} " +
                        $"gpuTiles={Canvas.GpuRenderer.LastTiles} lod={Canvas.GpuRenderer.LastLodTiles} copies={Canvas.GpuRenderer.LastSourceCopies} " +
                        $"lodBuilds={Canvas.GpuRenderer.LastLodBuilds} snaps={Canvas.GpuRenderer.LastBackdropSnapshots} maskUp={Canvas.GpuRenderer.LastMaskUploads} " +
-                       $"stressMax={_stressMaxMs:F0}ms thumb={DebugThumbMaxMs:F0}ms gc={GC.CollectionCount(0) - _gc0}/{GC.CollectionCount(2) - _gc2} compLock={comp?.TakeMaxBatchLockMs() ?? 0:F0}ms zoom={Canvas.ZoomPercent:F0}%" + Environment.NewLine;
+                       $"stressMax={_stressMaxMs:F0}ms gc={GC.CollectionCount(0) - _gc0}/{GC.CollectionCount(2) - _gc2} compLock={comp?.TakeMaxBatchLockMs() ?? 0:F0}ms zoom={Canvas.ZoomPercent:F0}%" + Environment.NewLine;
             _stressMaxMs = 0;
-            DebugThumbMaxMs = 0;
             _gc0 = GC.CollectionCount(0);
             _gc2 = GC.CollectionCount(2);
             lastTiles = tiles;
