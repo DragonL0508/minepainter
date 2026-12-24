@@ -555,8 +555,8 @@ public partial class MainWindow : Window
 
     private void SelectTool(string key)
     {
-        var session = Canvas.Session;
-        if (session == null) return;
+        if (Canvas.Session is not { } session) return;
+        Canvas.FinishGestures(); // 還拖著就按快捷鍵換工具：放開是送給新工具的，拖的那一段不先收就沒有復原可按
 
         // 切到不會操作物件的工具，文字物件的選取框也要收掉。一般圖層的框只在移動工具下出現
         // （HandleDragController.GetFrame 的 LayerContent），文字圖層卻是靠 SelectedElement

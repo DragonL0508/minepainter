@@ -137,7 +137,7 @@ public sealed partial class CanvasView : Control
     /// </summary>
     public void SetSession(EditorSession session, ViewportTransform? viewport = null)
     {
-        _nudge.Finish(_session); // 方向鍵還按著就換分頁：滑行算在原本那份文件上，不帶到新的
+        FinishGestures(); // 還拖著、方向鍵還按著就換分頁：都算在原本那份文件上，不帶到新的
         _session = session;
         session.LiveElementRendering = true; // 每個分頁各有一個 session，切過去要跟著設
         session.DeferStamping = true;        // 下面的 Frame 每幀都會收
@@ -532,7 +532,7 @@ public sealed partial class CanvasView : Control
         StateChanged?.Invoke();
     }
 
-    /// <summary>拖到一半的手勢、按住方向鍵的微調各自落地成一步：指令與復原動手之前都先叫這個。</summary>
+    /// <summary>拖到一半的手勢、按住方向鍵的微調各自落地成一步：指令、換工具與復原動手之前都先叫這個。</summary>
     internal void FinishGestures()
     {
         EndActiveGesture();

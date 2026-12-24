@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Threading;
 using MinePainter.App.Rendering;
 using MinePainter.App.Views;
+using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -91,6 +92,47 @@ public class CanvasPointerTests
         Assert.Equal(text.Position, Assert.IsType<TextElement>(Assert.Single(layer.Elements)).Position);
         canvas.ClearSession();
         window.Close();
+    }
+
+    /// <summary>
+    /// 有外框的群組裡，拖文字是真的在搬那一層：拖到一半就用快捷鍵換分頁的話要先收成一步，
+    /// 不然字搬走了卻沒有復原可按，也沒有人知道這份改過。
+    /// </summary>
+    [AvaloniaFact]
+    public void 拖到一半換分頁_拖的那一段照樣是一步復原()
+    {
+        using var session = NewSession();
+        using var other = NewSession();
+        var text = new TextElement { Text = "ABC", Position = new SKPoint(60, 100), FontSize = 80 };
+        var layer = VectorCommands.CreateTextLayerSilently(session.Document);
+        lock (session.Document.SyncRoot)
+        {
+            layer.AddElement(text);
+            session.Document.Root.Remove(layer);
+            var group = new GroupLayer();
+            group.Add(layer);
+            group.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+            session.Document.Root.Add(group);
+            session.Document.ActiveLayer = layer;
+        }
+        session.ActiveTool = session.Move;
+        other.ActiveTool = other.Move;
+        var (canvas, window) = Show(session);
+        var (x, y) = (Math.Round(text.FrameBounds.MidX), Math.Round(text.FrameBounds.MidY));
+
+        window.MouseDown(new Point(x, y), MouseButton.Left);
+        window.MouseMove(new Point(x + 20, y + 10), RawInputModifiers.LeftMouseButton);
+        canvas.SetSession(other, ViewportTransform.Identity);
+        window.MouseUp(new Point(x + 20, y + 10), MouseButton.Left);
+        canvas.ClearSession();
+        window.Close();
+
+        Assert.Empty(other.History.UndoStack);
+        Assert.Empty(session.DraggedLayers);
+        Assert.Equal(new SKPoint(80, 110), Assert.IsType<TextElement>(Assert.Single(layer.Elements)).Position);
+        Assert.Single(session.History.UndoStack);
+        session.Undo();
+        Assert.Equal(text.Position, Assert.IsType<TextElement>(Assert.Single(layer.Elements)).Position);
     }
 
     /// <summary>拖著的時候按方向鍵：以前兩邊各走各的，放開時滑鼠的位移蓋掉方向鍵走的，還多出一步復原。</summary>
