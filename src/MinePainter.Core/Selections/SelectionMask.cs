@@ -115,7 +115,10 @@ public sealed class SelectionMask
     /// </summary>
     public void RebuildOutlineFromMask()
     {
-        using var region = new SKRegion();
+        // 每一段橫條先收成一條路徑，再讓 SKRegion 用掃描線一次建好。
+        // 以前是每段各做一次 region.Op(Union)：每次聯集都要重走整個區域，段數一多就是平方成本 ——
+        // 邊緣零碎的魔術棒選取（照片、雜訊）在 8000×4501 上點一下要 201 秒（使用者 2026-12-24：大圖卡死）。
+        using var runs = new SKPath();
         foreach (var (idx, tile) in Mask.Tiles)
         {
             var rect = idx.ToPixelRect();
@@ -129,10 +132,13 @@ public sealed class SelectionMask
                     if (x >= MaskTile.Size) break;
                     var start = x;
                     while (x < MaskTile.Size && row[x] >= 128) x++;
-                    region.Op(new SKRectI(rect.Left + start, rect.Top + y, rect.Left + x, rect.Top + y + 1), SKRegionOperation.Union);
+                    runs.AddRect(new SKRect(rect.Left + start, rect.Top + y, rect.Left + x, rect.Top + y + 1));
                 }
             }
         }
+
+        using var region = new SKRegion();
+        if (!runs.IsEmpty) region.SetPath(runs);
 
         // 空區域（例如全選被自己減光）時 GetBoundaryPath 回 null
         var outline = region.GetBoundaryPath();
