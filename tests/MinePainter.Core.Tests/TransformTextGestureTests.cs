@@ -81,20 +81,30 @@ public class TransformTextGestureTests
         }
     }
 
-    [Fact]
-    public void 透視模式放開_文字的效果不會先消失再回來()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 透視模式放開_文字的效果不會先消失_也不會跳回搬之前的位置(bool movedFirst)
     {
-        // 網格模式拍不成快照、沒有覆疊可以頂著：舊的效果要留到新的算好，不然外框會整個閃掉一下
+        // 網格模式拍不成快照、沒有覆疊可以頂著：舊的效果要留到新的算好，不然外框會整個閃掉一下。
+        // 但這一輪先搬過的話，放開時位移歸零，舊效果會畫回搬之前的位置，那就不能留
         var (doc, layer, _) = NewTextDoc(withGlow: true);
         using (doc)
         using (var transform = TransformSession.Begin(doc, layer, out _)!)
         {
+            if (movedFirst)
+            {
+                var frame = transform.TargetRect;
+                frame.Offset(60, 40);
+                transform.TargetRect = frame;
+                transform.Apply(preview: false);
+            }
             Assert.True(transform.EnterQuadMode());
             transform.BeginGesturePreview(live: true);
             Assert.True(transform.SetQuad(QuadGeometry.PerspectiveDrag(transform.Quad!, 1, new SKPoint(0, 10))));
             transform.Apply(preview: true);
             transform.EndGesture();
-            Assert.True(layer.EffectsRendered, "放開的瞬間光暈不見了");
+            Assert.Equal(!movedFirst, layer.EffectsRendered);
         }
     }
 

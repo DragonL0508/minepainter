@@ -257,6 +257,7 @@ public sealed partial class TransformSession
     {
         if (_liveOverlay)
         {
+            var moved = OffsetDelta != SKPointI.Empty; // land 會把位移歸零
             land();
             _handoverReady = true;
             // 提早收工（Enter、換工具）時覆疊會馬上消失：效果還沒重算完的話，
@@ -264,7 +265,11 @@ public sealed partial class TransformSession
             lock (_doc.SyncRoot)
             {
                 foreach (var node in NodesWithEffects())
-                    if (IsOverlaid(node) && !node.FxCache.UpToDate) node.FxCache.Rendered = false;
+                {
+                    // 沒有覆疊頂著的，舊效果留到新的算好；但這一輪先搬過的話，它會跳回搬之前的位置，不能留
+                    if (!node.FxCache.UpToDate && (IsOverlaid(node) || (moved && node is RasterLayer)))
+                        node.FxCache.Rendered = false;
+                }
             }
             return;
         }
@@ -281,8 +286,8 @@ public sealed partial class TransformSession
     }
 
     /// <summary>
-    /// 這個節點現在的樣子由覆疊代表。透視／彎曲中的文字拍不成快照，沒有東西頂著：
-    /// 它的舊效果要留到新的算好，不然放開的瞬間外框會整個消失一下。
+    /// 這個節點現在的樣子由覆疊代表。透視／彎曲中的文字拍不成快照，沒有東西頂著，
+    /// 舊效果一關，放開的瞬間外框就會整個消失一下。
     /// </summary>
     private bool IsOverlaid(LayerNode node) => _overlay is { } overlay && node switch
     {
