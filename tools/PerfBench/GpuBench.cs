@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using MinePainter.App.Rendering;
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.Compositing;
@@ -71,44 +70,12 @@ internal static class GpuBench
                 if (delta > 2) overTolerance++;
             }
             Console.WriteLine($"Adjustments {count}, nested {nested}: {samples[2]:F3} ms; tile draws {renderer.LastTiles}; max channel error {max}; bytes over 2/255: {overTolerance}");
-            if (!nested)
-            {
-                // 直接對照仍保留的配置失敗退路，避免把原有 GPU 捨入誤差歸給新管線。
-                // 只在量測工具反射此私有入口，正式 App 不增加效能開關。
-                var legacy = typeof(GpuLayerRenderer).GetMethod("DrawRange", BindingFlags.Instance | BindingFlags.NonPublic)!;
-                void DrawLegacy()
-                {
-                    target.Canvas.Clear(SKColors.Transparent);
-                    lock (doc.SyncRoot) legacy.Invoke(renderer, [target.Canvas, session, doc.Root.Children, doc.Root.Children.Count, doc.Bounds]);
-                    gpu.Finish();
-                }
-                DrawLegacy();
-                DrawLegacy();
-                var legacySamples = new double[5];
-                for (var i = 0; i < legacySamples.Length; i++)
-                {
-                    var start = Stopwatch.GetTimestamp();
-                    DrawLegacy();
-                    legacySamples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                }
-                Array.Sort(legacySamples);
-                using var legacyImage = target.Snapshot();
-                using var legacyBitmap = SKBitmap.FromImage(legacyImage);
-                var old = legacyBitmap.Bytes;
-                int legacyError = 0, changed = 0;
-                for (var i = 0; i < old.Length; i++)
-                {
-                    legacyError = Math.Max(legacyError, Math.Abs(old[i] - b[i]));
-                    changed = Math.Max(changed, Math.Abs(old[i] - a[i]));
-                }
-                Console.WriteLine($"Legacy warmed median: {legacySamples[2]:F3} ms; ratio {legacySamples[2] / samples[2]:F2}x; max CPU error {legacyError}; max optimized/legacy difference {changed}");
-                if (changed != 0) throw new InvalidOperationException("New GPU pipeline differs from legacy pixels");
-            }
-            // 十層的既有 GPU 路徑也累积到 3/255；另以上面的新舊逐位元組相等把關。
+            // 十層各自捨入，累積起來到 3/255
             if (max > 3) throw new InvalidOperationException("GPU pixels exceed the reference scene's rounding budget");
         }
         ValidateLod(gpu);
         ValidateSelection(gpu);
+        ValidateFrames(gpu);
         MeasureLargeViewport(gpu);
     }
 
@@ -173,7 +140,8 @@ internal static class GpuBench
         if (renderer.LastLodBuilds != 0) throw new InvalidOperationException("GPU LOD cache missed");
         ((RasterLayer)doc.ActiveLayer!).Surface.Fill(new SKRectI(0, 0, 256, 256), SKColors.Blue);
         Draw();
-        if (renderer.LastSourceCopies != 1) throw new InvalidOperationException("GPU LOD recopied unchanged sources");
+        if (renderer.LastMipBuilds != 1 || renderer.LastUploads != 1)
+            throw new InvalidOperationException("GPU LOD rebuilt unchanged sources");
         using (var image = target.Snapshot())
         using (var bitmap = SKBitmap.FromImage(image))
         {
@@ -186,9 +154,83 @@ internal static class GpuBench
             lock (doc.SyncRoot) renderer.TryDraw(raster.Canvas, session, doc.Bounds, 0.25);
         }
         Draw();
-        if (renderer.LastSourceCopies != 16 || renderer.LastLodBuilds != 1)
+        if (renderer.LastUploads != 1 || renderer.LastLodBuilds != 1)
             throw new InvalidOperationException("Context switch reused old GPU resources");
         Console.WriteLine("GPU LOD: warm reuse, one-tile update, pixels and GPU/raster/context switch passed");
+    }
+
+    /// <summary>
+    /// 上屏的進入點在真的 GPU 上，要跟全部放在一般記憶體裡畫的一樣：分塊上傳、把大影像拼到紙上再貼、
+    /// 筆劃的遮罩貼圖、貼回畫面快取。每一塊的內容都不同 —— 上傳要是沒有當場讀完來源，
+    /// 重複使用的暫存會讓好幾塊變成同一塊。
+    /// </summary>
+    private static void ValidateFrames(OffscreenGpu gpu)
+    {
+        const int W = 960, H = 640;
+        using var s = RenderBench.PhotoSession(2000, 1400);
+        using var photo = RenderBench.Photo(1500, 1000);
+        var info = new SKImageInfo(W, H, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var screen = SKSurface.Create(gpu.Context, true, info) ?? throw new InvalidOperationException();
+        using var memory = SKSurface.Create(info);
+        using var onGpu = new GpuLayerRenderer();
+        var content = 0L;
+
+        void Draw(GpuLayerRenderer renderer, SKSurface target, GRContext? context, double scale, long budget)
+        {
+            target.Canvas.Clear(SKColors.Transparent);
+            renderer.DrawFrame(target.Canvas, s, new SKSize(W, H), new ViewportTransform(scale, 13, 7), content, context,
+                SKFilterQuality.None, _ => throw new InvalidOperationException("Unexpected CPU fallback: " + renderer.LastError), budget);
+        }
+
+        void Check(string what, double scale, bool changed = true)
+        {
+            if (changed) content++;
+            var frames = 0;
+            do Draw(onGpu, screen, gpu.Context, scale, GpuLayerRenderer.UploadBudgetBytes / 6);
+            while (onGpu.NeedsAnotherFrame && ++frames < 100);
+            gpu.Finish();
+            using (var onCpu = new GpuLayerRenderer()) Draw(onCpu, memory, null, scale, long.MaxValue);
+            using var a = Pixels(screen);
+            using var b = Pixels(memory);
+            var x = a.GetPixelSpan();
+            var y = b.GetPixelSpan();
+            var off = 0;
+            for (var i = 0; i < x.Length; i += 4)
+            {
+                var delta = 0;
+                for (var c = 0; c < 4; c++) delta = Math.Max(delta, Math.Abs(x[i + c] - y[i + c]));
+                if (delta > 12) off++; // 雙線性的精度兩邊不同，邊緣也可能差半個像素；塊拿錯內容會差上百
+            }
+            Console.WriteLine($"GPU frame, {what}: {frames + 1} frame(s), {off} of {W * H} pixels differ");
+            if (off > W * H / 200) throw new InvalidOperationException("GPU frame differs from the raster one: " + what);
+        }
+
+        Check("layer 45%", 0.45);
+        Check("layer 100%", 1);
+        Check("ants only", 1, changed: false);
+        if (!s.PasteImage(SKImage.FromBitmap(photo), new SKPointI(120, 90))) throw new InvalidOperationException();
+        Check("floating 45%", 0.45);
+        s.Floating!.TargetRect = SKRect.Create(300, 200, 1500, 1000);
+        Check("floating moved 45%", 0.45);
+        Check("floating 100%", 1);
+        s.Floating!.TargetRect = SKRect.Create(-200, 50, 1234, 777);
+        Check("floating resized 100%", 1);
+        s.CancelFloating();
+        s.ActiveTool = s.Brush;
+        s.Brush.Settings.Radius = 40;
+        ToolPointerEvent At(float x, float y) => new(new SKPoint(x, y), 1f, ToolModifiers.None, 1, 0.45f);
+        s.Brush.OnPointerDown(At(100, 100), s);
+        s.Brush.OnPointerMove(At(1500, 900), s);
+        Check("stroke 45%", 0.45);
+        s.Brush.OnPointerMove(At(300, 1200), s);
+        Check("stroke continued 45%", 0.45);
+        s.Brush.OnPointerUp(At(300, 1200), s);
+
+        static SKBitmap Pixels(SKSurface surface)
+        {
+            using var image = surface.Snapshot();
+            return SKBitmap.FromImage(image);
+        }
     }
 
     private static void MeasureLargeViewport(OffscreenGpu gpu)

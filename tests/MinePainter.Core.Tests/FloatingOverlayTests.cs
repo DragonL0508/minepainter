@@ -352,6 +352,30 @@ public class FloatingOverlayTests
         Assert.Equal(0, wrong);
     }
 
+    /// <summary>畫面執行緒放掉文件鎖之後才畫：浮動內容收掉的那一刻，它手上可能正拿著那張影像。</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)] // 貼上的取消就是丟掉，走覆疊也沒有殘影接手
+    public void 收掉浮動內容_影像過幾幀才釋放(bool commit, bool overlaid)
+    {
+        using var session = NewSession(out var bottom);
+        if (!overlaid) AddLayer(session.Document, "above");
+        session.Document.ActiveLayer = bottom;
+        using var bitmap = new SKBitmap(new SKImageInfo(40, 30, SKColorType.Bgra8888, SKAlphaType.Premul));
+        bitmap.Erase(SKColors.Red);
+        var image = SKImage.FromBitmap(bitmap);
+        Assert.True(session.PasteImage(image, new SKPointI(10, 10)));
+        Assert.Equal(overlaid, session.IsFloatingOverlaid);
+
+        if (commit) session.CommitFloating();
+        else session.CancelFloating();
+        Assert.Null(session.Floating);
+        Assert.NotEqual(IntPtr.Zero, image.Handle);
+        for (var frame = 0; frame < 3; frame++) session.Compositor.CollectRetired();
+        Assert.Equal(IntPtr.Zero, image.Handle);
+    }
+
     // ---- 拖曳整個圖層（layer.Offset）也走覆疊路徑 ----
 
     [Fact]

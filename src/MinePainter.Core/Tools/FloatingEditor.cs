@@ -192,7 +192,7 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
         {
             DropLanding();
             Floating = null;
-            floating.Dispose();
+            Discard(floating);
             return;
         }
 
@@ -292,6 +292,16 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
 
         layer.Invalidate(affected);
         _leaveGhost(floating, targetRect, overlaid);
+        Discard(floating);
+    }
+
+    /// <summary>
+    /// 收掉浮動內容。畫面上那張影像交給退役佇列、不當場釋放：畫面執行緒放掉文件鎖之後才畫，這一刻手上可能正拿著它。
+    /// 留成殘影的已經交出去了，這裡就不管它。
+    /// </summary>
+    private void Discard(FloatingSelection floating)
+    {
+        if (floating.DetachPixels() is { } shown) Compositor.Retire(shown);
         floating.Dispose();
     }
 
@@ -335,12 +345,10 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
                 layer.Invalidate(floating.AffectedBounds);
             }
         }
-        // 走覆疊的那張畫面執行緒可能正在畫（它不握鎖），不能當場釋放；留了殘影的已經交出去了
-        if (overlaid && floating.DetachPixels() is { } shown) Compositor.Retire(shown);
         // 貼上：原圖層根本沒被動過，只要清掉貼上時建立的選取框。
         // 整層內容：提起前本來就沒有選取，取消後也不該多出一個。
         ApplySelection(floating.IsPasted || floating.IsWholeContent ? null : floating.SourceSelection);
-        floating.Dispose();
+        Discard(floating);
     }
 
     /// <summary>貼到文字圖層時臨時插入的新圖層＋它的 history 條目：落地時併進貼上那一步，取消時整個收掉。</summary>
@@ -530,7 +538,7 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
         // 反過來的話它可能拿到釋放到一半的外框（已釋放的 SKPath＝原生層直接當掉）
         var floating = Floating;
         Floating = null;
-        floating?.Dispose();
+        if (floating != null) Discard(floating);
         _floatingResume?.Pixels.Dispose();
         _floatingResume = null;
     }

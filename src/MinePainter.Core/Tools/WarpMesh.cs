@@ -238,6 +238,14 @@ public sealed record WarpMesh(SKPoint[] Points, SKRect Frame)
     public void Draw(SKCanvas canvas, SKImage image, SKRectI srcBounds, SKMatrix pixelMatrix, SKFilterQuality quality,
         SKRect? cover = null)
     {
+        using var shader = image.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal);
+        Draw(canvas, shader, srcBounds, pixelMatrix, quality, cover);
+    }
+
+    /// <summary>同上，影像已經包成 Decal 的 shader：它自己佔住一份影像，畫到一半原來的那張被放掉也沒關係。</summary>
+    public void Draw(SKCanvas canvas, SKShader image, SKRectI srcBounds, SKMatrix pixelMatrix, SKFilterQuality quality,
+        SKRect? cover = null)
+    {
         if (!pixelMatrix.TryInvert(out var inverse)) return;
         // 網格預設只鋪 Frame；cover 給了就外插到把它蓋住（文字改字後長出框外也要畫得到）
         float u0 = 0, u1 = 1, v0 = 0, v1 = 1;
@@ -278,8 +286,7 @@ public sealed record WarpMesh(SKPoint[] Points, SKRect Frame)
         }
 
         using var vertices = SKVertices.CreateCopy(SKVertexMode.Triangles, positions, texs, null, indices);
-        using var shader = image.ToShader(SKShaderTileMode.Decal, SKShaderTileMode.Decal);
-        using var paint = new SKPaint { Shader = shader, FilterQuality = quality, IsAntialias = false };
+        using var paint = new SKPaint { Shader = image, FilterQuality = quality, IsAntialias = false };
         canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
     }
 }

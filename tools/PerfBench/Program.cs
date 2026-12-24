@@ -77,12 +77,12 @@ using (var target = SKSurface.Create(new SKImageInfo(256, 256, SKColorType.Bgra8
         target.Canvas.Flush();
     }
     Draw();
-    Console.WriteLine($"LOD cold: source copies {renderer.LastSourceCopies}; builds {renderer.LastLodBuilds}");
+    Console.WriteLine($"LOD cold: mip builds {renderer.LastMipBuilds}; builds {renderer.LastLodBuilds}");
     var warm = Median(Draw);
-    Console.WriteLine($"LOD warm: {warm:F3} ms; source copies {renderer.LastSourceCopies}; builds {renderer.LastLodBuilds}");
+    Console.WriteLine($"LOD warm: {warm:F3} ms; mip builds {renderer.LastMipBuilds}; builds {renderer.LastLodBuilds}");
     ((RasterLayer)doc.ActiveLayer!).Surface.Fill(new SKRectI(0, 0, 256, 256), SKColors.Blue);
     Draw();
-    Console.WriteLine($"LOD one tile edit: source copies {renderer.LastSourceCopies}; builds {renderer.LastLodBuilds}; retained pixels {renderer.CachedImageBytes / 1048576.0:F2} MiB");
+    Console.WriteLine($"LOD one tile edit: mip builds {renderer.LastMipBuilds}; builds {renderer.LastLodBuilds}; retained pixels {renderer.CachedImageBytes / 1048576.0:F2} MiB");
 }
 
 static double Median(Action action)

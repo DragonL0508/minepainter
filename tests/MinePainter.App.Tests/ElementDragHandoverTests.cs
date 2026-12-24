@@ -42,21 +42,13 @@ public class ElementDragHandoverTests
         using var renderer = new GpuLayerRenderer();
         using var target = SKSurface.Create(new SKImageInfo(W, H, SKColorType.Bgra8888, SKAlphaType.Premul));
 
-        int DrawFrame()
+        var content = 0L;
+        int DrawFrame() // 走上屏的那條路；合成器正好握著鎖的話貼的是上一幀，物件一樣要看得到
         {
-            var canvas = target.Canvas;
-            canvas.Clear(SKColors.White);
-            lock (doc.SyncRoot)
-            {
-                renderer.TryDraw(canvas, session, new SKRectI(0, 0, W, H), 1.0);
-            }
-            // CanvasDrawOperation 會另外把殘影畫上去
-            if (session.Ghost is { } ghost)
-            {
-                using var paint = new SKPaint { FilterQuality = SKFilterQuality.None };
-                canvas.DrawImage(ghost.Image, ghost.Rect, paint);
-            }
-            canvas.Flush();
+            target.Canvas.Clear(SKColors.White);
+            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), ViewportTransform.Identity, ++content, null,
+                SKFilterQuality.None, _ => 0);
+            target.Canvas.Flush();
 
             using var image = target.Snapshot();
             using var bitmap = SKBitmap.FromImage(image);
@@ -79,6 +71,7 @@ public class ElementDragHandoverTests
         }
 
         var settled = DrawFrame();
+        while (renderer.NeedsAnotherFrame) settled = DrawFrame();
         Assert.True(settled > 200, $"一開始就該看得到文字（著墨 {settled}）");
 
         // 拖一段距離再放開

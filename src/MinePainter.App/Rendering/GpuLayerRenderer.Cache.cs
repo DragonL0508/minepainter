@@ -1,104 +1,96 @@
 using MinePainter.Core.Tiles;
-using MinePainter.Core.Tools;
 using SkiaSharp;
 
 namespace MinePainter.App.Rendering;
 
+/// <summary>貼圖留多久、什麼時候放掉。</summary>
 public sealed unsafe partial class GpuLayerRenderer
 {
-    /// <summary>此 viewport 保留的 tile／LOD 像素預算；不含 Skia 自己的貼圖與 mipmap 開銷。</summary>
+    /// <summary>此 viewport 保留的貼圖預算；不含離屏、遮色片與筆劃的貼圖。</summary>
     public long ImageCacheBudgetBytes { get; set; } = Core.Compositing.Compositor.DefaultBudgetBytes;
 
-    /// <summary>幀末保留的 tile／LOD 像素位元組數；繪製中的工作集可暫時超過預算。</summary>
-    public long CachedImageBytes { get; private set; }
+    /// <summary>現在留著的貼圖位元組數；一幀畫到一半時可以暫時超過預算。</summary>
+    public long CachedImageBytes => _blocks.Count * (long)Tile.BytesPerTile;
 
-    /// <summary>本幀因來源變動或快取未命中而複製的 tile 數。</summary>
-    public int LastSourceCopies { get; private set; }
-
-    /// <summary>本幀重建的 LOD 數；熱快取應為零。</summary>
-    public int LastLodBuilds { get; private set; }
-
-    private readonly HashSet<Guid> _liveLayers = new();
-    private readonly List<Guid> _deadLayers = new();
-    private readonly List<CacheVictim> _cacheVictims = new();
     private IntPtr _contextHandle;
-
-    private readonly record struct CacheVictim(LayerImages Cache, TileIndex Tile,
-        (int Level, int X, int Y) Lod, bool IsLod, long Used);
+    private Thread? _renderThread;
+    private volatile bool _disposeRequested;
 
     private void SetGpuContext(GRContext? context)
     {
+        _renderThread = Thread.CurrentThread;
+        if (_disposeRequested)
+        {
+            _disposeRequested = false;
+            ReleaseAll();
+        }
         var handle = context?.Handle ?? IntPtr.Zero;
         if (_contextHandle != handle)
         {
-            // LOD Snapshot 綁定建立它的 context，切換裝置不能拿舊貼圖繼續畫。
-            foreach (var cache in _images.Values) cache.Dispose();
-            _images.Clear();
-            CachedImageBytes = 0;
-            DisposePsdResources(); // 離屏 surface 與遮色片貼圖同樣綁定建立它的 context
+            ReleaseTextures(); // 貼圖與離屏都綁定建立它的 context，切換裝置不能拿舊的繼續畫
             _contextHandle = handle;
+            // Skia 自己的上限比這裡留的還小的話，它每一幀都以為超支，會一直清掉馬上又要用的東西
+            var needed = ImageCacheBudgetBytes + 256L * 1024 * 1024;
+            if (context != null && context.GetResourceCacheLimit() < needed) context.SetResourceCacheLimit(needed);
         }
         _gpuContext = context;
     }
 
-    private void SweepImageCaches(EditorSession session)
+    /// <summary>內容畫完之後收拾沒在用的。沒畫到內容的幀不能呼叫：進行中的筆劃會被當成已經結束。</summary>
+    private void SweepCaches()
     {
         SweepMaskTextures(); // 不只 PSD 路徑：切到一般文件後遮色片貼圖也要放掉（一張可到數十 MB）
-        _liveLayers.Clear();
-        foreach (var layer in session.Document.Descendants()) _liveLayers.Add(layer.Id);
-        _deadLayers.Clear();
-        foreach (var id in _images.Keys)
-            if (!_liveLayers.Contains(id)) _deadLayers.Add(id);
-        foreach (var id in _deadLayers)
+        foreach (var (id, entry) in _adjustments)
         {
-            _images[id].Dispose();
-            _images.Remove(id);
-        }
-        _deadLayers.Clear();
-        foreach (var id in _adjustments.Keys)
-            if (!_liveLayers.Contains(id)) _deadLayers.Add(id);
-        foreach (var id in _deadLayers)
-        {
-            _adjustments[id].Filter.Dispose();
+            if (entry.Used >= _frame - 120) continue; // 與遮色片貼圖一樣，120 幀沒用到就放掉
+            entry.Filter.Dispose();
             _adjustments.Remove(id);
         }
+        if (!_strokeDrawn) ReleaseStroke();
+        _strokeDrawn = false;
+        SweepOverlays();
+        while (CachedImageBytes > ImageCacheBudgetBytes && _recent.First is { } oldest) RemoveBlock(oldest);
+    }
 
-        long count = 0;
-        foreach (var cache in _images.Values) count += cache.Tiles.Count + cache.Lods.Count;
-        CachedImageBytes = count * Tile.BytesPerTile;
-        var budget = Math.Max(0, ImageCacheBudgetBytes);
-        if (CachedImageBytes <= budget) return;
+    private void ReleaseStroke()
+    {
+        foreach (var (_, image) in _strokeTiles.Values) image.Dispose();
+        _strokeTiles.Clear();
+    }
 
-        // 預算不足才排序；幀末才釋放，以免 DrawLod 的待畫清單指到已釋放的影像。
-        // 記憶體足夠時保留不同倍率，來回縮放不再每隔三幀丟掉重建。
-        _cacheVictims.Clear();
-        foreach (var cache in _images.Values)
-        {
-            foreach (var (key, entry) in cache.Tiles)
-                _cacheVictims.Add(new(cache, key, default, false, entry.Used));
-            foreach (var (key, entry) in cache.Lods)
-                _cacheVictims.Add(new(cache, default, key, true, entry.Used));
-        }
-        _cacheVictims.Sort(static (a, b) =>
-        {
-            var age = a.Used.CompareTo(b.Used);
-            return age != 0 ? age : a.IsLod.CompareTo(b.IsLod);
-        });
-        foreach (var victim in _cacheVictims)
-        {
-            if (CachedImageBytes <= budget) break;
-            if (victim.IsLod)
-            {
-                victim.Cache.Lods[victim.Lod].Image.Dispose();
-                victim.Cache.Lods.Remove(victim.Lod);
-            }
-            else
-            {
-                victim.Cache.Tiles[victim.Tile].Image.Dispose();
-                victim.Cache.Tiles.Remove(victim.Tile);
-            }
-            CachedImageBytes -= Tile.BytesPerTile;
-        }
-        _cacheVictims.Clear();
+    private void ReleaseTextures()
+    {
+        foreach (var (_, image) in _recent) image.Dispose();
+        _recent.Clear();
+        _blocks.Clear();
+        ReleaseStroke();
+        ReleaseOverlays();
+        _painted = null;
+        _frameSurface?.Dispose();
+        _frameSurface = null;
+        DisposePsdResources();
+    }
+
+    private void ReleaseAll()
+    {
+        ReleaseTextures();
+        foreach (var entry in _adjustments.Values) entry.Filter.Dispose();
+        _adjustments.Clear();
+        _rotatedText.Dispose();
+        // 設回 null：畫布重新掛上時 PSD 路徑用 ??= 重建，不然會拿到已釋放的 shader
+        _psdCompositeEffect?.Dispose();
+        _psdCompositeEffect = null;
+        _psdBlendEffect?.Dispose();
+        _psdBlendEffect = null;
+    }
+
+    /// <summary>
+    /// GPU 物件只能在畫它的那條執行緒放（context 不是執行緒安全的），而畫布是在介面執行緒上拆下來的：
+    /// 那時只留個話，下次再畫之前才放；之後再也不畫的話，它們跟著 context 一起走。
+    /// </summary>
+    public void Dispose()
+    {
+        if (_renderThread == null || _renderThread == Thread.CurrentThread) ReleaseAll();
+        else _disposeRequested = true;
     }
 }

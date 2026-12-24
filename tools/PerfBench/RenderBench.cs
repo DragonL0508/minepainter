@@ -10,6 +10,7 @@ using SkiaSharp;
 
 /// <summary>
 /// 大圖（8000×4501）畫一幀要多久：真的 GPU 路徑、離螢幕、不開視窗。
+/// 走的是 App 上屏的進入點（GpuLayerRenderer.DrawFrame），含棋盤格、畫面快取與一幀的上傳預算。
 /// 「握鎖」＝畫面執行緒握著文件鎖的毫秒（這段時間介面執行緒碰文件就要等），「整幀」＝到 GPU 做完為止。
 /// 有設 MINEPAINTER_PERF_OUT 就照 LargeImagePerf 的格式附加進檔案，perf.yml 才能並排列出前後。
 /// GitHub 的機器沒有顯示卡，GPU 那一段是軟體模擬：只能比同一輪的前後，不能當成真機的毫秒。
@@ -21,6 +22,7 @@ internal static class RenderBench
 
     private static OffscreenGpu _gpu = null!;
     private static SKSurface _target = null!;
+    private static long _content;
 
     public static void Run()
     {
@@ -51,6 +53,29 @@ internal static class RenderBench
             Measure("整層換新後第一幀（100%）", s, 1, TouchAll);
             Measure("放大跨過 50% 的第一幀", s, 0.51, () => { }, from: 0.49);
             Measure("縮小跨過 50% 的第一幀", s, 0.49, () => { }, from: 0.51);
+
+            using var renderer = new GpuLayerRenderer();
+            Settle(s, renderer, Fit);
+            Write("內容沒變、只有螞蟻線在走的一幀（符合視窗）", Median(() => Draw(s, renderer, Fit, changed: false)));
+            // 合成、存檔、套效果在別的執行緒上握著鎖：畫面執行緒不能跟著等
+            using var taken = new ManualResetEventSlim();
+            using var done = new ManualResetEventSlim();
+            var holder = Task.Run(() =>
+            {
+                lock (s.Document.SyncRoot)
+                {
+                    taken.Set();
+                    done.Wait();
+                }
+            });
+            taken.Wait();
+            Write("別人握著文件鎖時的一幀（符合視窗）", Median(() => Draw(s, renderer, Fit)));
+            done.Set();
+            holder.Wait();
+
+            // 每一幀都要付的底價：要看圖層本身畫多久，得先扣掉它
+            lock (s.Document.SyncRoot) s.Document.ActiveLayer!.IsVisible = false;
+            Write("圖層全藏起來的一幀：只剩棋盤格與貼回（符合視窗）", Median(() => Draw(s, renderer, Fit)));
         }
 
         using (var s = PhotoSession(DocW, DocH))
@@ -80,10 +105,9 @@ internal static class RenderBench
         using (var s = PhotoSession(DocW, DocH))
         {
             for (var i = 0; i < 7; i++) LayerCommands.DuplicateNode(s.Document, s.History, s.Document.ActiveLayer!);
-            var renderer = new GpuLayerRenderer();
-            for (var i = 0; i < 2; i++) Draw(s, renderer, 0.6);
+            using var renderer = new GpuLayerRenderer();
+            Settle(s, renderer, 0.6);
             Write("8 層相片、沒有變動的一幀（60%）", Median(() => Draw(s, renderer, 0.6)));
-            renderer.Dispose();
         }
 
         using (var s = PhotoSession(DocW, DocH))
@@ -128,33 +152,31 @@ internal static class RenderBench
             {
                 renderer?.Dispose(); // 換倍率要量「第一次」跨過去，上一輪留下的貼圖不能算數
                 renderer = new GpuLayerRenderer();
-                Draw(s, renderer, from ?? scale);
             }
-            Draw(s, renderer, from ?? scale);
+            Settle(s, renderer, from ?? scale);
             change();
             return Draw(s, renderer, scale);
         }));
         renderer!.Dispose();
     }
 
-    private static (double Lock, double Frame) Draw(EditorSession s, GpuLayerRenderer renderer, double scale)
+    /// <summary>畫到一幀補不完的貼圖也補齊為止。</summary>
+    private static void Settle(EditorSession s, GpuLayerRenderer renderer, double scale)
     {
-        var canvas = _target.Canvas;
-        canvas.Clear(SKColors.Transparent);
-        canvas.Save();
-        canvas.Scale((float)scale);
-        var visible = SKRectI.Intersect(s.Document.Bounds, new SKRectI(0, 0, (int)(ViewW / scale), (int)(ViewH / scale)));
+        do Draw(s, renderer, scale);
+        while (renderer.NeedsAnotherFrame);
+    }
+
+    private static (double Lock, double Frame) Draw(EditorSession s, GpuLayerRenderer renderer, double scale, bool changed = true)
+    {
+        _target.Canvas.Clear(SKColors.Transparent);
+        if (changed) _content++;
         var start = Stopwatch.GetTimestamp();
-        double held;
-        lock (s.Document.SyncRoot)
-        {
-            if (!renderer.TryDraw(canvas, s, visible, scale, _gpu.Context))
-                throw new InvalidOperationException("退回 CPU 路徑：" + renderer.LastError);
-            held = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        }
+        renderer.DrawFrame(_target.Canvas, s, new SKSize(ViewW, ViewH), new ViewportTransform(scale, 0, 0), _content,
+            _gpu.Context, SKFilterQuality.None,
+            _ => throw new InvalidOperationException("退回 CPU 路徑：" + renderer.LastError), GpuLayerRenderer.UploadBudgetBytes);
         _gpu.Finish();
-        canvas.Restore();
-        return (held, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        return (renderer.LastLockMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
 
     private static (double Lock, double Frame) Median(Func<(double Lock, double Frame)> sample)
@@ -171,7 +193,7 @@ internal static class RenderBench
             File.AppendAllText(path, line + Environment.NewLine);
     }
 
-    private static EditorSession PhotoSession(int w, int h)
+    internal static EditorSession PhotoSession(int w, int h)
     {
         var doc = new Document(w, h);
         var layer = new RasterLayer { Name = "相片" };
@@ -186,7 +208,7 @@ internal static class RenderBench
     }
 
     /// <summary>漸層加雜訊：純色圖的縮小與上傳可能走捷徑，量不到真的成本。</summary>
-    private static unsafe SKBitmap Photo(int w, int h)
+    internal static unsafe SKBitmap Photo(int w, int h)
     {
         var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
         var pixels = (uint*)bitmap.GetPixels();

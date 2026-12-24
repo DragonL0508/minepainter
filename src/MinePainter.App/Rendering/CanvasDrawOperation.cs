@@ -11,8 +11,8 @@ using SkiaSharp;
 namespace MinePainter.App.Rendering;
 
 /// <summary>
-/// 走 ISkiaSharpApiLeaseFeature 直接拿 GPU-backed SKCanvas 上屏合成結果，
-/// 並疊畫選取螞蟻線與工具幾何預覽。在 Avalonia render thread 執行。
+/// 走 ISkiaSharpApiLeaseFeature 直接拿 GPU-backed SKCanvas：文件內容交給 <see cref="GpuLayerRenderer.DrawFrame"/>，
+/// 這裡每幀在上面疊畫格線、選取螞蟻線與工具幾何預覽。在 Avalonia render thread 執行。
 /// </summary>
 public sealed class CanvasDrawOperation : ICustomDrawOperation
 {
@@ -23,6 +23,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     private readonly ViewportTransform _viewport;
     private readonly FrameStats _stats;
     private readonly GpuLayerRenderer _gpuRenderer;
+    private readonly long _contentSerial;
 
     private readonly bool _highlightSelection;
     private readonly bool _showPixelGrid;
@@ -34,9 +35,10 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     private readonly bool _smoothZoom;
 
     public CanvasDrawOperation(Rect bounds, EditorSession session, ViewportTransform viewport,
-        FrameStats stats, GpuLayerRenderer gpuRenderer, bool showPixelGrid = false, float contentFade = 1f,
-        bool smoothZoom = false, bool showPrintGuides = true)
+        FrameStats stats, GpuLayerRenderer gpuRenderer, long contentSerial, bool showPixelGrid = false,
+        float contentFade = 1f, bool smoothZoom = false, bool showPrintGuides = true)
     {
+        _contentSerial = contentSerial;
         _showPrintGuides = showPrintGuides;
         _printSpec = session.Document.Print;
         _printDpi = session.Document.CanvasDpi;
@@ -63,30 +65,6 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
 
     public Rect Bounds { get; }
 
-    // 透明棋盤格（螢幕固定 8px 方格；render thread 專用）
-    private static SKPaint? _checkerPaint;
-
-    private static SKPaint CheckerPaint
-    {
-        get
-        {
-            if (_checkerPaint != null) return _checkerPaint;
-            var bmp = new SKBitmap(new SKImageInfo(16, 16, SKColorType.Bgra8888, SKAlphaType.Premul));
-            using (var c = new SKCanvas(bmp))
-            {
-                c.Clear(SKColors.White);
-                using var grey = new SKPaint { Color = new SKColor(0xCC, 0xCC, 0xCC) };
-                c.DrawRect(0, 0, 8, 8, grey);
-                c.DrawRect(8, 8, 8, 8, grey);
-            }
-            _checkerPaint = new SKPaint
-            {
-                Shader = SKShader.CreateBitmap(bmp, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat),
-            };
-            return _checkerPaint;
-        }
-    }
-
     // 螞蟻線的影像留到選取或視埠變了才重算（render thread 專用）
     private static readonly SelectionOverlay Selection = new();
 
@@ -111,10 +89,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         _stats.OnFrame();
         if (TextBench.Enabled) TextBench.Run(canvas);
 
-        var drawn = 0;
-        var pending = 0;
         var frameClock = System.Diagnostics.Stopwatch.StartNew();
-        double lockWaitMs = 0;
 
         canvas.Save();
         canvas.ClipRect(SKRect.Create(0, 0, (float)Bounds.Width, (float)Bounds.Height));
@@ -136,104 +111,22 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
             canvas.SaveLayer(alphaPaint);
         }
 
-        // 透明棋盤格（view 空間、螢幕固定大小；也標示畫布範圍）
-        var docViewRect = SKRect.Create(
-            (float)_viewport.OffsetX, (float)_viewport.OffsetY,
-            (float)(_docWidth * _viewport.Scale), (float)(_docHeight * _viewport.Scale));
-        canvas.DrawRect(docViewRect, CheckerPaint);
+        if (VisibleTiles() is { } tiles) _compositor.SetVisibleTiles(tiles); // 不看合成結果也要報：效果先算看得到的
+        // 棋盤格、圖層，以及所有會跟圖層交接的覆疊；內容沒變的話只是把上一幀再貼一次
+        _gpuRenderer.DrawFrame(canvas, _session, new SKSize((float)Bounds.Width, (float)Bounds.Height), _viewport,
+            _contentSerial, lease.GrContext, QualityFor(_viewport.Scale), DrawTiles,
+            lease.GrContext == null ? long.MaxValue : GpuLayerRenderer.UploadBudgetBytes);
 
         canvas.Save();
         canvas.Translate((float)_viewport.OffsetX, (float)_viewport.OffsetY);
         var s = (float)_viewport.Scale;
         canvas.Scale(s, s);
 
-        // 夾到文件範圍：tile 是 256 對齊的，最後一排會超出畫布邊界，
-        // 不裁切的話那截「畫布外」也會顯示出來、還能被塗到。
-        // 只裁「內容」—— 選取框與把手要畫在畫布外（見下方 DrawSelectionAndPreview）。
+        // 只有格線夾到文件範圍；選取框與把手要畫在畫布外（見下）
         canvas.Save();
         canvas.ClipRect(SKRect.Create(0, 0, _docWidth, _docHeight));
-
-        // 可見 tile 範圍
-        var invS = 1.0 / _viewport.Scale;
-        var docL = Math.Max(0, (0 - _viewport.OffsetX) * invS);
-        var docT = Math.Max(0, (0 - _viewport.OffsetY) * invS);
-        var docR = Math.Min(_docWidth, (Bounds.Width - _viewport.OffsetX) * invS);
-        var docB = Math.Min(_docHeight, (Bounds.Height - _viewport.OffsetY) * invS);
-        var c0 = Math.Clamp((int)(docL / Tile.Size), 0, _compositor.TileCols - 1);
-        var r0 = Math.Clamp((int)(docT / Tile.Size), 0, _compositor.TileRows - 1);
-        var c1 = Math.Clamp((int)((docR - 1) / Tile.Size), 0, _compositor.TileCols - 1);
-        var r1 = Math.Clamp((int)((docB - 1) / Tile.Size), 0, _compositor.TileRows - 1);
-
-        // GPU 路徑：直接走圖層樹，效果交給 Skia 濾鏡。處理不了就 false，照舊走下面的 tile。
-        var gpuDrew = false;
-        var deviceScale = DeviceScale(canvas);
-        if (docR > docL && docB > docT)
-        {
-            _compositor.SetVisibleTiles(new SKRectI(c0, r0, c1, r1)); // 不看合成結果也要報：效果先算看得到的
-            var visible = new SKRectI((int)docL, (int)docT, (int)Math.Ceiling(docR), (int)Math.Ceiling(docB));
-            var lockStart = frameClock.Elapsed.TotalMilliseconds;
-            lock (_session.Document.SyncRoot)
-            {
-                lockWaitMs = frameClock.Elapsed.TotalMilliseconds - lockStart;
-                gpuDrew = _gpuRenderer.TryDraw(canvas, _session, visible, deviceScale, lease.GrContext);
-            }
-            _compositor.OnDemand = gpuDrew;
-        }
-
-        if (!gpuDrew && docR > docL && docB > docT)
-        {
-            var quality = QualityFor(_viewport.Scale);
-            using var tilePaint = new SKPaint { FilterQuality = quality };
-
-            // 拖曳中被拆下來的整個圖層：合成結果裡沒有它，由這裡補上。
-            // 只有轉場中（剛拆下來、或正在交還）才需要逐格判斷歸誰畫；
-            // 拖曳穩定期間可見範圍全是乾淨的，整片畫一次就好。
-            var visibleRect = new SKRectI(c0 * Tile.Size, r0 * Tile.Size,
-                (c1 + 1) * Tile.Size, (r1 + 1) * Tile.Size);
-            var layerOverlay = _session.LayerOverlay;
-            var overlayInTransition = layerOverlay != null && !_compositor.IsRegionClean(visibleRect);
-
-            for (var cy = r0; cy <= r1; cy++)
-            for (var cx = c0; cx <= c1; cx++)
-            {
-                var idx = new TileIndex(cx, cy);
-                if (_compositor.TryGetTile(idx, out var img))
-                {
-                    if (img != null)
-                    {
-                        // 最右／最下那格只取畫布內的那一段（見 GpuLayerRenderer.DrawImageWithinDoc：
-                        // 不然縮小檢視時邊緣會混到格子裡「畫布外」的透明，透出一條白線）
-                        var dst = SKRect.Create(cx * Tile.Size, cy * Tile.Size, Tile.Size, Tile.Size);
-                        var inter = SKRect.Intersect(dst, SKRect.Create(0, 0, _docWidth, _docHeight));
-                        if (inter == dst) canvas.DrawImage(img, dst.Left, dst.Top, tilePaint);
-                        else if (inter.Width > 0 && inter.Height > 0)
-                            canvas.DrawImage(img, SKRect.Create(0, 0, inter.Width, inter.Height), inter, tilePaint);
-                        drawn++;
-                    }
-                }
-                else
-                {
-                    pending++;
-                }
-
-                if (overlayInTransition && layerOverlay!.ShouldDraw(_compositor.IsTileClean(idx)))
-                {
-                    var tileRect = idx.ToPixelRect();
-                    canvas.Save();
-                    canvas.ClipRect(new SKRect(tileRect.Left, tileRect.Top, tileRect.Right, tileRect.Bottom));
-                    layerOverlay.Draw(canvas, tileRect, quality);
-                    canvas.Restore();
-                }
-            }
-
-            if (layerOverlay != null && !overlayInTransition && layerOverlay.ShouldDraw(tileIsClean: true))
-                layerOverlay.Draw(canvas, visibleRect, quality);
-        }
-
-        DrawFloatingOverlay(canvas, gpuDrew);
-        DrawTransformOverlay(canvas, gpuDrew);
         DrawPixelGrid(canvas);
-        canvas.Restore();                       // 文件範圍 clip
+        canvas.Restore();
 
         // 覆疊（螞蟻線／選取框／把手）不裁切：物件或選取被拉到畫布外時，
         // 把手還是要看得見才拉得回來（Pinta 把「把手在畫布外就不畫」列為 bug #1955）。
@@ -243,42 +136,91 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         if (hasAlphaLayer) canvas.Restore();    // 合成 alpha layer（fade）
         canvas.Restore();                       // 最外層 clip
 
-        _stats.PendingTiles = pending;
-        _stats.RecordFrameCost(lockWaitMs, frameClock.Elapsed.TotalMilliseconds, gpuDrew);
+        _stats.PendingTiles = _gpuRenderer.PendingTiles;
+        _stats.RecordFrameCost(_gpuRenderer.LastLockWaitMs, frameClock.Elapsed.TotalMilliseconds, _gpuRenderer.LastFrameOnGpu);
+    }
+
+    /// <summary>看得到的 tile 範圍（含兩端）；整份都在檢視區外就是 null。</summary>
+    private SKRectI? VisibleTiles()
+    {
+        var invS = 1.0 / _viewport.Scale;
+        var docL = Math.Max(0, (0 - _viewport.OffsetX) * invS);
+        var docT = Math.Max(0, (0 - _viewport.OffsetY) * invS);
+        var docR = Math.Min(_docWidth, (Bounds.Width - _viewport.OffsetX) * invS);
+        var docB = Math.Min(_docHeight, (Bounds.Height - _viewport.OffsetY) * invS);
+        if (docR <= docL || docB <= docT) return null;
+
+        return new SKRectI(
+            Math.Clamp((int)(docL / Tile.Size), 0, _compositor.TileCols - 1),
+            Math.Clamp((int)(docT / Tile.Size), 0, _compositor.TileRows - 1),
+            Math.Clamp((int)((docR - 1) / Tile.Size), 0, _compositor.TileCols - 1),
+            Math.Clamp((int)((docB - 1) / Tile.Size), 0, _compositor.TileRows - 1));
     }
 
     /// <summary>
-    /// 變形手勢（縮放/旋轉拖曳）期間的預覽，只給合成器路徑用：像素已從合成結果拿掉，
-    /// 由這裡以目前矩陣直接畫（見 TransformSession.BeginGesturePreview）——
-    /// 拖曳中一格 tile 都不重寫、不重合成，成本與步數無關。
-    /// GPU 路徑是照層序畫的（GpuLayerRenderer.DrawRaster），輪不到這裡。
-    /// 手勢結束後殘影（HandingOver）會蓋在剛寫入的 High 蓋章上，等合成器追上才收。
+    /// 退路：這份文件 GPU 路徑處理不了（或畫到一半出錯）時，貼合成器的 tile，再補上合成器交給這裡畫的覆疊。
+    /// canvas 在文件座標、已經夾在畫布範圍內；回傳還有幾格沒合成好。
     /// </summary>
-    private void DrawTransformOverlay(SKCanvas canvas, bool gpuDrew)
+    private int DrawTiles(SKCanvas canvas)
     {
-        var overlay = _session.Transform?.Overlay;
-        if (overlay == null) return;
-        // GPU 路徑已經照層序把手勢中的像素畫進去了（交接中的殘影仍由這裡補，那時層裡已是蓋章後的內容）
-        if (gpuDrew && !overlay.HandingOver) return;
+        if (VisibleTiles() is not { } tiles) return 0;
+        int c0 = tiles.Left, r0 = tiles.Top, c1 = tiles.Right, r1 = tiles.Bottom;
+        var pending = 0;
+        var quality = QualityFor(_viewport.Scale);
+        using var tilePaint = new SKPaint { FilterQuality = quality };
 
-        if (overlay.Warp is { } warp)
+        // 拖曳中被拆下來的整個圖層：合成結果裡沒有它，由這裡補上。
+        // 只有轉場中（剛拆下來、或正在交還）才需要逐格判斷歸誰畫；
+        // 拖曳穩定期間可見範圍全是乾淨的，整片畫一次就好。
+        var visibleRect = new SKRectI(c0 * Tile.Size, r0 * Tile.Size,
+            (c1 + 1) * Tile.Size, (r1 + 1) * Tile.Size);
+        var layerOverlay = _session.LayerOverlay;
+        var overlayInTransition = layerOverlay != null && !_compositor.IsRegionClean(visibleRect);
+
+        for (var cy = r0; cy <= r1; cy++)
+        for (var cx = c0; cx <= c1; cx++)
         {
-            // 彎曲：矩陣之後再套貝茲網格（三角網格貼圖，拖曳中同樣只換網格不重合成）
-            foreach (var (_, image, src, wm, _) in overlay.Items)
-                warp.Draw(canvas, image, src, wm, SKFilterQuality.Low);
-            return;
+            var idx = new TileIndex(cx, cy);
+            if (_compositor.TryGetTile(idx, out var img))
+            {
+                if (img != null)
+                {
+                    // 最右／最下那格只取畫布內的那一段（見 GpuLayerRenderer.DrawWithin：
+                    // 不然縮小檢視時邊緣會混到格子裡「畫布外」的透明，透出一條白線）
+                    var dst = SKRect.Create(cx * Tile.Size, cy * Tile.Size, Tile.Size, Tile.Size);
+                    var inter = SKRect.Intersect(dst, SKRect.Create(0, 0, _docWidth, _docHeight));
+                    if (inter == dst) canvas.DrawImage(img, dst.Left, dst.Top, tilePaint);
+                    else if (inter.Width > 0 && inter.Height > 0)
+                        canvas.DrawImage(img, SKRect.Create(0, 0, inter.Width, inter.Height), inter, tilePaint);
+                }
+            }
+            else
+            {
+                pending++;
+            }
+
+            if (overlayInTransition && layerOverlay!.ShouldDraw(_compositor.IsTileClean(idx)))
+            {
+                var tileRect = idx.ToPixelRect();
+                canvas.Save();
+                canvas.ClipRect(new SKRect(tileRect.Left, tileRect.Top, tileRect.Right, tileRect.Bottom));
+                layerOverlay.Draw(canvas, tileRect, quality);
+                canvas.Restore();
+            }
         }
 
-        using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low, IsAntialias = true };
-        // 逐項的矩陣：像素與物件快照的基準時間不同（見 TransformSession.GestureOverlay.Items）
-        foreach (var (_, image, src, itemMatrix, _) in overlay.Items)
-        {
-            var m = itemMatrix;
-            canvas.Save();
-            canvas.Concat(ref m);
-            canvas.DrawImage(image, src.Left, src.Top, paint);
-            canvas.Restore();
-        }
+        if (layerOverlay != null && !overlayInTransition && layerOverlay.ShouldDraw(tileIsClean: true))
+            layerOverlay.Draw(canvas, visibleRect, quality);
+
+        // 拖曳中的浮動內容、物件、變形手勢不進合成器：逐格重合成的成本正比於面積，大片內容會看到一格一格追上來。
+        // 改成一張圖上屏，成本與面積無關；FloatingOverlay 只有在結果完全相同時才非 null（見 FloatingSelection.CanOverlay）。
+        // Ghost 與交接中的變形＝已經落地、但合成器還沒重畫完的殘影，少了它畫面會閃一下。
+        if (_session.Ghost is { } ghost) PlacedImage.Of(ghost, quality).Draw(canvas);
+        if (_session.ElementOverlay is { Image: not null } element) PlacedImage.Of(element, quality).Draw(canvas);
+        if (_session.FloatingOverlay is { } floating) PlacedImage.Of(floating, quality).Draw(canvas);
+        if (_session.Transform?.Overlay is { } gesture)
+            foreach (var item in gesture.Items) PlacedImage.Of(item, gesture.Warp).Draw(canvas);
+        return pending;
     }
 
     /// <summary>
@@ -306,98 +248,6 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
             FilterQuality = SKFilterQuality.Medium,
         };
         canvas.DrawImage(image, dst, paint);
-    }
-
-    /// <summary>
-    /// 拖曳中的浮動選取內容：直接畫在合成結果上，不進合成器。
-    ///
-    /// 合成器逐格重畫的成本正比於選取面積 —— 大片內容一次移動要重合成數十格，
-    /// 跟不上滑鼠就會看到內容一格一格追上來。這裡改成一張圖上屏，成本與面積無關。
-    /// 只有在「結果完全相同」時 <see cref="EditorSession.FloatingOverlay"/> 才非 null
-    /// （判準見 FloatingSelection.CanOverlay），否則仍由合成器畫、這裡什麼都不做。
-    ///
-    /// Ghost = 已經落地／取消、但合成器還沒重畫完的殘影，少了它畫面會閃一下。
-    /// </summary>
-    private void DrawFloatingOverlay(SKCanvas canvas, bool gpuDrew)
-    {
-        // 縮放取樣與 tile 同調（見 QualityFor）
-        var quality = QualityFor(_viewport.Scale);
-
-        // 殘影仍然要畫：效果翻不成 GPU 濾鏡的圖層，畫面上那份效果還是 CPU 快取算的，
-        // 落地後到重算完之間有個空窗，少了殘影就會閃一下（物件先變成沒有效果的樣子）。
-        // 效果整串都交給 GPU 的那條路根本不會產生殘影（沒有快照），所以不會重疊。
-        if (_session.Ghost is { } ghost)
-        {
-            using var paint = new SKPaint
-            {
-                FilterQuality = ghost.Rotation != 0 ? SKFilterQuality.Low : quality,
-                IsAntialias = ghost.Rotation != 0,
-            };
-            if (ghost.Rotation != 0)
-            {
-                canvas.Save();
-                canvas.RotateDegrees(ghost.Rotation, ghost.Pivot.X, ghost.Pivot.Y);
-            }
-            canvas.DrawImage(ghost.Image, ghost.Rect, paint);
-            if (ghost.Rotation != 0) canvas.Restore();
-        }
-
-        // 手勢中的文字物件：一張圖跟著滑鼠走／轉／縮（原件已隱藏）。
-        // GPU 路徑會直接把原件套上手勢變換畫出來（效果即時算），這裡就不能再貼一次快照 ——
-        // 不然畫面上會同時有兩份文字。
-        if (!gpuDrew && _session.ElementOverlay is { Image: not null } element)
-        {
-            var elementRect = element.CurrentRect; // 只讀一次：UI thread 正在改它
-            var rotation = element.Rotation;
-            // 太大的物件覆疊圖是降解析度存的（見 EditorSession.OverlayScale），
-            // 放大回原本的框時要平滑取樣，不然糊之外還會有硬邊格子
-            var reduced = element.Image.Width < element.Bounds.Width;
-            var transformed = rotation != 0 || reduced ||
-                              elementRect.Width != element.Bounds.Width ||
-                              elementRect.Height != element.Bounds.Height;
-            using var paint = new SKPaint
-            {
-                // 縮放／旋轉中的預覽用 Low（放開後合成器會用完整品質重畫）
-                FilterQuality = transformed ? SKFilterQuality.Low : quality,
-                IsAntialias = transformed,
-            };
-            if (rotation != 0)
-            {
-                canvas.Save();
-                var pivot = element.Pivot; // 物件真正的旋轉軸心，不是這張圖的中心
-                canvas.RotateDegrees(rotation, pivot.X, pivot.Y);
-            }
-            canvas.DrawImage(element.Image!, elementRect, paint);
-            if (rotation != 0) canvas.Restore();
-        }
-
-        // 浮動內容在 GPU 路徑是照層序畫進去的（見 GpuLayerRenderer.DrawRaster）
-        if (gpuDrew || _session.FloatingOverlay is not { } floating) return;
-        var rect = floating.TargetRect; // 只讀一次：UI thread 正在改它
-        var scaled = rect.Width != floating.PixelSize.Width ||
-                     rect.Height != floating.PixelSize.Height; // 續接時像素是原始那份，比像素不比 SourceBounds
-        using (var paint = new SKPaint
-               {
-                   // 縮放中的預覽用 Low：High+AA 每格要 1.5ms，落地時才用得起
-                   FilterQuality = scaled ? SKFilterQuality.Low : quality,
-                   IsAntialias = scaled,
-               })
-        {
-            canvas.DrawImage(floating.Pixels, rect, paint);
-        }
-    }
-
-    /// <summary>
-    /// 「一個文件像素現在等於幾個螢幕像素」——GPU 路徑用它選 LOD 階（見 GpuLayerRenderer.LodLevelFor）。
-    ///
-    /// 不能直接拿 _viewport.Scale：那是 DIP 尺度，150% 顯示器上真正的取樣率還要再乘 1.5，
-    /// 少乘會選到太粗的一階、把畫面糊掉。這裡的 canvas 已經套完所有變換，量它最準。
-    /// </summary>
-    private double DeviceScale(SKCanvas canvas)
-    {
-        var m = canvas.TotalMatrix;
-        var det = Math.Abs(m.ScaleX * m.ScaleY - m.SkewX * m.SkewY);
-        return det > 0 && float.IsFinite(det) ? Math.Sqrt(det) : _viewport.Scale;
     }
 
     /// <summary>在 doc 座標系（canvas 已套 viewport 變換）畫螞蟻線與工具預覽。</summary>
@@ -756,71 +606,5 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
 
     public void Dispose()
     {
-    }
-}
-
-/// <summary>
-/// MINEPAINTER_DEBUG_TEXTBENCH=1：每幀在畫布上用 Skia 直接畫三種文字各 30 段並計時
-/// （系統字型英文、內嵌 Noto 中文、內嵌 Noto 假粗體中文），找「文字繪製為什麼慢」用。
-/// </summary>
-public static class TextBench
-{
-    public static readonly bool Enabled = Environment.GetEnvironmentVariable("MINEPAINTER_DEBUG_TEXTBENCH") == "1";
-    public static double LatinMs, CjkMs, CjkBoldMs, CjkNewFontMs, CjkStreamMs, CjkAvaloniaMs;
-    public static long FontCacheUsed, FontCacheLimit;
-    private static SKFont? _latin, _cjk, _cjkBold, _cjkStream, _cjkAvalonia;
-    private static SKTextBlob? _latinBlob, _cjkBlob, _cjkBoldBlob, _cjkStreamBlob;
-
-    public static void Run(SKCanvas canvas)
-    {
-        var noto = Core.Vectors.BundledFont.Typeface;
-        if (noto == null) return;
-        _latin ??= new SKFont(SKTypeface.FromFamilyName("Segoe UI"), 13) { Subpixel = true, Edging = SKFontEdging.SubpixelAntialias };
-        _cjk ??= new SKFont(noto, 13) { Subpixel = true, Edging = SKFontEdging.SubpixelAntialias };
-        _cjkBold ??= new SKFont(noto, 13) { Subpixel = true, Edging = SKFontEdging.SubpixelAntialias, Embolden = true };
-        _latinBlob ??= SKTextBlob.Create("Layer Properties Sample Text", _latin);
-        _cjkBlob ??= SKTextBlob.Create("圖層屬性範例文字效果調整", _cjk);
-        _cjkBoldBlob ??= SKTextBlob.Create("圖層屬性範例文字效果調整", _cjkBold);
-        using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true };
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (var i = 0; i < 30; i++) canvas.DrawText(_latinBlob, 10, 20 + i * 2, paint);
-        canvas.Flush();
-        LatinMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
-        for (var i = 0; i < 30; i++) canvas.DrawText(_cjkBlob, 10, 120 + i * 2, paint);
-        canvas.Flush();
-        CjkMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
-        for (var i = 0; i < 30; i++) canvas.DrawText(_cjkBoldBlob, 10, 220 + i * 2, paint);
-        canvas.Flush();
-        CjkBoldMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
-        // 每次都新建 SKFont + blob（模擬「字面每幀重建」的情況）
-        for (var i = 0; i < 30; i++)
-        {
-            using var f = new SKFont(noto, 13) { Subpixel = true, Edging = SKFontEdging.SubpixelAntialias };
-            using var b = SKTextBlob.Create("圖層屬性範例文字效果調整", f);
-            canvas.DrawText(b, 10, 320 + i * 2, paint);
-        }
-        canvas.Flush();
-        CjkNewFontMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
-        // 用 managed Stream 建的字面（Avalonia 的 EmbeddedFontCollection 就是這樣建的）
-        if (_cjkStream == null)
-        {
-            var stream = Avalonia.Platform.AssetLoader.Open(new Uri("avares://MinePainter.App/Assets/Fonts/NotoSansTC-Regular.otf"));
-            _cjkStream = new SKFont(SKTypeface.FromStream(stream), 13) { Subpixel = true, Edging = SKFontEdging.SubpixelAntialias };
-            _cjkStreamBlob = SKTextBlob.Create("圖層屬性範例文字效果調整", _cjkStream);
-        }
-        for (var i = 0; i < 30; i++) canvas.DrawText(_cjkStreamBlob, 10, 420 + i * 2, paint);
-        canvas.Flush();
-        CjkStreamMs = sw.Elapsed.TotalMilliseconds; sw.Restart();
-        // 每幀換不同字（讓快取失效），看 stream 字面「新字形」的成本
-        if (_cjkAvalonia == null) _cjkAvalonia = _cjkStream;
-        var text = string.Concat(Enumerable.Range(0, 12).Select(i => (char)(0x4E00 + (Environment.TickCount / 16 + i * 7) % 3000)));
-        using (var b = SKTextBlob.Create(text, _cjkAvalonia))
-        {
-            for (var i = 0; i < 30; i++) canvas.DrawText(b, 10, 520 + i * 2, paint);
-        }
-        canvas.Flush();
-        CjkAvaloniaMs = sw.Elapsed.TotalMilliseconds;
-        FontCacheUsed = SKGraphics.GetFontCacheUsed();
-        FontCacheLimit = SKGraphics.GetFontCacheLimit();
     }
 }

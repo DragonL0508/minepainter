@@ -17,6 +17,8 @@ public class GpuImageCacheTests
         var session = new EditorSession(doc);
         using var compositor = session.Compositor;
         var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot) // 純色的底整層共用同一格 tile，先分開才數得出重算了幾格
+            foreach (var idx in TileIndex.CoveringRect(doc.Bounds)) layer.Surface.GetTileForWrite(idx);
         using var renderer = new GpuLayerRenderer();
         using var target = SKSurface.Create(new SKImageInfo(256, 256, SKColorType.Bgra8888, SKAlphaType.Premul));
         void Draw(double scale)
@@ -29,17 +31,17 @@ public class GpuImageCacheTests
         }
 
         Draw(0.125);
-        Assert.Equal(64, renderer.LastSourceCopies);
+        Assert.Equal(64, renderer.LastMipBuilds);
         Assert.Equal(1, renderer.LastLodBuilds);
         Draw(0.125);
-        Assert.Equal(0, renderer.LastSourceCopies);
+        Assert.Equal(0, renderer.LastMipBuilds);
         Assert.Equal(0, renderer.LastLodBuilds);
         for (var i = 0; i < 8; i++) Draw(1);
         Draw(0.125);
         Assert.Equal(0, renderer.LastLodBuilds);
         lock (doc.SyncRoot) layer.Surface.Fill(new SKRectI(0, 0, 256, 256), SKColors.Blue);
         Draw(0.125);
-        Assert.Equal(1, renderer.LastSourceCopies);
+        Assert.Equal(1, renderer.LastMipBuilds);
         Assert.Equal(1, renderer.LastLodBuilds);
         using var image = target.Snapshot();
         using var bitmap = SKBitmap.FromImage(image);
@@ -74,8 +76,13 @@ public class GpuImageCacheTests
             using var bitmap = SKBitmap.FromImage(image);
             Assert.Equal(SKColors.Red, bitmap.GetPixel(128, 128));
         }
+        // 圖層拿掉，畫面跟著空；貼圖認的是內容，不必馬上丟（復原回來直接用），總量守住預算就好
         lock (doc.SyncRoot) doc.Root.Remove(doc.ActiveLayer!);
+        target.Canvas.Clear(SKColors.Transparent);
         lock (doc.SyncRoot) Assert.True(renderer.TryDraw(target.Canvas, session, doc.Bounds, 0.5));
-        Assert.Equal(0, renderer.CachedImageBytes);
+        Assert.InRange(renderer.CachedImageBytes, 0, renderer.ImageCacheBudgetBytes);
+        using var emptied = target.Snapshot();
+        using var emptiedBitmap = SKBitmap.FromImage(emptied);
+        Assert.Equal(0, emptiedBitmap.GetPixel(128, 128).Alpha);
     }
 }

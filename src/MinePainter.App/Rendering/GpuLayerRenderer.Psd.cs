@@ -1,6 +1,5 @@
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Layers;
-using MinePainter.Core.Tools;
 using SkiaSharp;
 
 namespace MinePainter.App.Rendering;
@@ -131,7 +130,7 @@ public sealed unsafe partial class GpuLayerRenderer
         return false;
     }
 
-    private bool TryDrawPsdComposite(SKCanvas canvas, EditorSession session, SKRectI visibleDoc)
+    private bool TryDrawPsdComposite(SKCanvas canvas, SceneGroup root)
     {
         _psdCompositeEffect ??= SKRuntimeEffect.Create(PsdCompositeShader, out _);
         _psdBlendEffect ??= SKRuntimeEffect.Create(PsdBlendShader, out _);
@@ -139,28 +138,20 @@ public sealed unsafe partial class GpuLayerRenderer
         LastMaskUploads = 0;
         LastBackdropSnapshots = 0;
 
-        var matrix = canvas.TotalMatrix;
-        var mapped = matrix.MapRect(new SKRect(visibleDoc.Left, visibleDoc.Top, visibleDoc.Right, visibleDoc.Bottom));
-        var bounds = SKRectI.Intersect(canvas.DeviceClipBounds, new SKRectI(
-            (int)Math.Floor(mapped.Left), (int)Math.Floor(mapped.Top),
-            (int)Math.Ceiling(mapped.Right), (int)Math.Ceiling(mapped.Bottom)));
+        var bounds = VisibleOn(canvas);
         if (bounds.IsEmpty) return true;
         var info = new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
         try
         {
             var surface = AcquirePsdSurface(info);
             if (surface == null) return false;
-            var target = surface.Canvas;
-            target.Translate(-bounds.Left, -bounds.Top);
-            target.Concat(ref matrix);
-            target.ClipRect(new SKRect(visibleDoc.Left, visibleDoc.Top, visibleDoc.Right, visibleDoc.Bottom));
-            if (!DrawPsdChildren(surface, session, session.Document.Root, visibleDoc)) return false;
+            EnterVisible(surface.Canvas, canvas.TotalMatrix, bounds);
+            if (!DrawPsdChildren(surface, root)) return false;
             var result = Snap(surface);
             canvas.Save();
             canvas.ResetMatrix();
             canvas.DrawImage(result, bounds.Left, bounds.Top);
             canvas.Restore();
-            SweepMaskTextures();
             return true;
         }
         finally
@@ -171,7 +162,7 @@ public sealed unsafe partial class GpuLayerRenderer
 
     // ---- surface 池與快照 ----
 
-    private SKSurface? CreatePsdSurface(SKImageInfo info) =>
+    private SKSurface? CreateSurface(SKImageInfo info) =>
         _gpuContext != null ? SKSurface.Create(_gpuContext, true, info) : SKSurface.Create(info);
 
     private SKSurface? AcquirePsdSurface(SKImageInfo info)
@@ -179,7 +170,7 @@ public sealed unsafe partial class GpuLayerRenderer
         if (_scratchInfo != info) ResetScratchPool(info);
         if (_psdSurface == null)
         {
-            _psdSurface = CreatePsdSurface(info);
+            _psdSurface = CreateSurface(info);
             if (_psdSurface == null) return null;
         }
         PrepareSurface(_psdSurface);
@@ -192,7 +183,7 @@ public sealed unsafe partial class GpuLayerRenderer
         if (_scratchPool.Count > 0) surface = _scratchPool.Pop();
         else
         {
-            surface = CreatePsdSurface(_scratchInfo);
+            surface = CreateSurface(_scratchInfo);
             if (surface == null) return null;
         }
         PrepareSurface(surface);
@@ -263,11 +254,11 @@ public sealed unsafe partial class GpuLayerRenderer
     private enum MaskCoverage { Full, Empty, Partial }
 
     /// <summary>遮色片在可見範圍上的樣子：整片預設值就不必逐像素做（絕大多數格子都是這種）。</summary>
-    private static MaskCoverage ClassifyMask(LayerMask? mask, SKRectI visibleDoc)
+    private MaskCoverage ClassifyMask(LayerMask? mask)
     {
         if (mask == null) return MaskCoverage.Full;
         var rendered = mask.Rendered;
-        if (rendered.Bounds.IntersectsWith(visibleDoc)) return MaskCoverage.Partial;
+        if (rendered.Bounds.IntersectsWith(_visible)) return MaskCoverage.Partial;
         return rendered.DefaultValue switch
         {
             255 => MaskCoverage.Full,
@@ -339,48 +330,41 @@ public sealed unsafe partial class GpuLayerRenderer
 
     // ---- 圖層樹 ----
 
-    private bool DrawPsdChildren(SKSurface target, EditorSession session, GroupLayer group, SKRectI visibleDoc)
+    private bool DrawPsdChildren(SKSurface target, SceneGroup group)
     {
         foreach (var child in group.Children)
         {
-            if (!child.IsVisible || child.Opacity <= 0) continue;
             // 群組的遮色片包住整組的操作，在 DrawPsdGroup 裡處理
-            var childMask = child is GroupLayer ? null : child.Mask;
-            var coverage = ClassifyMask(childMask, visibleDoc);
+            var childMask = child is SceneGroup ? null : child.Mask;
+            var coverage = ClassifyMask(childMask);
             if (coverage == MaskCoverage.Empty) continue; // 可見範圍整片被遮掉：畫了等於沒畫
 
-            var custom = child is not GroupLayer && CustomBlend.IsCustom(child.BlendMode);
+            var custom = child is not SceneGroup && CustomBlend.IsCustom(child.BlendMode);
             var restore = child.RestrictedChannels != 0 || coverage == MaskCoverage.Partial;
             var before = restore || custom ? SnapBackdrop(target) : null;
             switch (child)
             {
-                case RasterLayer raster when custom:
+                case SceneLayer layer when custom:
                 {
                     var content = AcquireScratch();
                     if (content == null) return false;
                     content.Canvas.SetMatrix(target.Canvas.TotalMatrix);
-                    DrawRaster(content.Canvas, session, raster, visibleDoc, plain: true);
-                    if (!BlendCustom(target, before!, Snap(content), raster.Opacity, raster.BlendMode)) return false;
+                    DrawLayer(content.Canvas, layer, plain: true);
+                    if (!BlendCustom(target, before!, Snap(content), layer.Opacity, layer.BlendMode)) return false;
                     ReleaseScratch(content);
                     break;
                 }
-                case RasterLayer raster:
-                    DrawRaster(target.Canvas, session, raster, visibleDoc);
+                case SceneLayer layer:
+                    DrawLayer(target.Canvas, layer);
                     break;
-                case AdjustmentLayer adjustment:
+                case SceneAdjustment adjustment:
                 {
-                    var source = Snap(target);
-                    using var paint = new SKPaint
-                    {
-                        ColorFilter = AdjustmentFilter(adjustment),
-                        Color = SKColors.White.WithAlpha((byte)(adjustment.Opacity * 255)),
-                        BlendMode = adjustment.Opacity >= 1 ? SKBlendMode.Src : SKBlendMode.SrcOver,
-                    };
-                    DrawPsdDeviceImage(target.Canvas, source, paint);
+                    using var paint = AdjustmentPaint(adjustment);
+                    DrawPsdDeviceImage(target.Canvas, Snap(target), paint);
                     break;
                 }
-                case GroupLayer nested:
-                    if (!DrawPsdGroup(target, session, nested, visibleDoc)) return false;
+                case SceneGroup nested:
+                    if (!DrawPsdGroup(target, nested)) return false;
                     break;
             }
             if (restore && !ApplyPsdMask(target, before!, coverage == MaskCoverage.Partial ? childMask : null, 1, child.RestrictedChannels))
@@ -389,9 +373,9 @@ public sealed unsafe partial class GpuLayerRenderer
         return true;
     }
 
-    private bool DrawPsdGroup(SKSurface target, EditorSession session, GroupLayer group, SKRectI visibleDoc)
+    private bool DrawPsdGroup(SKSurface target, SceneGroup group)
     {
-        var coverage = ClassifyMask(group.Mask, visibleDoc);
+        var coverage = ClassifyMask(group.Mask);
         if (coverage == MaskCoverage.Empty) return true;
         var mask = coverage == MaskCoverage.Partial ? group.Mask : null;
         var pass = group.IsPassThrough && group.BlendMode == BlendMode.Normal && !group.HasActiveEffects;
@@ -400,7 +384,7 @@ public sealed unsafe partial class GpuLayerRenderer
             // 直通：子層直接畫在背景上；遮色片與群組不透明度作用在「畫前／畫後」的差異上
             var restore = mask != null || group.Opacity < 1;
             var before = restore ? SnapBackdrop(target) : null;
-            if (!DrawPsdChildren(target, session, group, visibleDoc)) return false;
+            if (!DrawPsdChildren(target, group)) return false;
             return !restore || ApplyPsdMask(target, before!, mask, group.Opacity, 0);
         }
 
@@ -410,14 +394,9 @@ public sealed unsafe partial class GpuLayerRenderer
         var isolated = AcquireScratch();
         if (isolated == null) return false;
         isolated.Canvas.SetMatrix(target.Canvas.TotalMatrix);
-        isolated.Canvas.ClipRect(new SKRect(visibleDoc.Left, visibleDoc.Top, visibleDoc.Right, visibleDoc.Bottom));
-        if (group.EffectsRendered && GestureOf(session)?.IsInside(group) != true)
-        {
-            // 整組套過效果的那份已經算好了就直接畫它（外框／陰影包住整組，而不是每個子層各一份）
-            DrawSurface(isolated.Canvas, GroupImages(group), group.FxCache.Surface, SKPointI.Empty,
-                visibleDoc, 1f, BlendMode.Normal);
-        }
-        else if (!DrawPsdChildren(isolated, session, group, visibleDoc)) return false;
+        isolated.Canvas.ClipRect(new SKRect(_visible.Left, _visible.Top, _visible.Right, _visible.Bottom));
+        if (group.Rendered is { } rendered) DrawSurface(isolated.Canvas, rendered);
+        else if (!DrawPsdChildren(isolated, group)) return false;
 
         var content = Snap(isolated);
         if (custom)

@@ -19,42 +19,21 @@ public class RotationDisplayTests(ITestOutputHelper output)
     private const int W = 800;
     private const int H = 600;
 
-    /// <summary>畫一幀（照 CanvasDrawOperation 的順序：GPU 圖層樹 → 殘影 → 交接中的手勢覆疊）。</summary>
-    private static SKBitmap Frame(EditorSession session, GpuLayerRenderer renderer, SKSurface target)
+    private long _content;
+
+    /// <summary>畫一幀，走上屏的那條路。合成器正好握著鎖就再畫一次：這裡要看的是最新的樣子，不是上一幀。</summary>
+    private SKBitmap Frame(EditorSession session, GpuLayerRenderer renderer, SKSurface target)
     {
-        var canvas = target.Canvas;
-        canvas.Clear(SKColors.White);
-        bool gpuDrew;
-        lock (session.Document.SyncRoot)
+        _content++;
+        do
         {
-            gpuDrew = renderer.TryDraw(canvas, session, new SKRectI(0, 0, W, H), 1.0);
-        }
-        if (session.Ghost is { } ghost)
-        {
-            using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low, IsAntialias = true };
-            if (ghost.Rotation != 0)
-            {
-                canvas.Save();
-                canvas.RotateDegrees(ghost.Rotation, ghost.Pivot.X, ghost.Pivot.Y);
-            }
-            canvas.DrawImage(ghost.Image, ghost.Rect, paint);
-            if (ghost.Rotation != 0) canvas.Restore();
-        }
-        if (session.Transform?.Overlay is { } overlay && (!gpuDrew || overlay.HandingOver))
-        {
-            using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low, IsAntialias = true };
-            foreach (var (_, image, src, m, _) in overlay.Items)
-            {
-                var matrix = m;
-                canvas.Save();
-                canvas.Concat(ref matrix);
-                canvas.DrawImage(image, src.Left, src.Top, paint);
-                canvas.Restore();
-            }
-        }
-        canvas.Flush();
-        using var image2 = target.Snapshot();
-        return SKBitmap.FromImage(image2);
+            target.Canvas.Clear(SKColors.White);
+            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), ViewportTransform.Identity, _content, null,
+                SKFilterQuality.None, _ => 0);
+        } while (renderer.NeedsAnotherFrame);
+        target.Canvas.Flush();
+        using var image = target.Snapshot();
+        return SKBitmap.FromImage(image);
     }
 
     private static int Ink(SKBitmap bitmap)
@@ -176,7 +155,7 @@ public class RotationDisplayTests(ITestOutputHelper output)
     }
 
     /// <summary>抓著把手把內容搬到右下、還沒放開的那一幀：新位置要有、舊位置要空（圖層裡其實還是舊的樣子）。</summary>
-    private static void DragAwayAndCheck(EditorSession session, SKRectI oldPlace)
+    private void DragAwayAndCheck(EditorSession session, SKRectI oldPlace)
     {
         using var renderer = new GpuLayerRenderer();
         using var target = SKSurface.Create(new SKImageInfo(W, H, SKColorType.Bgra8888, SKAlphaType.Premul));
