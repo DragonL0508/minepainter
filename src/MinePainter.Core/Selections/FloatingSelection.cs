@@ -57,6 +57,12 @@ public sealed class FloatingSelection : IDisposable
     public bool IsCopy { get; private init; }
 
     /// <summary>
+    /// 提起之前圖層留著的原始高清來源。取消、或落地後復原，像素都會回到原樣，它也得跟著回來 ——
+    /// 以前只是框選一塊點一下再按 Esc，來源就沒了，之後放大或輸出原始解析度都是糊的。貼上不動圖層，不必記。
+    /// </summary>
+    internal LayerPixelSource? SourceBefore { get; private init; }
+
+    /// <summary>
     /// 快速模式貼上：<see cref="Pixels"/> 是縮到代理比例的那份，這裡是剪貼簿的原始高清像素
     /// （左上角同樣對齊 SourceBounds、整張填滿 SourceBounds）。落地時留成圖層的原始高清來源。
     /// 擁有權在本物件；null＝沒有。
@@ -167,6 +173,7 @@ public sealed class FloatingSelection : IDisposable
         }
 
         // 3) 從原圖層挖掉這塊（DstOut）
+        var source = layer.ValidPixelSource; // 挖完就對不上了，先記下來
         var before = layer.Surface.Snapshot();
         // 只挖 docBounds 內：那就是上面取出來的範圍，挖多了等於弄丟像素
         MaskPainter.Paint(layer, selection.Mask, docBounds, SKColors.White, SKBlendMode.DstOut);
@@ -174,6 +181,7 @@ public sealed class FloatingSelection : IDisposable
         return new FloatingSelection(layer.Id, lifted, docBounds, before, selection)
         {
             IsWholeContent = wholeContent,
+            SourceBefore = source,
         };
     }
 

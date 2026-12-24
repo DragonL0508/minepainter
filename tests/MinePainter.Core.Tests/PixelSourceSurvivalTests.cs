@@ -177,6 +177,36 @@ public class PixelSourceSurvivalTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 框選提起之後取消或復原_原始來源還在(bool move)
+    {
+        // 畫面看起來完全一樣，所以沒人發現：框選點一下再按 Esc，原圖就沒了，之後放大才糊
+        var (session, layer) = ProxyDoc();
+        using (session)
+        {
+            var before = layer.ValidPixelSource;
+            Assert.NotNull(before);
+            using var path = new SKPath();
+            path.AddRect(SKRect.Create(0, 0, 64, 64));
+            session.ApplySelection(SelectionMask.FromPath(path, session.Document.Bounds));
+            var floating = session.LiftSelection()!;
+            if (move)
+            {
+                floating.TargetRect = SKRect.Create(20, 10, 64, 64);
+                session.CommitFloating();
+                Assert.Null(layer.ValidPixelSource); // 內容真的改了
+                Assert.True(session.Undo());
+            }
+            else
+            {
+                session.CancelFloating();
+            }
+            Assert.Same(before, layer.ValidPixelSource);
+        }
+    }
+
     [Fact]
     public void 填滿選取範圍_原始來源作廢()
     {

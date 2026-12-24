@@ -198,7 +198,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             var keepSource = (hiRes != null || shrunk)
                 && (floating.IsWholeContent || (floating.IsPasted && !floating.BeforeSnapshot.Tiles.Any()))
                 && (long)floating.PixelSize.Width * floating.PixelSize.Height <= Documents.ScaleRules.MaxSourcePixels;
-            var sourceBefore = layer.ValidPixelSource;
+            var sourceBefore = floating.IsPasted ? layer.ValidPixelSource : floating.SourceBefore;
             if (sourceBefore != null) layer.TakePixelSource(); // 留給 undo（換像素會讓它失效）
 
             stamp.LandOn(layer.Surface);
@@ -306,6 +306,11 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
                 {
                     foreach (var (idx, tile) in floating.BeforeSnapshot.Tiles)
                         layer.Surface.RestoreTile(idx, tile);
+                    if (floating.SourceBefore is { } source)
+                    {
+                        source.Revision = layer.Surface.Revision; // 放回像素也算一次寫入，不對齊會被當成過期
+                        layer.SetPixelSource(source);
+                    }
                 }
                 // 像素回到原位；合成器追上前先用殘影頂著（貼上的內容是整個丟掉，不必）
                 var src = floating.SourceBounds;
