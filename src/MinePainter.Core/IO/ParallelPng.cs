@@ -63,8 +63,9 @@ public static unsafe partial class ParallelPng
     /// false＝求快（專案檔、剪貼簿）：Sub 濾鏡＋最快的壓縮。
     /// true＝求小（匯出成圖）：逐列挑濾鏡＋一般壓縮，整張不透明就不存 alpha；檔案大小與 Skia 的預設參數相當。
     /// </param>
-    public static void Write(SKPixmap pixels, Stream output, bool small = false) =>
-        Write(pixels.Width, pixels.Height, RowsOf(pixels), output, small, opaque: small && IsOpaque(pixels));
+    /// <param name="background">使用者沒有在等它、可能正在畫：少用幾個核心。</param>
+    public static void Write(SKPixmap pixels, Stream output, bool small = false, bool background = false) =>
+        Write(pixels.Width, pixels.Height, RowsOf(pixels), output, small, opaque: small && IsOpaque(pixels), background);
 
     internal static void Write(int width, int height, RowSource source, Stream output,
         bool small = false, bool opaque = false, bool background = false)

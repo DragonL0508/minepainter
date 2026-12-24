@@ -109,11 +109,8 @@ public sealed class AutoAlign : IDisposable
 
     private void ReadFloating(FloatingSelection floating)
     {
-        // 落地或 Esc 會立刻釋放浮動像素，背景還在讀就是存取違規、整個程式不見。
-        // 所以另開一個影像指著同一份像素，由著色器在原生端替它多握一份參考
-        var hold = floating.Pixels.ToShader();
-        using var pixels = floating.Pixels.PeekPixels();
-        var shared = SKImage.FromPixels(pixels, (_, _) => hold.Dispose());
+        // 落地或 Esc 會立刻釋放浮動內容，背景還在讀就是存取違規、整個程式不見：拿自己的一張（像素共用）
+        var shared = floating.SharePixels();
         _pasted = shared;
         _size = floating.PixelSize;
         _open = () => AlignImage.From(shared);
@@ -235,6 +232,7 @@ public sealed class AutoAlign : IDisposable
         var before = floating.TargetBounds;
         floating.TargetRect = place.MapRect(new SKRect(0, 0, floating.PixelSize.Width, floating.PixelSize.Height));
         MoveTool.InvalidateFloating(_session, floating, before);
+        _session.EndFloatingGesture(); // 接下來多半就是按 Enter：落地先在背景算
         return true;
     }
 

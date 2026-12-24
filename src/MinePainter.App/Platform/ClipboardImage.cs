@@ -157,8 +157,7 @@ internal static class ClipboardImage
     }
 
     /// <summary>
-    /// PNG（別的程式要 alpha 就靠它）壓好再補上去。求快不求小，實測 8000×4501 的照片：
-    /// Skia 預設（全部濾鏡＋zlib 6）16 秒、41 MB；只用 Sub 濾鏡＋zlib 1 是 2.2 秒、44 MB。
+    /// PNG（別的程式要 alpha 就靠它）壓好再補上去。求快不求小：要等它的是切到別的程式去貼的人。
     /// </summary>
     private static void AddPng(OwnCopy copy)
     {
@@ -167,7 +166,8 @@ internal static class ClipboardImage
         if (image == null) return; // 已經換成別的，放掉了
         using var pixels = image.PeekPixels();
         using var png = new MemoryStream();
-        if (!pixels.Encode(png, new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, 1)) || !Clipboard.TryOpen()) return;
+        ParallelPng.Write(pixels, png, background: true);
+        if (!Clipboard.TryOpen()) return;
         try
         {
             if (!IsCurrent(copy)) return;
