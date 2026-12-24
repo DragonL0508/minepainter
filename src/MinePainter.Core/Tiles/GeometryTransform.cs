@@ -19,7 +19,7 @@ public enum GeometryOp
 /// 兩者相加剛好是整張畫布的映射。256 的格線繞原點轉完還是格線，所以一格換一格、不必跨格拼像素，
 /// 畫布外的內容也跟著轉；反操作逐格還原，undo 因此不存像素。
 ///
-/// 平行一律走 <see cref="CompositeWorkers"/>：undo／redo 是握著 Document.SyncRoot 進來的。
+/// 平行一律走 <see cref="CompositeWorkers"/>：單層翻轉的 undo、記憶體不夠時的逐層轉都是握著 Document.SyncRoot 進來的。
 /// </summary>
 public static class GeometryTransform
 {

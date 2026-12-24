@@ -104,6 +104,58 @@ public class GeometryTileTests
     }
 
     [Theory, MemberData(nameof(Ops))]
+    public void 記憶體不夠時一層一層轉_結果跟整份一起轉一樣(GeometryOp op)
+    {
+        var (session, _) = NewSession();
+        using (session)
+        {
+            var doc = session.Document;
+            PixelProbe.AddMaskedScene(doc);
+            DocumentCommands.ApplyGeometry(session, op, "轉");
+            var expected = PixelProbe.Composite(doc);
+            Assert.True(session.Undo());
+
+            lock (doc.SyncRoot)
+            {
+                DocumentCommands.TurnOneByOne(doc, op, Canvas);
+                DocumentCommands.Refresh(doc, GeometryTransform.ResultSize(op, Canvas));
+            }
+            PixelProbe.Equal(expected, PixelProbe.Composite(doc), tolerance: 1);
+        }
+    }
+
+    /// <summary>草稿不認得的節點：用來讓「一層一層轉」在半路失敗。</summary>
+    private sealed class UnknownNode : LayerNode
+    {
+        public override SKRectI ContentBounds => SKRectI.Empty;
+    }
+
+    [Fact]
+    public void 一層一層轉到一半失敗_轉過的轉回原樣()
+    {
+        var (session, layer) = NewSession();
+        using (session)
+        {
+            var doc = session.Document;
+            var area = new SKRectI(-90, -60, 760, 500);
+            layer.Offset = new SKPointI(31, -17);
+            PixelProbe.Paint(layer, area);
+            var before = PixelProbe.Read(layer, area);
+
+            lock (doc.SyncRoot)
+            {
+                var unknown = new UnknownNode();
+                doc.Root.Add(unknown);
+                Assert.Throws<NotSupportedException>(() => DocumentCommands.TurnOneByOne(doc, GeometryOp.Rotate90CW, Canvas));
+                doc.Root.Remove(unknown); // 放開鎖之前拿掉：合成器也不認得它
+            }
+
+            Assert.Equal(new SKPointI(31, -17), layer.Offset);
+            PixelProbe.Equal(before, PixelProbe.Read(layer, area));
+        }
+    }
+
+    [Theory, MemberData(nameof(Ops))]
     public void 選取的軟邊逐點對得上_復原重做拿回同一份(GeometryOp op)
     {
         var (session, _) = NewSession();

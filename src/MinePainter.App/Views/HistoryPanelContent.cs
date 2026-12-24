@@ -59,24 +59,25 @@ public sealed class HistoryPanelContent : UserControl
 
         if (session != null)
         {
-            var history = session.History;
+            var undo = session.History.UndoStack;
+            var redo = session.History.RedoStack;
             _list.Items.Add(new ListBoxItem { Content = "◆ 起點", FontSize = 12 });
 
-            foreach (var entry in history.UndoStack)
+            foreach (var entry in undo)
                 _list.Items.Add(new ListBoxItem { Content = entry.Label, FontSize = 12 });
 
             // redo 端（灰色，最先可 redo 的在前）
-            for (var i = history.RedoStack.Count - 1; i >= 0; i--)
+            for (var i = redo.Count - 1; i >= 0; i--)
             {
                 _list.Items.Add(new ListBoxItem
                 {
-                    Content = history.RedoStack[i].Label,
+                    Content = redo[i].Label,
                     FontSize = 12,
                     Foreground = AppTheme.TextMutedBrush,
                 });
             }
 
-            _list.SelectedIndex = history.UndoStack.Count; // 目前位置
+            _list.SelectedIndex = undo.Count; // 目前位置
 
             if (_list.SelectedItem is { } sel) Dispatcher.UIThread.Post(() => _list.ScrollIntoView(sel), DispatcherPriority.Loaded);
         }

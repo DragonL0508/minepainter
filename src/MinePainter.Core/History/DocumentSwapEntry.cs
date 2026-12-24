@@ -48,19 +48,19 @@ internal sealed class DocumentSwapEntry : IHistoryEntry
 
     private void Swap(Document doc)
     {
-        var selection = _selection;
         lock (doc.SyncRoot)
         {
             var canvas = new SKSizeI(doc.Width, doc.Height);
             var output = new SKSizeI(doc.OutputWidth, doc.OutputHeight);
+            var selection = _session.Selection;
             _content.Swap();
             DocumentCommands.Refresh(doc, _canvas);
             if (_output is { } size) doc.SetOutputSize(size.Width, size.Height);
+            _session.ApplySelection(_selection); // 跟內容同一次換掉，才不會有一幀選取框對不上
             _canvas = canvas;
             _output = output;
+            _selection = selection;
         }
-        _selection = _session.Selection;
-        _session.ApplySelection(selection);
     }
 
     public void Dispose() => _content.Dispose();

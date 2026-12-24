@@ -3,24 +3,26 @@
 namespace MinePainter.Core.History;
 
 /// <summary>
-/// undo/redo 雙堆疊。Undo/Redo 在 UI thread 呼叫；Push 不一定 ——
+/// undo/redo 雙堆疊。Push、Undo、Redo 都不一定在 UI thread ——
 /// 平面化、調整影像大小、烙印效果、去背都在 ProgressDialog／Task.Run 的背景執行緒跑完才 Push，
+/// 翻轉與旋轉連復原、重做都在背景跑（<see cref="IHistoryEntry.Recomputes"/>），
 /// 所以 <see cref="Changed"/> 沒有 UI 執行緒保證，訂閱端自己 Dispatcher.UIThread.Post。
-/// 內部進入 Document.SyncRoot 執行 entry。
 /// 記憶體總量超過上限時從最舊淘汰。
 ///
 /// 上限是「所有開啟中的文件共用」（<see cref="GlobalMemoryLimit"/>）而不是每份文件各自一份 ——
 /// 每份各 1 GB 的話，開五個分頁的 undo 就能吃掉 5 GB。每份文件分到 1/N，
 /// 但不低於 <see cref="MinimumShareBytes"/>，開再多分頁每一份都還留得住幾步。
 ///
-/// 「開新分頁時把既有文件也縮到新的份額」意味著會從別的執行緒動到別份文件的堆疊，
-/// 所以兩個堆疊的存取都用 <c>_gate</c> 保護（進 Document.SyncRoot 之前才拿，沒有反向路徑）。
+/// 「開新分頁時把既有文件也縮到新的份額」意味著會從別的執行緒動到別份文件的堆疊，所以要上鎖，而且分兩把：
+/// <c>_turn</c> 讓動堆疊的人一次一個，做一步的全程都握著；<c>_gate</c> 只在讀寫清單的那一瞬間握 ——
+/// 一步要算多久，介面都問得到 <see cref="CanUndo"/>。順序一律 <c>_turn</c> → Document.SyncRoot → <c>_gate</c>。
 /// </summary>
 public sealed class HistoryManager : IDisposable
 {
     private readonly Document _document;
     private readonly List<IHistoryEntry> _undo = new();
     private readonly List<IHistoryEntry> _redo = new();
+    private readonly object _turn = new();
     private readonly object _gate = new();
 
     // 每個 entry 進來時領一個編號，代表「執行完它之後的文件狀態」；與 _undo／_redo 平行。
@@ -161,8 +163,17 @@ public sealed class HistoryManager : IDisposable
     public bool CanRedo { get { lock (_gate) return _redo.Count > 0; } }
     public string? UndoLabel { get { lock (_gate) return _undo.Count > 0 ? _undo[^1].Label : null; } }
     public string? RedoLabel { get { lock (_gate) return _redo.Count > 0 ? _redo[^1].Label : null; } }
-    public IReadOnlyList<IHistoryEntry> UndoStack => _undo;
-    public IReadOnlyList<IHistoryEntry> RedoStack => _redo;
+
+    /// <summary>此刻的複本：介面走訪到一半，背景可能正好推進或退掉一步。</summary>
+    public IReadOnlyList<IHistoryEntry> UndoStack { get { lock (_gate) return _undo.ToArray(); } }
+    public IReadOnlyList<IHistoryEntry> RedoStack { get { lock (_gate) return _redo.ToArray(); } }
+
+    /// <summary>走到第 <paramref name="undoDepth"/> 步的路上，有沒有要重算的步驟。</summary>
+    internal bool Recomputes(int undoDepth)
+    {
+        lock (_gate)
+            return _undo.Skip(undoDepth).Concat(_redo.TakeLast(undoDepth - _undo.Count)).Any(e => e.Recomputes);
+    }
 
     /// <summary>
     /// 跳到指定的 undo 深度（歷史面板點擊跳轉用）。
@@ -178,12 +189,13 @@ public sealed class HistoryManager : IDisposable
         }
     }
 
-    private int UndoDepth { get { lock (_gate) return _undo.Count; } }
+    internal int UndoDepth { get { lock (_gate) return _undo.Count; } }
 
     public long TotalMemoryCost
     {
         get
         {
+            lock (_turn)
             lock (_gate)
             {
                 long total = 0;
@@ -197,6 +209,7 @@ public sealed class HistoryManager : IDisposable
     /// <summary>記錄一步已執行完的操作（清空 redo）。</summary>
     public void Push(IHistoryEntry entry)
     {
+        lock (_turn)
         lock (_gate)
         {
             foreach (var e in _redo) e.Dispose();
@@ -211,13 +224,6 @@ public sealed class HistoryManager : IDisposable
     }
 
     /// <summary>
-    /// internal：UI 一律走 <see cref="Tools.EditorSession.Undo"/>。
-    ///
-    /// 直接呼叫這裡會略過「還沒進 history 的進行中編輯」（浮動選取、畫布內文字編輯），
-    /// 導致復原跳到上一步、畫面狀態互相矛盾。曾經有三個 UI 入口各自漏掉這件事，
-    /// 所以乾脆把入口收掉 —— 讓 App 組件在編譯期就碰不到。
-    /// </summary>
-    /// <summary>
     /// 把最後 <paramref name="count"/> 步併成一步（<see cref="CompositeHistoryEntry"/>）。
     /// 給「一個手勢被拆成很多幀」的操作收尾用 —— 方向鍵按住滑行時每幀壓一步，
     /// 放開時併回一步，Ctrl+Z 才會一次回到滑行開始前。
@@ -225,6 +231,7 @@ public sealed class HistoryManager : IDisposable
     /// </summary>
     public void CollapseLast(int count, string? label = null)
     {
+        lock (_turn)
         lock (_gate)
         {
             if (count <= 1 || count > _undo.Count) return;
@@ -239,47 +246,41 @@ public sealed class HistoryManager : IDisposable
         RaiseChanged();
     }
 
-    internal bool Undo()
-    {
-        lock (_gate)
-        {
-            if (_undo.Count == 0) return false;
-            var entry = _undo[^1];
-            var id = _undoIds[^1];
-
-            // 做成功才移出堆疊：先移再做的話，entry 一丟例外這一步就兩邊都不在、永遠消失
-            lock (_document.SyncRoot)
-            {
-                entry.Undo(_document);
-            }
-            _undo.RemoveAt(_undo.Count - 1);
-            _undoIds.RemoveAt(_undoIds.Count - 1);
-
-            _redo.Add(entry);
-            _redoIds.Add(id);
-        }
-        RaiseChanged();
-        return true;
-    }
+    /// <summary>
+    /// internal：UI 一律走 <see cref="Tools.EditorSession.Undo"/>。
+    ///
+    /// 直接呼叫這裡會略過「還沒進 history 的進行中編輯」（浮動選取、畫布內文字編輯），
+    /// 導致復原跳到上一步、畫面狀態互相矛盾。曾經有三個 UI 入口各自漏掉這件事，
+    /// 所以乾脆把入口收掉 —— 讓 App 組件在編譯期就碰不到。
+    /// </summary>
+    internal bool Undo() => Step(_undo, _undoIds, _redo, _redoIds, entry => entry.Undo(_document));
 
     /// <summary>internal：UI 一律走 <see cref="Tools.EditorSession.Redo"/>。</summary>
-    internal bool Redo()
+    internal bool Redo() => Step(_redo, _redoIds, _undo, _undoIds, entry => entry.Redo(_document));
+
+    private bool Step(List<IHistoryEntry> from, List<long> fromIds, List<IHistoryEntry> to, List<long> toIds,
+        Action<IHistoryEntry> run)
     {
-        lock (_gate)
+        lock (_turn)
         {
-            if (_redo.Count == 0) return false;
-            var entry = _redo[^1];
-            var id = _redoIds[^1];
-
-            lock (_document.SyncRoot)
+            IHistoryEntry entry;
+            lock (_gate)
             {
-                entry.Redo(_document);
+                if (from.Count == 0) return false;
+                entry = from[^1];
             }
-            _redo.RemoveAt(_redo.Count - 1);
-            _redoIds.RemoveAt(_redoIds.Count - 1);
 
-            _undo.Add(entry);
-            _undoIds.Add(id);
+            // 做成功才移出堆疊：先移再做的話，entry 一丟例外這一步就兩邊都不在、永遠消失
+            if (entry.Recomputes) run(entry);
+            else lock (_document.SyncRoot) run(entry);
+
+            lock (_gate)
+            {
+                from.RemoveAt(from.Count - 1);
+                to.Add(entry);
+                toIds.Add(fromIds[^1]);
+                fromIds.RemoveAt(fromIds.Count - 1);
+            }
         }
         RaiseChanged();
         return true;
@@ -287,6 +288,7 @@ public sealed class HistoryManager : IDisposable
 
     private void EvictIfNeeded()
     {
+        lock (_turn)
         lock (_gate) EvictLocked();
     }
 
@@ -310,6 +312,7 @@ public sealed class HistoryManager : IDisposable
     public void Dispose()
     {
         lock (Live) Live.Remove(this);
+        lock (_turn)
         lock (_gate)
         {
             foreach (var e in _undo) e.Dispose();

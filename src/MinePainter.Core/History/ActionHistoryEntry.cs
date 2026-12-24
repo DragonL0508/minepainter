@@ -5,7 +5,7 @@ namespace MinePainter.Core.History;
 
 /// <summary>
 /// 以閉包表達的 undo 步驟：圖層屬性變更、樹結構變更（insert/remove/move）都用它。
-/// 閉包在 Document.SyncRoot 內執行，結尾自行 NotifyChanged/Invalidate。
+/// 閉包在 Document.SyncRoot 內執行（<see cref="Recomputes"/> 的除外），結尾自行 NotifyChanged/Invalidate。
 /// </summary>
 public sealed class ActionHistoryEntry : IHistoryEntry
 {
@@ -18,6 +18,7 @@ public sealed class ActionHistoryEntry : IHistoryEntry
     public string Label { get; }
     public SKRectI DirtyRect { get; }
     public long MemoryCost => _memoryCost?.Invoke(_undone) ?? 0;
+    public bool Recomputes { get; init; }
 
     /// <param name="memoryCost">
     /// 這一步握著、不在文件上的東西佔多少；參數＝是不是「已復原」的狀態（兩種狀態握著的東西相反，見 <see cref="Dispose"/>）。

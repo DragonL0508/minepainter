@@ -444,34 +444,35 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>復原一步（會先落地進行中的編輯）。所有 UI 入口都該走這裡，不要直接用 History。</summary>
     public bool Undo()
     {
-        if (_background is { } job)
-        {
-            job.Cancel(); // 要復原的就是正在算的這一步：不算了，由它的收尾把原本的樣子還回去
-            return true;
-        }
-        CommitPendingEdits();
-        var done = History.Undo();
-        RefreshSelectionHandles(); // 純像素的 undo 不經過選取路徑，但圖層內容框可能變了
-        return done;
+        if (_background is not { } job) return Travel("復原", depth => depth - 1);
+        job.Cancel(); // 要復原的就是正在算的這一步：不算了，由它的收尾把原本的樣子還回去
+        return true;
     }
 
     /// <summary>重做一步（落地進行中的編輯會清掉 redo 堆疊，此時就重做不了 —— 這是正確的）。</summary>
-    public bool Redo()
-    {
-        if (_background != null) return false; // 已經有新的一步，就沒有重做了
-        CommitPendingEdits();
-        var done = History.Redo();
-        RefreshSelectionHandles();
-        return done;
-    }
+    public bool Redo() => Travel("重做", depth => depth + 1);
 
     /// <summary>跳到指定的 undo 深度（歷史面板點擊跳轉）。</summary>
-    public void JumpTo(int undoDepth)
+    public void JumpTo(int undoDepth) => Travel("跳到歷史記錄", _ => undoDepth);
+
+    /// <summary>
+    /// 路上有要重算的步驟（翻轉、旋轉，圖層一多就不止一眨眼）才交給介面放背景，其餘當場做完 ——
+    /// 都放背景的話，按住 Ctrl+Z 連續復原會漏掉按鍵。
+    /// </summary>
+    private bool Travel(string title, Func<int, int> target)
     {
-        if (_background != null) return;
+        if (_background != null) return false; // 正在算的就是最新的一步，後面沒有別的，前面的不能動
         CommitPendingEdits();
-        History.JumpTo(undoDepth);
-        RefreshSelectionHandles();
+        var from = History.UndoDepth; // 落地可能自己就記了一步，所以落地完才看在第幾步
+        var to = target(from);
+        if (BackgroundRunner is { } run && History.Recomputes(to))
+        {
+            run(title, () => History.JumpTo(to), _ => RefreshSelectionHandles());
+            return true;
+        }
+        History.JumpTo(to);
+        RefreshSelectionHandles(); // 純像素的 undo 不經過選取路徑，但圖層內容框可能變了
+        return History.UndoDepth != from;
     }
 
     /// <summary>提起選取像素；已在浮動中時回傳現有內容。</summary>

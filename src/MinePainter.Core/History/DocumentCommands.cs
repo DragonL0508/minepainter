@@ -33,21 +33,64 @@ public static class DocumentCommands
         session.History.Push(new ActionHistoryEntry(label, SKRectI.Empty,
             undo: _ => Turn(session, GeometryTransform.Inverse(op), before),
             redo: _ => Turn(session, op, after),
-            memoryCost: SelectionCommands.HeldMask(before, after)));
+            memoryCost: SelectionCommands.HeldMask(before, after)) { Recomputes = true });
     }
 
     private static void Turn(EditorSession session, GeometryOp op, SelectionMask? selection)
     {
         var doc = session.Document;
         var canvas = new SKSizeI(doc.Width, doc.Height);
-        using var draft = new ContentDraft(doc, doc.Descendants());
-        draft.Edit(node => Turn(node, op, canvas));
+        // 平常在鎖外整份轉好再一次對調，畫面照常。新舊兩份放不下的話就握著鎖一層一層來：
+        // 畫面會停一下，總比整台電腦開始換頁好
+        using var draft = HasRoomForCopy(doc) ? new ContentDraft(doc, doc.Descendants()) : null;
+        draft?.Edit(node => Turn(node, op, canvas));
         lock (doc.SyncRoot)
         {
-            draft.Swap();
+            if (draft != null) draft.Swap();
+            else TurnOneByOne(doc, op, canvas);
             Refresh(doc, GeometryTransform.ResultSize(op, canvas));
+            session.ApplySelection(selection); // 跟內容同一次換掉，才不會有一幀選取框對不上
         }
-        session.ApplySelection(selection);
+    }
+
+    /// <summary>整份像素再多放一份還撐得住嗎。共用的格轉完就各自一份，所以照格數算。</summary>
+    private static bool HasRoomForCopy(Document doc)
+    {
+        lock (doc.SyncRoot)
+        {
+            var tiles = RasterLayers(doc.Root).Sum(l => (long)l.Surface.TileCount + l.FxCache.Surface.TileCount);
+            return tiles * Tile.BytesPerTile <= AI.SystemMemory.SafeRequestBytes;
+        }
+    }
+
+    /// <summary>
+    /// 一層一層轉，同時只多佔一層。須在 SyncRoot 內：畫面不能看到只轉了一半的文件。
+    /// 中途失敗就把轉過的轉回去 —— 這一步還沒進歷史，使用者自己救不回來。
+    /// </summary>
+    internal static void TurnOneByOne(Document doc, GeometryOp op, SKSizeI canvas)
+    {
+        var turned = new List<LayerNode>();
+        try
+        {
+            foreach (var node in doc.Descendants())
+            {
+                TurnLive(node, op, canvas);
+                turned.Add(node);
+            }
+        }
+        catch
+        {
+            var size = GeometryTransform.ResultSize(op, canvas);
+            foreach (var node in turned) TurnLive(node, GeometryTransform.Inverse(op), size);
+            throw;
+        }
+
+        void TurnLive(LayerNode node, GeometryOp by, SKSizeI size)
+        {
+            using var draft = new ContentDraft(doc, [node]);
+            draft.Edit(copy => Turn(copy, by, size));
+            draft.Swap();
+        }
     }
 
     /// <summary>一個節點（不含子節點）跟著整張畫布翻轉／旋轉。</summary>
