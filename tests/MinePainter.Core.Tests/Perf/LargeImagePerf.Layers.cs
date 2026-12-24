@@ -1,0 +1,65 @@
+using MinePainter.Core.Compositing;
+using MinePainter.Core.Documents;
+using MinePainter.Core.History;
+using MinePainter.Core.Layers;
+using MinePainter.Core.Tools;
+using SkiaSharp;
+using Xunit;
+
+namespace MinePainter.Core.Tests.Perf;
+
+public sealed partial class LargeImagePerf
+{
+    [Fact]
+    public void LayerOps() => Run("圖層", () => Scene(LayerCommandsAndThumbnails));
+
+    private void LayerCommandsAndThumbnails()
+    {
+        using var s = PhotoSession();
+        var doc = s.Document;
+        var photo = (RasterLayer)doc.ActiveLayer!;
+
+        // 縮圖尺寸照 App：圖層面板的列 48×38、分頁上的整份文件 46×34、圖層屬性視窗 176×132
+        Measure(s, "圖層縮圖 48×38", () => Thumbnail(doc, photo, 48, 38));
+        Measure(s, "整份文件縮圖 46×34", () => Thumbnail(doc, doc.Root, 46, 34));
+        Measure(s, "圖層屬性預覽 176×132", () => Thumbnail(doc, photo, 176, 132));
+
+        Command(s, "新增圖層", () => AddLayer(s));
+        s.SetActiveLayer(photo);
+
+        Measure(s, "複製圖層", () => Must(LayerCommands.DuplicateNode(doc, s.History, photo) != null, "複製不了"), Wait.Canvas);
+        UndoRedo(s, "複製圖層");
+        var top = doc.Root.Children[^1] as RasterLayer ?? throw new InvalidOperationException("複本不在最上層");
+
+        // 以下都是兩張滿版相片疊在一起：改上層的屬性＝整張畫布重新合成
+        Command(s, "改不透明度 100%→50%", () => LayerCommands.SetOpacity(doc, s.History, top, 0.5f));
+        Measure(s, "切換可見性（隱藏上層）", () => LayerCommands.SetVisible(doc, s.History, top, false), Wait.Canvas);
+        Measure(s, "切換可見性（顯示上層）", () => LayerCommands.SetVisible(doc, s.History, top, true), Wait.Canvas);
+        UndoRedo(s, "切換可見性（顯示上層）");
+        Measure(s, "整份文件縮圖 46×34（兩層）", () => Thumbnail(doc, doc.Root, 46, 34));
+
+        Command(s, "向下合併", () => Must(LayerCommands.MergeLayerDown(doc, s.History, top), "合併不了"));
+        Command(s, "平面化（兩層）", () => Must(LayerCommands.Flatten(doc, s.History), "沒有東西可平面化"));
+    }
+
+    /// <summary>新增圖層，照 App 的做法（MainWindow.OnAddLayerClicked）：插在作用中圖層上面並切過去。</summary>
+    private static void AddLayer(EditorSession s)
+    {
+        var doc = s.Document;
+        var active = doc.ActiveLayer;
+        var parent = active?.Parent ?? doc.Root;
+        var index = active?.Parent != null ? parent.IndexOf(active) + 1 : parent.Children.Count;
+        var layer = new RasterLayer { Name = $"圖層 {parent.Children.Count + 1}" };
+        LayerCommands.InsertLayer(doc, s.History, parent, index, layer);
+        lock (doc.SyncRoot) doc.ActiveLayer = layer;
+    }
+
+    /// <summary>畫一張縮圖，照 App 的做法（Rendering.LayerThumbnail）：開一張盒子大小的表面交給 LayerThumbnailRenderer。</summary>
+    private static void Thumbnail(Document doc, LayerNode node, int width, int height)
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        surface.Canvas.Clear(SKColors.Transparent);
+        LayerThumbnailRenderer.Draw(surface.Canvas, doc, node, width, height);
+        surface.Canvas.Flush();
+    }
+}
