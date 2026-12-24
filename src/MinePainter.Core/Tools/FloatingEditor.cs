@@ -274,8 +274,10 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             entry = WithPasteLayer(layer, entry, label);
             History.Push(entry);
 
-            // 縮放過才留續接點（純平移的像素本來就無損）；要在 Push 之後（Push 會清掉舊的）
-            if (floating.IsScaled && (long)floating.Pixels.Width * floating.Pixels.Height <= MaxResumePixels &&
+            // 縮放過才留續接點（純平移的像素本來就無損）；要在 Push 之後（Push 會清掉舊的）。
+            // 有一部分落在畫布外就不留：選取被裁小了，再提起時整張原圖會被壓扁塞進剩下那一塊
+            if (floating.IsScaled && Document.Bounds.Contains(SKRectI.Round(selectionTarget)) &&
+                (long)floating.Pixels.Width * floating.Pixels.Height <= MaxResumePixels &&
                 CopyImage(floating.Pixels) is { } copy)
             {
                 if (_floatingResume is { } old) Compositor.Retire(old.Pixels);

@@ -309,4 +309,31 @@ public class TransformResumeTests
         session.CommitFloating();
         AssertChecker(layer, 100, 100, SKColors.White); // 拉回原尺寸 = 逐位元還原
     }
+    /// <summary>落地時選取會被裁到畫布內，續接點卻是整張原圖：以前再抓起來拖，整張圖會縮成一半擠進剩下那塊。</summary>
+    [Fact]
+    public void Floating_EnlargePastCanvasCommit_ThenLiftAgain_KeepsWhatIsOnScreen()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot) // 左半紅、右半藍；放大四倍之後藍的那半整個在畫布外
+        {
+            layer.Surface.Fill(new SKRectI(448, 448, 464, 480), SKColors.Red);
+            layer.Surface.Fill(new SKRectI(464, 448, 480, 480), SKColors.Blue);
+        }
+        using var path = new SKPath();
+        path.AddRect(SKRect.Create(448, 448, 32, 32));
+        session.Selection = Selections.SelectionMask.FromPath(path, doc.Bounds);
+
+        session.LiftSelection()!.TargetRect = SKRect.Create(448, 448, 128, 128);
+        session.CommitFloating();
+        Assert.Equal(new SKRectI(448, 448, 512, 512), session.Selection!.Bounds);
+
+        var again = session.LiftSelection()!;
+        Assert.Equal(new SKSizeI(64, 64), again.PixelSize);
+        again.TargetRect = SKRect.Create(100, 100, 64, 64);
+        session.CommitFloating();
+        Assert.Equal(SKColors.Red, Px(layer, 104, 132));
+        Assert.Equal(SKColors.Red, Px(layer, 150, 132)); // 壓扁的話這裡是藍的
+    }
 }
