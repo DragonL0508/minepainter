@@ -39,6 +39,7 @@ public class FloodFillPerfTests(ITestOutputHelper output)
         sw.Stop();
 
         output.WriteLine($"8192×4096 全選 flood fill: {sw.ElapsedMilliseconds}ms");
+        Assert.Equal(doc.Bounds, mask.Bounds);
         Assert.Equal(255, mask.CoverageAt(100, 100));
         Assert.True(sw.ElapsedMilliseconds < 8000, $"flood fill 太慢：{sw.ElapsedMilliseconds}ms");
     }

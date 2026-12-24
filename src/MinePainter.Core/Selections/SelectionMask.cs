@@ -19,15 +19,39 @@ public enum SelectionCombineMode
 ///
 /// **不變量：OutlinePath 一律沿像素邊界，且 OutlinePath.Bounds == Bounds。**
 /// 螞蟻線畫的是 OutlinePath、把手框用的是 Bounds，兩者只要有半個像素的差，
-/// 放大檢視時就會看到兩個對不齊的框。所以輪廓一律由柵格化後的遮罩重建，
+/// 放大檢視時就會看到兩個對不齊的框。所以兩者都從柵格化後的遮罩取（<see cref="CoverageBits"/>），
 /// 不保留原始的幾何路徑（那可能帶小數座標）。
 /// </summary>
 public sealed class SelectionMask
 {
+    private readonly object _outlineGate = new();
+    private CoverageBits _bits = CoverageBits.Empty;
+    private SKPath? _outline;
+    private volatile bool _outlineBuilt;
+
     public MaskSurface Mask { get; } = new();
 
-    /// <summary>顯示螞蟻線用的輪廓（doc 座標，沿像素邊界）。發布後 immutable。</summary>
-    public SKPath? OutlinePath { get; private set; }
+    /// <summary>
+    /// 顯示螞蟻線用的輪廓（doc 座標，沿像素邊界），發布後 immutable；沒有任何 ≥128 的覆蓋回 null。
+    /// 第一次有人要才描：油漆桶、加減選的中間結果都用不到，而零碎的選取有幾十萬個轉角。
+    /// 任何執行緒都能讀（render thread 也會）。
+    /// </summary>
+    public SKPath? OutlinePath
+    {
+        get
+        {
+            if (_outlineBuilt) return _outline;
+            lock (_outlineGate)
+            {
+                if (!_outlineBuilt)
+                {
+                    _outline = OutlineTracer.Trace(_bits);
+                    _outlineBuilt = true;
+                }
+            }
+            return _outline;
+        }
+    }
 
     public SKRectI Bounds => Mask.Bounds;
     public bool IsEmpty => Mask.TileCount == 0;
@@ -92,9 +116,7 @@ public sealed class SelectionMask
             }
         }
 
-        mask.NoteBounds(rect);
-        // 輪廓一律由柵格化結果重建，才會沿像素邊界、且與 Bounds 完全一致
-        mask.RebuildOutlineFromMask();
+        mask.Seal();
         return mask;
     }
 
@@ -110,42 +132,15 @@ public sealed class SelectionMask
     }
 
     /// <summary>
-    /// 從遮罩重建輪廓路徑（threshold 128），並把 Bounds 收緊成輪廓的實際範圍。
-    /// 這是維持「螞蟻線與把手框對齊」不變量的地方 —— 兩者都源自這裡的結果。
+    /// 遮罩寫完之後呼叫一次：把 Bounds 收緊成實際覆蓋（≥128）的外接矩形，輪廓等有人要再描。
+    /// 這是維持「螞蟻線與把手框對齊」不變量的地方 —— 兩者都源自同一份位元圖。呼叫之後不得再改遮罩。
     /// </summary>
-    public void RebuildOutlineFromMask()
+    internal void Seal()
     {
-        // 每一段橫條先收成一條路徑，再讓 SKRegion 用掃描線一次建好。
-        // 以前是每段各做一次 region.Op(Union)：每次聯集都要重走整個區域，段數一多就是平方成本 ——
-        // 邊緣零碎的魔術棒選取（照片、雜訊）在 8000×4501 上點一下要 201 秒（使用者 2026-12-24：大圖卡死）。
-        using var runs = new SKPath();
-        foreach (var (idx, tile) in Mask.Tiles)
-        {
-            var rect = idx.ToPixelRect();
-            for (var y = 0; y < MaskTile.Size; y++)
-            {
-                var row = tile.Alpha.AsSpan(y * MaskTile.Size, MaskTile.Size);
-                var x = 0;
-                while (x < MaskTile.Size)
-                {
-                    while (x < MaskTile.Size && row[x] < 128) x++;
-                    if (x >= MaskTile.Size) break;
-                    var start = x;
-                    while (x < MaskTile.Size && row[x] >= 128) x++;
-                    runs.AddRect(new SKRect(rect.Left + start, rect.Top + y, rect.Left + x, rect.Top + y + 1));
-                }
-            }
-        }
-
-        using var region = new SKRegion();
-        if (!runs.IsEmpty) region.SetPath(runs);
-
-        // 空區域（例如全選被自己減光）時 GetBoundaryPath 回 null
-        var outline = region.GetBoundaryPath();
-        OutlinePath = outline;
-        // Bounds 收緊成輪廓的實際範圍（原本只能靠 ExtendBounds 放大，
-        // 會比真正的覆蓋大一兩像素，放大檢視時框就對不齊）
-        Mask.SetBounds(outline == null ? SKRectI.Empty : PixelBounds(outline.Bounds));
+        _bits = CoverageBits.FromMask(Mask);
+        _outline = null;
+        _outlineBuilt = false;
+        Mask.SetBounds(_bits.Bounds);
     }
 
     /// <summary>與另一個遮罩合併（other 會被讀取，不被修改）。</summary>
@@ -170,7 +165,6 @@ public sealed class SelectionMask
                     for (var i = 0; i < dst.Alpha.Length; i++)
                         if (src.Alpha[i] > dst.Alpha[i]) dst.Alpha[i] = src.Alpha[i];
                 }
-                result.NoteBounds(incoming.Bounds);
                 break;
 
             case SelectionCombineMode.Subtract:
@@ -200,7 +194,7 @@ public sealed class SelectionMask
 
         // 減法／交集可能把整格清空 —— 丟掉空格，IsEmpty 才會正確
         result.Mask.RemoveEmptyTiles();
-        result.RebuildOutlineFromMask();
+        result.Seal();
         return result;
     }
 
@@ -261,20 +255,17 @@ public sealed class SelectionMask
             }
         }
         result.Mask.RemoveEmptyTiles();
+        result.Seal();
 
+        // 沒被裁到、輪廓又已經描過：跟著平移就好（拖曳中每一步都會走到這裡）
         var bounds = Bounds;
-        var moved = new SKRectI(bounds.Left + dx, bounds.Top + dy, bounds.Right + dx, bounds.Bottom + dy);
-        if (OutlinePath is { } outline && docBounds.Contains(moved))
+        if (_outlineBuilt && _outline is { } outline && docBounds.Contains(
+                new SKRectI(bounds.Left + dx, bounds.Top + dy, bounds.Right + dx, bounds.Bottom + dy)))
         {
-            // 沒被裁到：輪廓跟著平移就好，不必整張遮罩重掃一次（拖曳中每一步都會走到這裡）
             var shifted = new SKPath();
             outline.Transform(SKMatrix.CreateTranslation(dx, dy), shifted);
-            result.OutlinePath = shifted;
-            result.Mask.SetBounds(moved);
-        }
-        else
-        {
-            result.RebuildOutlineFromMask();
+            result._outline = shifted;
+            result._outlineBuilt = true;
         }
         return result;
     }
@@ -289,7 +280,7 @@ public sealed class SelectionMask
         return FromPath(outline, docBounds);
     }
 
-    /// <summary>從既有的遮罩面建立選取（幾何變換後用），輪廓由遮罩重建。</summary>
+    /// <summary>從既有的遮罩面建立選取（幾何變換後用），範圍與輪廓由遮罩決定。</summary>
     public static SelectionMask? FromMaskSurface(MaskSurface mask)
     {
         if (mask.TileCount == 0) return null;
@@ -299,8 +290,7 @@ public sealed class SelectionMask
             var dst = result.Mask.GetForWrite(idx);
             tile.Alpha.CopyTo(dst.Alpha, 0);
         }
-        result.Mask.ExtendBounds(mask.Bounds);
-        result.RebuildOutlineFromMask();
+        result.Seal();
         return result;
     }
 
@@ -312,10 +302,14 @@ public sealed class SelectionMask
             var dst = clone.Mask.GetForWrite(idx);
             tile.Alpha.CopyTo(dst.Alpha, 0);
         }
-        clone.NoteBounds(Bounds);
-        clone.OutlinePath = OutlinePath != null ? new SKPath(OutlinePath) : null;
+        // 位元圖與描好的輪廓都不可變，直接共用；複本若要再改遮罩，改完會重新 Seal
+        clone.Mask.SetBounds(Bounds);
+        clone._bits = _bits;
+        lock (_outlineGate)
+        {
+            clone._outline = _outline;
+            clone._outlineBuilt = _outlineBuilt;
+        }
         return clone;
     }
-
-    private void NoteBounds(SKRectI rect) => Mask.ExtendBounds(rect);
 }

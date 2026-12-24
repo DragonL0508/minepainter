@@ -1,6 +1,7 @@
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
+using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using MinePainter.Core.Vectors;
 using SkiaSharp;
@@ -36,6 +37,59 @@ public class SelectionPixelAlignmentTests
         Assert.Equal(MathF.Round(outline.Top), outline.Top, 3);
         Assert.Equal(MathF.Round(outline.Right), outline.Right, 3);
         Assert.Equal(MathF.Round(outline.Bottom), outline.Bottom, 3);
+    }
+
+    /// <summary>
+    /// 範圍一度從 SKRegion 推導：它的工作區是「高度 × 橫條數」，8000×4096 以上就溢位、回傳空區域而不報錯，
+    /// 於是全選之後 Ctrl+C、Delete、油漆桶都沒有反應（2026-12-24）。
+    /// </summary>
+    [Fact]
+    public void 超大畫布全選與反向_範圍與輪廓都在()
+    {
+        var canvas = new SKRectI(0, 0, 8000, 4501);
+        using var path = new SKPath();
+        path.AddRect(new SKRect(0, 0, 8000, 4501));
+        var all = SelectionMask.FromPath(path, canvas);
+        Assert.Equal(canvas, all.Bounds);
+        AssertOutlineMatchesBounds(all);
+        Assert.Equal(4, all.OutlinePath!.PointCount);
+
+        using var hole = new SKPath();
+        hole.AddRect(new SKRect(1000, 1000, 1100, 1100));
+        var inverted = SelectionMask.Combine(all, SelectionMask.FromPath(hole, canvas), SelectionCombineMode.Subtract)!;
+        Assert.Equal(canvas, inverted.Bounds);
+        AssertOutlineMatchesBounds(inverted);
+        Assert.Equal(8, inverted.OutlinePath!.PointCount); // 外圈＋洞
+        Assert.Equal(0, inverted.CoverageAt(1050, 1050));
+        Assert.Equal(255, inverted.CoverageAt(1100, 1100));
+    }
+
+    [Theory]
+    [InlineData(2)]  // 一半是前景：對角相接最多
+    [InlineData(12)] // 零星的洞
+    public void 輪廓描邊_零碎形狀填回去逐像素相同(int sparsity)
+    {
+        // 跨 tile、含負座標（貼上比畫布大的影像時選取會超出畫布）
+        var area = new SKRectI(-70, -40, 230, 160);
+        var random = new Random(sparsity);
+        var surface = new MaskSurface();
+        for (var y = area.Top; y < area.Bottom; y++)
+        for (var x = area.Left; x < area.Right; x++)
+        {
+            if (random.Next(sparsity) == 0) continue;
+            var tile = surface.GetForWrite(TileIndex.FromPixel(x, y));
+            tile.Alpha[(y & 255) * MaskTile.Size + (x & 255)] = 255;
+        }
+
+        var mask = SelectionMask.FromMaskSurface(surface)!;
+        AssertOutlineMatchesBounds(mask);
+
+        var refilled = SelectionMask.FromPath(mask.OutlinePath!, area);
+        var different = 0;
+        for (var y = area.Top; y < area.Bottom; y++)
+        for (var x = area.Left; x < area.Right; x++)
+            if (mask.CoverageAt(x, y) != refilled.CoverageAt(x, y)) different++;
+        Assert.Equal(0, different);
     }
 
     [Fact]

@@ -39,8 +39,6 @@ public static class FloodFiller
         var stack = new Stack<SKPointI>();
         stack.Push(seed);
 
-        int minX = seed.X, maxX = seed.X, minY = seed.Y, maxY = seed.Y;
-
         while (stack.Count > 0)
         {
             var p = stack.Pop();
@@ -56,8 +54,6 @@ public static class FloodFiller
                 x1++;
 
             writer.SetRun(x0, x1, p.Y);
-            minX = Math.Min(minX, x0); maxX = Math.Max(maxX, x1);
-            minY = Math.Min(minY, p.Y); maxY = Math.Max(maxY, p.Y);
 
             // 掃上下相鄰行：每個連續匹配段只推段首
             ScanRow(p.Y - 1);
@@ -83,9 +79,7 @@ public static class FloodFiller
             }
         }
 
-        mask.Mask.ExtendBounds(new SKRectI(
-            minX + off.X, minY + off.Y, maxX + 1 + off.X, maxY + 1 + off.Y));
-        mask.RebuildOutlineFromMask();
+        mask.Seal();
         return mask;
     }
 
