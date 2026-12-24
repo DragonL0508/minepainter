@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
 using MinePainter.Core.History;
@@ -12,7 +13,11 @@ namespace MinePainter.Core.Tests.Perf;
 public sealed partial class LargeImagePerf
 {
     [Fact]
-    public void LayerOps() => Run("圖層", () => Scene(LayerCommandsAndThumbnails));
+    public void LayerOps() => Run("圖層", () =>
+    {
+        Scene(LayerCommandsAndThumbnails);
+        Scene(AutoAlignOntoPhoto);
+    });
 
     private void LayerCommandsAndThumbnails()
     {
@@ -47,6 +52,57 @@ public sealed partial class LargeImagePerf
         LayerCommands.InsertLayer(doc, s.History, doc.Root, doc.Root.Children.Count, text);
         WaitForCanvas(s);
         Command(s, "平面化文字（橫跨畫布的大字）", () => Must(LayerCommands.FlattenText(doc, s.History, text), "沒有文字"));
+    }
+
+    /// <summary>
+    /// 自動對位：下面是縮到 37% 的相片，上面是滿版去背圖；貼上的（浮動）與已經是圖層的各量一次。
+    /// 「下面有兩份」是要比最多次的情形：留著原圖的那份認出來之後，還得看疊在它上面的是不是同一張。
+    /// </summary>
+    private void AutoAlignOntoPhoto()
+    {
+        // 漸層加雜訊的那張相片縮小之後什麼都不剩，沒有東西可以對，另外生一張
+        using var photo = AlignScene.Photo(_w, _h, 7);
+        using var cut = AlignScene.CutOut(photo, 7, out _);
+        using var below = AlignScene.Place(photo, _w, _h, SKRect.Create(_w * 0.1f, _h * 0.07f, _w * 0.37f, _h * 0.37f));
+        using var s = AlignScene.Open(below);
+        WaitForCanvas(s);
+
+        Must(s.PasteImage(SKImage.FromBitmap(cut), SKPointI.Empty), "貼不上去");
+        Align(s, "自動對位（貼上的）");
+        s.CancelFloating();
+
+        var layer = AlignScene.AddLayer(s.Document, cut, SKPointI.Empty);
+        lock (s.Document.SyncRoot) s.Document.ActiveLayer = layer;
+        WaitForCanvas(s);
+        Align(s, "自動對位（圖層）");
+
+        using var twice = AlignScene.Open(photo);
+        twice.BeginTransform()!.TargetRect = new SKRect(0, 0, _w * 0.9f, _h * 0.9f);
+        twice.CommitTransform();
+        var upper = AlignScene.AddLayer(twice.Document, below, SKPointI.Empty);
+        lock (twice.Document.SyncRoot) twice.Document.ActiveLayer = upper;
+        WaitForCanvas(twice);
+        Must(twice.PasteImage(SKImage.FromBitmap(cut), SKPointI.Empty), "貼不上去");
+        Align(twice, "自動對位（貼上的，下面有兩份）");
+
+        void Align(EditorSession session, string op)
+        {
+            AutoAlign? align = null;
+            Measure(session, $"{op}：按下", () => align = AutoAlign.Begin(session, out _), Wait.None);
+            var waited = 0.0;
+            Measure(session, $"{op}：背景計算", () =>
+            {
+                var work = Task.Run(align!.Run);
+                while (!work.Wait(5))
+                {
+                    var asked = Stopwatch.GetTimestamp();
+                    lock (session.Document.SyncRoot) waited = Math.Max(waited, Stopwatch.GetElapsedTime(asked).TotalMilliseconds);
+                }
+            }, Wait.None);
+            Write($"{op}：背景計算期間等文件鎖最久", Ms(waited));
+            Measure(session, $"{op}：換到新位置", () => Must(align!.Land(), "找不到對得上的位置"), Wait.None);
+            align?.Dispose();
+        }
     }
 
     /// <summary>新增圖層，照 App 的做法（MainWindow.OnAddLayerClicked）：插在作用中圖層上面並切過去。</summary>
