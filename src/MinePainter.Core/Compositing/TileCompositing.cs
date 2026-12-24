@@ -430,6 +430,30 @@ internal static partial class TileCompositing
         return drew;
     }
 
+    /// <summary>
+    /// 把筆劃照它在畫面上的樣子直接畫進一張圖層座標的表面（<paramref name="offset"/>＝圖層在文件上的位移）。
+    /// 只碰遮罩碰得到的格。在 Document.SyncRoot 內呼叫。
+    /// </summary>
+    internal static void BakeStroke(StrokeBuffer stroke, TileSurface surface, SKPointI offset)
+    {
+        var cells = stroke.Mask.Tiles.Keys.SelectMany(idx =>
+        {
+            var area = idx.ToPixelRect();
+            area.Offset(-offset.X, -offset.Y);
+            return TileIndex.CoveringRect(area);
+        }).Distinct().ToArray();
+        CompositeWorkers.Run(cells.Length, i =>
+        {
+            var tile = surface.GetTileForWrite(cells[i]);
+            using var target = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
+            var onDocument = cells[i].ToPixelRect();
+            onDocument.Offset(offset.X, offset.Y);
+            DrawStrokeOverlay(stroke, target.Canvas, onDocument);
+            target.Canvas.Flush();
+            if (tile.IsBlank()) surface.RemoveTile(cells[i]);
+        });
+    }
+
     /// <summary>把進行中筆劃的遮罩畫到隔離層上（doc 座標；canvas 原點 = tileRect 左上）。</summary>
     private static unsafe void DrawStrokeOverlay(StrokeBuffer stroke, SKCanvas canvas, SKRectI tileRect)
     {

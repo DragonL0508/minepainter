@@ -84,6 +84,7 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         lock (doc.SyncRoot)
         {
             _beforeSnapshot = layer.Surface.Snapshot();
+            session.StrokeBuffer.SettleLinger(doc);
             session.StrokeBuffer.Begin(layer.Id, session.Foreground, 1f, isEraser: true);
             _sampled = Settings.Sampling == BackgroundSampling.Once
                 ? SampleAt(layer, e.DocPosition)

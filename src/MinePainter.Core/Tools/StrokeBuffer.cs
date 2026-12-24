@@ -1,3 +1,4 @@
+using MinePainter.Core.Documents;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -58,6 +59,19 @@ public sealed class StrokeBuffer
         if (!IsActive) return;
         IsLingering = true;
         _lingerRevision = surfaceRevision;
+    }
+
+    /// <summary>
+    /// 新的一筆要用遮罩了，上一筆卻還是餘暉：先把它畫進那份舊的效果快取再讓出來。直接收掉的話，
+    /// 上一筆會從畫面上消失、等效果算完才回來。那一塊本來就等著重算，正確的內容算好就換上。
+    /// 在 Document.SyncRoot 內、<see cref="Begin"/> 之前呼叫。
+    /// </summary>
+    public void SettleLinger(Document doc)
+    {
+        if (!IsLingering) return;
+        if (doc.FindLayer(TargetLayerId) is Layers.RasterLayer { EffectsRendered: true } layer && ShouldOverlay(layer))
+            Compositing.TileCompositing.BakeStroke(this, layer.FxCache.Surface, layer.Offset);
+        End();
     }
 
     /// <summary>

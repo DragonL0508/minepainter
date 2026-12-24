@@ -61,6 +61,7 @@ public class BrushTool : ITool, IBrushCursorTool
         {
             effectOnly = _erasing && IsEffectOnly(layer, e.DocPosition);
             _beforeSnapshot = layer.Surface.Snapshot();
+            session.StrokeBuffer.SettleLinger(doc);
             session.StrokeBuffer.Begin(layer.Id, session.Foreground, Settings.Opacity, _erasing);
             // 平滑都以螢幕像素定義（縮小檢視時手抖與整數座標樓梯都被放大同樣倍數）
             var docPerScreenPx = 1f / Math.Max(e.ViewScale, 1e-3f);
