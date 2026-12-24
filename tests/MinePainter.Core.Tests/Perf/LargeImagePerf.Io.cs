@@ -134,6 +134,9 @@ public sealed partial class LargeImagePerf
         using (var s = OpenSession(project))
         {
             var doc = s.Document;
+            var built = ImageCommands.BuildImageLayer(doc, Photo, "相片"); // App 在背景做這一段
+            Measure(s, "快速模式：把做好的圖層掛上去", () => ImageCommands.AttachImageLayer(s, built));
+            Must(s.Undo(), "匯入圖層沒有進 undo");
             Measure(s, "快速模式：匯入大圖成圖層", () => ImageCommands.ImportImageLayer(s, Photo, "相片"));
             Measure(s, "快速模式：存 .mpp", () => MppFormat.Save(doc, mpp));
             MeasureInBackground(s, "快速模式：匯出 JPG", () => MppFormat.Export(doc, Path.Combine(folder, "fast.jpg")));

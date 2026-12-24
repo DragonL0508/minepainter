@@ -90,7 +90,7 @@ public partial class MainWindow
         switch (dialog.Result)
         {
             case DropFilesDialog.Choice.Open:
-                foreach (var path in paths) OpenFile(path);
+                foreach (var path in paths) await OpenFileAsync(path);
                 break;
 
             case DropFilesDialog.Choice.AddLayers:
@@ -104,7 +104,7 @@ public partial class MainWindow
                         skipped++; // .mpp/.pdn/.psd 是整份文件，不能當一層
                         continue;
                     }
-                    ImportLayerFromFile(session, path);
+                    await ImportLayerFromFileAsync(session, path);
                 }
                 if (skipped > 0) Toasts.Show($"{skipped} 個檔案是文件格式（.mpp/.pdn/.psd），只能用「開啟」");
                 _layersContent.Refresh();

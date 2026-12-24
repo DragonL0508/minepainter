@@ -25,13 +25,6 @@ public static class ImageCodec
     /// <summary><see cref="Extensions"/> 的檔案對話框寫法（*.png …）。</summary>
     public static string[] Patterns { get; } = Extensions.Select(e => "*" + e).ToArray();
 
-    /// <summary>載入影像成為單一 RasterLayer 的新文件。</summary>
-    public static Document LoadAsDocument(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return LoadAsDocument(stream, Path.GetFileNameWithoutExtension(path));
-    }
-
     /// <summary>解碼影像檔成 premul BGRA 點陣圖（caller 負責 Dispose）。</summary>
     public static SKBitmap LoadBitmap(string path) => LoadBitmap(File.ReadAllBytes(path));
 
@@ -68,13 +61,12 @@ public static class ImageCodec
         return bitmap;
     }
 
-    public static Document LoadAsDocument(Stream stream, string layerName)
+    /// <summary>載入影像成為單一 RasterLayer 的新文件。</summary>
+    public static Document LoadAsDocument(string path)
     {
-        using var bitmap = LoadBitmap(stream);
-        var info = bitmap.Info;
-
-        var doc = new Document(info.Width, info.Height);
-        var layer = new RasterLayer { Name = layerName };
+        using var bitmap = LoadBitmap(path);
+        var doc = new Document(bitmap.Width, bitmap.Height);
+        var layer = new RasterLayer { Name = Path.GetFileNameWithoutExtension(path) };
         using (var pixmap = bitmap.PeekPixels())
         {
             layer.Surface.CopyFrom(pixmap, SKPointI.Empty);

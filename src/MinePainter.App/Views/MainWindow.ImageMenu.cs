@@ -271,19 +271,10 @@ public partial class MainWindow
         var oversized = false;
         foreach (var file in files)
         {
-            var path = file.TryGetLocalPath();
-            if (path == null) continue;
-            try
-            {
-                using var bitmap = ImageCodec.LoadBitmap(path);
-                ImageCommands.ImportImageLayer(session, bitmap, Path.GetFileNameWithoutExtension(path));
-                oversized |= bitmap.Width > session.Document.Width || bitmap.Height > session.Document.Height;
-                imported++;
-            }
-            catch (Exception ex)
-            {
-                Toasts.Show($"匯入失敗：{Path.GetFileName(path)}（{ex.Message}）");
-            }
+            if (file.TryGetLocalPath() is not { } path) continue;
+            if (await ImportLayerFromFileAsync(session, path) is not { } size) continue;
+            oversized |= size.Width > session.Document.Width || size.Height > session.Document.Height;
+            imported++;
         }
         if (imported == 0) return;
         _layersContent.Refresh();

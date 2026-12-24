@@ -532,7 +532,7 @@ public partial class MainWindow : Window
         }
 
         if (_initialFile != null && File.Exists(_initialFile))
-            Services.WindowStartup.WhenShown(this, () => OpenFile(_initialFile));
+            Services.WindowStartup.WhenShown(this, () => _ = OpenFileAsync(_initialFile));
         else
             SetDocument(ImageCodec.CreateBlankDocument(1920, 1080, SKColors.White));
     }

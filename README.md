@@ -119,6 +119,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **文字精簡繁中**：選單、toast、對話框都是一句話講完，技術詞（PNG、GPU）保留原文。
 - **每個會改文件的入口先落地進行中的編輯**：選單走 `MainWindow.RunCommand`／`CommitPending`，圖層面板走 `LayersPanel.CommitPending`（做完才收的話，浮動內容落地時圖層已經不在了）。畫布上拖到一半的手勢在 undo／redo 前先 `EndActiveGesture`。離開移動工具的落地守在 `EditorSession.ActiveTool`（切回分頁時換工具也會走到，不能只看按了哪個按鈕）；關檔前問 `OpenDocument.HasUnsavedChanges()` 而不是 `IsDirty`（還沒落地的變形不在歷史裡）。守門：`LayersPanelPendingEditTests`、`DeferredStampTests`、`OpenDocumentTests`。
 - **背景作業期間擋輸入看 `ProgressDialog.IsRunning`**：進度視窗 150ms 後才出來，這段空檔鍵盤、畫布按下、指令、存檔都要先看它；出來之後也只擋主視窗，會改文件的浮動面板（歷史記錄）自己也要看。守門：`BackgroundJobInputTests`。
+- **開檔與匯入的讀檔、解碼一律在背景**（`MainWindow.OpenFile`），介面執行緒只掛上做好的結果；開檔排隊一次一個，期間關分頁也要擋（同樣看 `ProgressDialog.IsRunning`）。匯入圖層拆成 `ImageCommands.BuildImageLayer`（背景）與 `AttachImageLayer`（一步 undo）。守門：`ImageCommandTests`。
 - **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。存的時候使用者正在畫：`MppFormat.Save(background: true)` 只借四分之一的核心，也不合成縮圖。
 - **使用者設定都在 `Services/AppSettings`**，改完 `Save()`；不要各自存檔。
 - **回饋用 toast（`Toasts.Show`）**，不用 MessageBox；會擋住流程的才開對話框。
@@ -131,7 +132,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **建置零警告**（`TreatWarningsAsErrors` 在 `Directory.Build.props`）。過時 API 要換掉，不是壓掉。
 - **註解寫繁中，講「為什麼」不講「做什麼」**：每個公開型別／方法有 `<summary>`；踩過的雷寫在出事的那一行旁邊（含日期與使用者回報的原話更好）。程式碼本身講得清楚的不重複。
 - 不留 `TODO`／`FIXME`：要做就做，不做就開 issue。
-- 一個檔案一個主要型別；新功能的邏輯放 Core 指令或獨立的 View／Service，不要往 `MainWindow` 裡堆。`MainWindow` 已按職責拆成 partial 檔：`MainWindow.axaml.cs` 只留欄位、建構子、工具切換與 `RefreshUiState`；選單各一檔（`FileMenu`／`EditMenu`／`ImageMenu`／`EffectsMenu`／`LayersMenu`／`ViewMenu`）、`Tabs` 文件分頁、`DragDrop` 拖放、`ToolOptions`／`TextOptions` 工具列選項、`Shortcuts`、`Settings`、`Update`、`Panels` 浮動面板、`CanvasTextEdit` 畫布內文字編輯、`Debug` 除錯種子與計時。新的選單項目或工具列群組放進對應的 partial；沒有對應的就開新 partial，單檔不要超過 700 行。
+- 一個檔案一個主要型別；新功能的邏輯放 Core 指令或獨立的 View／Service，不要往 `MainWindow` 裡堆。`MainWindow` 已按職責拆成 partial 檔：`MainWindow.axaml.cs` 只留欄位、建構子、工具切換與 `RefreshUiState`；選單各一檔（`FileMenu`／`EditMenu`／`ImageMenu`／`EffectsMenu`／`LayersMenu`／`ViewMenu`）、`OpenFile` 開檔與匯入、`Tabs` 文件分頁、`DragDrop` 拖放、`ToolOptions`／`TextOptions` 工具列選項、`Shortcuts`、`Settings`、`Update`、`Panels` 浮動面板、`CanvasTextEdit` 畫布內文字編輯、`Debug` 除錯種子與計時。新的選單項目或工具列群組放進對應的 partial；沒有對應的就開新 partial，單檔不要超過 700 行。
 - 路徑含中文（`桌面`）：跑 `.bat` 用 PowerShell 並設 `$env:CI="true"` 跳過 `pause`；PowerShell 腳本存成含 BOM 的 UTF-8。
 
 ### 測試規範

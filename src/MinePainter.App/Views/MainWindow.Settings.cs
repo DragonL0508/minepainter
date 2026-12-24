@@ -85,7 +85,7 @@ public partial class MainWindow
         Activate();
         foreach (var file in files)
         {
-            if (File.Exists(file)) OpenFile(file);
+            if (File.Exists(file)) _ = OpenFileAsync(file);
         }
     }
 

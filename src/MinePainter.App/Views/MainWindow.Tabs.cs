@@ -160,6 +160,7 @@ public partial class MainWindow
     /// <summary>關閉分頁（dirty 先問存檔）。回傳 false = 使用者取消。</summary>
     private async Task<bool> CloseTabAsync(DocumentTabView tab)
     {
+        if (ProgressDialog.IsRunning) return false; // 背景作業可能正在讀寫這份文件，不能這時候釋放
         // 打到一半的字先落地：不然編輯框會留在下一個分頁的畫布上，字也沒了（中鍵關分頁）
         if (ReferenceEquals(tab, _activeTab)) CommitCanvasTextEdit();
         if (tab.Document.HasUnsavedChanges())

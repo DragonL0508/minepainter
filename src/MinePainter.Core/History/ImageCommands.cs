@@ -299,14 +299,22 @@ public static class ImageCommands
 
     // ---- 從檔案匯入圖層 ----
 
-    /// <summary>
-    /// 把影像放進新圖層（插在作用中圖層上方）並設為作用中；可 undo。
-    /// <paramref name="offset"/> 是影像左上角在畫布上的位置（快速模式下是代理畫布的座標）。
-    /// </summary>
+    /// <summary>把影像放進新圖層（插在作用中圖層上方）並設為作用中；可 undo。大圖改走 <see cref="BuildImageLayer"/>。</summary>
     public static RasterLayer ImportImageLayer(EditorSession session, SKBitmap bitmap, string name,
         SKPointI offset = default, string label = "匯入圖層")
     {
-        var doc = session.Document;
+        var layer = BuildImageLayer(session.Document, bitmap, name, offset);
+        AttachImageLayer(session, layer, label);
+        return layer;
+    }
+
+    /// <summary>
+    /// 把影像做成一層，還沒掛進文件：只看文件的尺寸比例、不取鎖，在背景執行緒做
+    /// （8000×4501 抄像素、快速模式還要重取樣，都是幾百毫秒）。之後在介面執行緒 <see cref="AttachImageLayer"/>。
+    /// <paramref name="offset"/> 是影像左上角在畫布上的位置（快速模式下是代理畫布的座標）。
+    /// </summary>
+    public static RasterLayer BuildImageLayer(Document doc, SKBitmap bitmap, string name, SKPointI offset = default)
+    {
         var layer = new RasterLayer { Name = name, Offset = offset };
 
         // 快速模式：畫布是代理，放進來的圖也要照同樣比例縮，不然一張 4K 圖會塞爆 1080p 的畫布。
@@ -323,7 +331,7 @@ public static class ImageCommands
                 using var smallPixels = small.PeekPixels();
                 layer.Surface.CopyFrom(smallPixels, SKPointI.Empty);
                 layer.SetPixelSource(new Layers.LayerPixelSource(
-                    SKImage.FromBitmap(bitmap.Copy()),
+                    SKImage.FromBitmap(bitmap), // 會自己複製一份
                     new SKRectI(0, 0, bitmap.Width, bitmap.Height),
                     SKMatrix.CreateScale(scale, scale),
                     offset,
@@ -338,13 +346,18 @@ public static class ImageCommands
             using var pixmap = bitmap.PeekPixels();
             layer.Surface.CopyFrom(pixmap, SKPointI.Empty);
         }
+        return layer;
+    }
 
+    /// <summary>把做好的一層插在作用中圖層上方並設為作用中；一步 undo。</summary>
+    public static void AttachImageLayer(EditorSession session, RasterLayer layer, string label = "匯入圖層")
+    {
+        var doc = session.Document;
         var active = doc.ActiveLayer;
         var parent = active?.Parent ?? doc.Root;
         var index = active?.Parent != null ? parent.IndexOf(active) + 1 : parent.Children.Count;
         LayerCommands.InsertLayer(doc, session.History, parent, index, layer, label);
         lock (doc.SyncRoot) doc.ActiveLayer = layer;
-        return layer;
     }
 
     // ---- 共用 ----

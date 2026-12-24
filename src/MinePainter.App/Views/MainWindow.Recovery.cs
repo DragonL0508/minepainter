@@ -66,27 +66,36 @@ public partial class MainWindow
     }
 
     /// <summary>啟動時還有備份檔＝上次沒有正常關閉：開回來並標成未存檔。</summary>
-    private void RestoreRecoveredDocuments()
+    private async void RestoreRecoveredDocuments()
     {
         var restored = 0;
-        foreach (var path in Recovery.Pending())
+        await _openGate.WaitAsync(); // 使用者點開的檔案排在後面：開完停在他要的那一份
+        try
         {
-            try
+            foreach (var path in Recovery.Pending())
             {
-                var doc = MppFormat.Load(path);
-                SetDocument(doc, importedName: $"{Recovery.DisplayName(path)}（復原）");
-                if (_activeTab is not { } tab) continue;
-                tab.Document.MarkUnsaved(); // 關掉時要問存檔，不然復原回來的東西一關就沒了
-                tab.RecoveryPath = path;    // 沿用同一個備份檔，直到存檔或關閉
-                tab.BackupStateId = tab.Document.Session.History.StateId;
-                restored++;
+                try
+                {
+                    var doc = await InBackgroundAsync("復原上次的文件", () => MppFormat.Load(path));
+                    SetDocument(doc, importedName: $"{Recovery.DisplayName(path)}（復原）");
+                    if (_activeTab is not { } tab) continue;
+                    tab.Document.MarkUnsaved(); // 關掉時要問存檔，不然復原回來的東西一關就沒了
+                    tab.RecoveryPath = path;    // 沿用同一個備份檔，直到存檔或關閉
+                    tab.BackupStateId = tab.Document.Session.History.StateId;
+                    restored++;
+                }
+                catch (Exception ex)
+                {
+                    if (!IsVisible) return; // 還在讀視窗就關了，不是檔案壞掉：留給下次啟動
+                    LogError("復原備份", ex);
+                    try { File.Move(path, path + ".bad", overwrite: true); } // 壞掉的不要每次啟動都再試
+                    catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException) { }
+                }
             }
-            catch (Exception ex)
-            {
-                LogError("復原備份", ex);
-                try { File.Move(path, path + ".bad", overwrite: true); } // 壞掉的不要每次啟動都再試
-                catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException) { }
-            }
+        }
+        finally
+        {
+            _openGate.Release();
         }
         if (restored > 0) Toasts.Show($"上次沒有正常關閉，已復原 {restored} 份文件（尚未存檔）");
     }

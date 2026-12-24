@@ -119,6 +119,45 @@ public class ImageCommandTests
         Assert.Single(doc.Root.Children);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 快速模式：縮到代理，原圖留成來源
+    public void 匯入圖層_背景做好再掛上去_做的時候不等文件鎖_結果與一次做完相同(bool fastMode)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(300, 280, SKColorType.Bgra8888, SKAlphaType.Premul));
+        bitmap.Erase(SKColors.Magenta);
+        bitmap.SetPixel(290, 270, SKColors.Lime);
+        using var doc = ImageCodec.CreateBlankDocument(150, 140, SKColors.White);
+        if (fastMode) doc.SetOutputSize(300, 280);
+        using var session = new EditorSession(doc);
+        var background = doc.ActiveLayer;
+
+        RasterLayer? built = null;
+        lock (doc.SyncRoot) // 介面正握著鎖：背景那一段要照樣做得完
+        {
+            var work = new Thread(() => built = ImageCommands.BuildImageLayer(doc, bitmap, "圖", new SKPointI(3, 4)));
+            work.Start();
+            Assert.True(work.Join(TimeSpan.FromSeconds(60)), "做圖層的時候在等文件鎖");
+        }
+        Assert.Single(doc.Root.Children); // 還沒掛上去，文件不該有變化
+        Assert.False(session.Undo());
+
+        ImageCommands.AttachImageLayer(session, built!);
+        Assert.Same(built, doc.ActiveLayer);
+        using var expected = new EditorSession(ImageCodec.CreateBlankDocument(150, 140, SKColors.White));
+        if (fastMode) expected.Document.SetOutputSize(300, 280);
+        var atOnce = ImageCommands.ImportImageLayer(expected, bitmap, "圖", new SKPointI(3, 4));
+        Assert.Equal((atOnce.Name, atOnce.Offset), (built!.Name, built.Offset));
+        Assert.Equal(atOnce.Surface.Tiles.Keys.OrderBy(i => (i.Y, i.X)), built.Surface.Tiles.Keys.OrderBy(i => (i.Y, i.X)));
+        foreach (var (idx, tile) in atOnce.Surface.Tiles)
+            Assert.True(tile.PixelSpan.SequenceEqual(built.Surface.GetTileForRead(idx)!.PixelSpan));
+        Assert.Equal(fastMode, built.ValidPixelSource != null);
+
+        Assert.True(session.Undo()); // 只有一步
+        Assert.Same(background, Assert.Single(doc.Root.Children));
+        Assert.False(session.Undo());
+    }
+
     [Fact]
     public void LoadBitmap_DecodesPng()
     {

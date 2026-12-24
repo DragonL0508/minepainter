@@ -184,7 +184,11 @@ public partial class MainWindow
             }
             if (files.Count > 1)
             {
-                var imported = files.Count(f => ImportLayerFromFile(session, f));
+                var imported = 0;
+                foreach (var file in files)
+                {
+                    if (await ImportLayerFromFileAsync(session, file) != null) imported++;
+                }
                 if (imported > 0) Toasts.Show($"已把 {imported} 個影像檔各自貼成一層");
                 _layersContent.Refresh();
                 RefreshUiState();
@@ -192,8 +196,11 @@ public partial class MainWindow
             }
             try
             {
-                using var bitmap = ImageCodec.LoadBitmap(files[0]);
-                image = SKImage.FromBitmap(bitmap);
+                image = await InBackgroundAsync("貼上影像", () =>
+                {
+                    using var bitmap = ImageCodec.LoadBitmap(files[0]);
+                    return SKImage.FromBitmap(bitmap);
+                });
             }
             catch (Exception ex)
             {
@@ -201,6 +208,11 @@ public partial class MainWindow
                 return;
             }
             if (image == null) return;
+            if (Canvas.Session != session) // 讀檔的時候切到別的分頁了：位置、尺寸都對不上
+            {
+                image.Dispose();
+                return;
+            }
         }
 
         // 超出畫布：問要延展還是維持（paint.net 的行為）。快速模式下比的是縮到代理之後的尺寸
