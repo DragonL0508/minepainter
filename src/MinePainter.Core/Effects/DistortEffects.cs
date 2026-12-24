@@ -229,18 +229,30 @@ public sealed record FrostedGlassEffect : IEffect
         if (Amount <= 0) { ctx.CopySrcToDst(); return; } // 縮小了算預覽時會縮到 0
 
         // 縮小了算時一格抵好幾格的平均：多取幾個樣本才一樣平滑
-        var n = (int)Math.Min(64f, Math.Clamp(Smoothness, 1, 20) / (ctx.Scale * ctx.Scale));
+        var n = (int)Math.Min(32f, Math.Clamp(Smoothness, 1, 20) / (ctx.Scale * ctx.Scale));
+
+        // 散射的落點先擲好一批，每個像素隨機挑一段來用：逐點擲的話時間都花在三角函數上，拖滑桿時預覽要等快一秒
+        const int batch = 1024;
+        var scatter = new (int X, int Y)[batch];
+        var dice = new XorShift((uint)Seed * 97u + 1);
+        for (var i = 0; i < batch; i++)
+        {
+            var a = dice.NextFloat() * MathF.Tau;
+            var d = MathF.Sqrt(dice.NextFloat()) * Amount;
+            scatter[i] = ((int)MathF.Round(MathF.Cos(a) * d), (int)MathF.Round(MathF.Sin(a) * d));
+        }
+
         ctx.ForRows(y =>
         {
             var rng = new XorShift((uint)(y * 2654435761u + (uint)Seed * 97u + 1));
             for (var x = 0; x < ctx.Width; x++)
             {
                 long sb = 0, sg = 0, sr = 0, sa = 0;
+                var first = (int)(rng.NextFloat() * batch);
                 for (var i = 0; i < n; i++)
                 {
-                    var a = rng.NextFloat() * MathF.Tau;
-                    var d = MathF.Sqrt(rng.NextFloat()) * Amount;
-                    var p = ctx.SrcAt(x + (int)MathF.Round(MathF.Cos(a) * d), y + (int)MathF.Round(MathF.Sin(a) * d));
+                    var (dx, dy) = scatter[(first + i) % batch];
+                    var p = ctx.SrcAt(x + dx, y + dy);
                     sb += B(p); sg += G(p); sr += R(p); sa += A(p);
                 }
                 ctx.Dst[y * ctx.Width + x] = Pack((int)(sb / n), (int)(sg / n), (int)(sr / n), (int)(sa / n));
