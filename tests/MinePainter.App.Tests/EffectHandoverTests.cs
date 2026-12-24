@@ -293,6 +293,41 @@ public sealed class EffectHandoverTests : IDisposable
         }
     }
 
+    /// <summary>覆疊要頂到每一層的效果都算好才整批收掉。先算好的那一層不能又退回覆疊裡沒有外框的樣子。</summary>
+    [Fact]
+    public void 兩層一起放大_先算好的那層外框就留著()
+    {
+        using var session = Open(onGroup: false, covered: false);
+        var doc = session.Document;
+        var first = (RasterLayer)doc.ActiveLayer!;
+        var second = new RasterLayer();
+        second.Surface.Fill(Midway, SKColors.Blue);
+        second.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 6 })]);
+        lock (doc.SyncRoot)
+        {
+            first.Parent!.Add(second);
+            doc.ActiveLayer = first.Parent;
+        }
+        LayerEffectRenderer.RenderAllNow(doc);
+
+        var transform = session.BeginTransform()!;
+        var from = transform.SourceRect;
+        transform.BeginGesturePreview(session.LiveElementRendering);
+        transform.TargetRect = SKRect.Create(from.Left, from.Top, from.Width * 1.5f, from.Height * 1.5f);
+        transform.Apply(preview: true);
+        transform.EndGesture();
+        var edge = (int)(from.Left + (Home.Left - from.Left) * 1.5f) - 3; // 外框那一圈的中間
+        Assert.Equal((uint)SKColors.White, Edge());
+
+        LayerEffectRenderer.RenderLayerNow(doc, first);
+        Assert.False(second.FxCache.UpToDate, "前提：另一層還在算");
+        Assert.Equal((uint)SKColors.Black, Edge());
+        LayerEffectRenderer.RenderAllNow(doc);
+        Assert.Equal((uint)SKColors.Black, Edge());
+
+        uint Edge() => Frame(session)[Home.MidY * FrameStage.Width + edge];
+    }
+
     /// <summary>沿著 y 畫半透明的一劃，畫到一半就停。</summary>
     private static void Draw(EditorSession session, BrushTool brush, float y)
     {

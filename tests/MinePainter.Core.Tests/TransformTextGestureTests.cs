@@ -161,6 +161,27 @@ public class TransformTextGestureTests
     }
 
     [Fact]
+    public void 扭曲過再重設_接下來的手勢照樣由快照代表()
+    {
+        var (doc, layer, _) = NewTextDoc(withGlow: true);
+        using (doc)
+        using (var transform = TransformSession.Begin(doc, layer, out _)!)
+        {
+            Assert.True(transform.EnterQuadMode());
+            transform.BeginGesturePreview(live: true);
+            Assert.True(transform.SetQuad(QuadGeometry.PerspectiveDrag(transform.Quad!, 1, new SKPoint(0, 10))));
+            transform.Apply(preview: true);
+            transform.EndGesture();
+            Assert.Null(transform.Overlay); // 前提：扭曲中的文字沒有覆疊
+            transform.ResetAll();
+            transform.Apply(preview: false);
+
+            transform.BeginGesturePreview(live: true);
+            Assert.NotNull(transform.Overlay);
+        }
+    }
+
+    [Fact]
     public void 先移動再開始手勢_快照不會被同一段位移套第二次()
     {
         var (doc, layer, _) = NewTextDoc(withGlow: true);

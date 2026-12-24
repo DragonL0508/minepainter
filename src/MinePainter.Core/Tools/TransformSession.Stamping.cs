@@ -263,7 +263,9 @@ public sealed partial class TransformSession
             lock (_doc.SyncRoot)
             {
                 land();
-                _handoverReady = true;
+                // 扭曲中的文字拍不成快照，沒有覆疊可以交接。照樣立起來的話沒有人收：
+                // 重設之後的手勢以為覆疊還在、不再拍快照，每一步都得重算整串效果
+                _handoverReady = _overlay != null;
                 // 提早收工（Enter、換工具）時覆疊會馬上消失：效果還沒重算完的話，
                 // 寧可先看到還沒套效果的新位置，也不要效果快取裡舊位置的那份
                 foreach (var node in NodesWithEffects())

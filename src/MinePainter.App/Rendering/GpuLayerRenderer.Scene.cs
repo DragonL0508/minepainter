@@ -210,7 +210,8 @@ public sealed unsafe partial class GpuLayerRenderer
         var scene = new SceneLayer(raster);
         var cache = raster.FxCache;
         bool hasElements; // 物件已經在選好的那份裡面，再畫就是兩份
-        var landed = session.Transform is { HasLanded: true } && (cache.Proxy != null || cache.PendingAdjustment != null);
+        var landed = session.Transform is { HasLanded: true } &&
+                     (cache.UpToDate || cache.Proxy != null || cache.PendingAdjustment != null);
         if (gesture?.ItemOf(raster) is { } moving && !landed)
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
