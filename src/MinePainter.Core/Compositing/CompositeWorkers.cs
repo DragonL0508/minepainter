@@ -15,7 +15,7 @@ namespace MinePainter.Core.Compositing;
 /// 鐵則：交進來的工作**不准取 Document.SyncRoot**。鎖在呼叫者手上，
 /// 別條執行緒取不到，那是死鎖不是等待。
 /// </summary>
-internal static class CompositeWorkers
+public static class CompositeWorkers
 {
     private sealed class Batch
     {

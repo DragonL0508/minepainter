@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using MinePainter.Core.Compositing;
+using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
 
@@ -33,8 +35,15 @@ public static unsafe class TileMip
         _ => throw new ArgumentOutOfRangeException(nameof(level)),
     };
 
-    /// <summary>一次備齊很多格（分給合成執行緒，握著文件鎖也能呼叫）。</summary>
-    public static void EnsureMany(IReadOnlyList<Tile> tiles) => CompositeWorkers.Run(tiles.Count, i => tiles[i].Mips());
+    /// <summary>一次備齊很多格（分給合成執行緒，握著文件鎖也能呼叫），回傳重算了幾格。都是現成的就不叫醒別人。</summary>
+    public static int EnsureMany(IReadOnlyList<Tile> tiles)
+    {
+        var stale = new List<Tile>();
+        foreach (var tile in tiles)
+            if (!tile.MipsReady) stale.Add(tile);
+        CompositeWorkers.Run(stale.Count, i => stale[i].Mips());
+        return stale.Count;
+    }
 
     /// <summary>
     /// 把第 level 階的一塊（2^level × 2^level 格，座標可為負）拼成 256×256 寫進 <paramref name="dst"/>，
@@ -43,18 +52,26 @@ public static unsafe class TileMip
     public static bool AssembleBlock(TileSurface surface, int level, int blockX, int blockY, IntPtr dst)
     {
         var span = 1 << level;
-        var size = Size(level);
+        var tiles = new Tile?[span * span];
         var any = false;
-        for (var i = 0; i < span * span && !any; i++)
-            any = surface.GetTileForRead(new TileIndex(blockX * span + i % span, blockY * span + i / span)) != null;
-        if (!any) return false;
-
-        for (var ty = 0; ty < span; ty++)
-        for (var tx = 0; tx < span; tx++)
+        for (var i = 0; i < tiles.Length; i++)
         {
-            var tile = surface.GetTileForRead(new TileIndex(blockX * span + tx, blockY * span + ty));
-            var from = tile == null ? null : (uint*)Get(tile, level);
-            var to = (uint*)dst + ty * size * Tile.Size + tx * size;
+            tiles[i] = surface.GetTileForRead(new TileIndex(blockX * span + i % span, blockY * span + i / span));
+            any |= tiles[i] != null;
+        }
+        if (any) AssembleBlock(tiles, level, dst);
+        return any;
+    }
+
+    /// <summary>同一件事，來源格已經收好了（左上起一列接一列，null＝沒有內容）：鎖內收、鎖外拼。</summary>
+    public static void AssembleBlock(ReadOnlySpan<Tile?> tiles, int level, IntPtr dst)
+    {
+        var span = 1 << level;
+        var size = Size(level);
+        for (var i = 0; i < span * span; i++)
+        {
+            var from = tiles[i] is { } tile ? (uint*)Get(tile, level) : null;
+            var to = (uint*)dst + i / span * size * Tile.Size + i % span * size;
             for (var y = 0; y < size; y++)
             {
                 var row = new Span<uint>(to + y * Tile.Size, size);
@@ -62,7 +79,52 @@ public static unsafe class TileMip
                 else new ReadOnlySpan<uint>(from + y * size, size).CopyTo(row);
             }
         }
-        return true;
+    }
+
+    /// <summary>
+    /// 同一件事，來源是一張連續的影像（BGRA，premul 或不透明；塊從影像的左上角起算）：
+    /// 浮動內容、變形預覽的圖沒有 tile 可以共用。影像外面重複最外圈的像素，邊緣才不會混進透明。
+    /// </summary>
+    public static void AssembleBlock(SKPixmap image, int level, int blockX, int blockY, IntPtr dst)
+    {
+        var span = 1 << level;
+        var size = Size(level);
+        int width = image.Width, height = image.Height, stride = image.RowBytes / 4;
+        var pixels = (uint*)image.GetPixels();
+        // 一格做完再換下一格：中間結果留在 CPU 快取裡，比整塊縮完一階再縮下一階快
+        var scratch = (uint*)NativeMemory.Alloc(Tile.BytesPerTile + BytesPerTile);
+        for (var i = 0; i < span * span; i++)
+        {
+            var left = (blockX * span + i % span) * Tile.Size;
+            var top = (blockY * span + i / span) * Tile.Size;
+            var from = pixels + (long)top * stride + left;
+            var fromStride = stride;
+            if (left + Tile.Size > width || top + Tile.Size > height)
+            {
+                var inside = Math.Clamp(width - left, 0, Tile.Size);
+                for (var y = 0; y < Tile.Size; y++)
+                {
+                    var row = pixels + (long)Math.Min(top + y, height - 1) * stride;
+                    var padded = new Span<uint>(scratch + y * Tile.Size, Tile.Size);
+                    new ReadOnlySpan<uint>(row + left, inside).CopyTo(padded);
+                    padded[inside..].Fill(row[width - 1]);
+                }
+                from = scratch;
+                fromStride = Tile.Size;
+            }
+            var half = scratch + Tile.Size * Tile.Size;
+            for (var step = 1; step <= level; step++)
+            {
+                Halve(from, half, Size(step), Avx2.IsSupported, fromStride);
+                from = half;
+                fromStride = Size(step);
+                half += fromStride * fromStride;
+            }
+            var to = (uint*)dst + i / span * size * Tile.Size + i % span * size;
+            for (var y = 0; y < size; y++)
+                new ReadOnlySpan<uint>(from + (long)y * fromStride, size).CopyTo(new Span<uint>(to + y * Tile.Size, size));
+        }
+        NativeMemory.Free(scratch);
     }
 
     internal static void Build(uint* tile, uint* mips)
@@ -76,14 +138,15 @@ public static unsafe class TileMip
     /// <summary>
     /// 2×2 平均（四捨五入），寫出 size×size。premul 逐通道平均仍是合法的 premul，純色進去出來還是同一個色。
     /// 一個像素拆成「紅藍」「透明綠」兩半，四個像素的和才裝得進各自的 16 位元。
+    /// <paramref name="stride"/>：來源一列幾個像素，省略＝剛好 size × 2。
     /// </summary>
-    internal static void Halve(uint* src, uint* dst, int size, bool vectorized)
+    internal static void Halve(uint* src, uint* dst, int size, bool vectorized, int stride = 0)
     {
         const uint Mask = 0x00FF00FF, Round = 0x00020002;
-        var stride = size * 2;
+        if (stride == 0) stride = size * 2;
         var mask = Vector256.Create(Mask);
         var round = Vector256.Create(Round);
-        for (var y = 0; y < size; y++, dst += size, src += stride * 2)
+        for (var y = 0; y < size; y++, dst += size, src += stride * 2L)
         {
             var below = src + stride;
             var x = 0;

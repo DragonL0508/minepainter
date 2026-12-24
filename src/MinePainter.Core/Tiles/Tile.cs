@@ -135,6 +135,9 @@ public sealed unsafe class Tile
         return true;
     }
 
+    /// <summary>縮小版是現成的（不必重算）。</summary>
+    internal bool MipsReady => Volatile.Read(ref _mips) != IntPtr.Zero && Volatile.Read(ref _mipVersion) == Version;
+
     /// <summary>
     /// 三階縮小版的起點；內容換過就重算。重算是就地寫：會過期代表剛被寫過，寫的時候沒有別人持有這格，
     /// 兩條執行緒同時發現過期也只是各寫一遍一樣的內容。

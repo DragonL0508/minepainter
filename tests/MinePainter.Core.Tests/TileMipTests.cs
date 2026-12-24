@@ -84,6 +84,48 @@ public unsafe class TileMipTests
         Assert.Equal(0xFFFF0000u, *(uint*)mips);
     }
 
+    [Fact]
+    public void 一次備齊很多格_只重算過期的()
+    {
+        using var surface = new TileSurface();
+        for (var x = 0; x < 12; x++) FillRandom(surface.GetTileForWrite(new TileIndex(x, 0)), x);
+        Assert.Equal(12, TileMip.EnsureMany(surface.Tiles.Values.ToList()));
+        Assert.Equal(0, TileMip.EnsureMany(surface.Tiles.Values.ToList()));
+        surface.GetTileForWrite(new TileIndex(3, 0));
+        Assert.Equal(1, TileMip.EnsureMany(surface.Tiles.Values.ToList()));
+    }
+
+    [Theory]
+    [InlineData(0, 2, 1)] // 影像的右下角：塊有一半在影像外
+    [InlineData(1, 1, 0)]
+    [InlineData(2, 0, 0)]
+    [InlineData(3, 0, 0)] // 整張影像還不到一塊
+    public void 從連續的影像拼_跟照定義縮一樣_影像外重複最外圈(int level, int blockX, int blockY)
+    {
+        const int width = 701, height = 467, stride = 704;
+        var random = new Random(9);
+        var image = new uint[stride * height];
+        for (var i = 0; i < image.Length; i++)
+            image[i] = i % stride < width ? (uint)random.Next() | 0xFF000000u : 0xDEADBEEFu; // 每列尾巴的空隙不是影像
+
+        var size = Tile.Size << level;
+        var expected = new uint[size * size];
+        for (var y = 0; y < size; y++)
+        for (var x = 0; x < size; x++)
+            expected[y * size + x] = image[Math.Min(blockY * size + y, height - 1) * stride + Math.Min(blockX * size + x, width - 1)];
+        for (var half = size / 2; half >= Tile.Size; half /= 2) expected = HalveByDefinition(expected, half);
+
+        var block = new uint[Tile.Size * Tile.Size];
+        fixed (uint* src = image)
+        fixed (uint* dst = block)
+        {
+            using var pixels = new SKPixmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Opaque),
+                (IntPtr)src, stride * 4);
+            TileMip.AssembleBlock(pixels, level, blockX, blockY, (IntPtr)dst);
+        }
+        Assert.Equal(expected, block);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
