@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
 using MinePainter.Core.Layers;
@@ -36,10 +37,12 @@ public static partial class LayerEffectRenderer
             uint[] result = [];
             if (job.Compute.Width > 0)
             {
+                var started = Stopwatch.GetTimestamp();
                 var source = job.RasterSource?.Read(job.Token)
                              ?? ReadGroupSource(doc, (GroupLayer)job.Layer, job.Compute, groupReader, job.Token);
                 result = ApplyStack(job.Layer, job.Effects, source, job.Compute, job.Offset, job.DocSize,
                     job.ContentRotation, job.Token);
+                cache.Measured(job.Compute, 0, Stopwatch.GetElapsedTime(started));
             }
 
             cells.AddRange(TileIndex.CoveringRect(job.Write));
@@ -110,7 +113,7 @@ public static partial class LayerEffectRenderer
             ct.ThrowIfCancellationRequested();
             var mask = maskOffset == null ? null : entry.Mask;
             var anchor = entry.MaskAnchor ?? maskOffset ?? default;
-            var area = mask == null ? rect : SKRectI.Intersect(rect, Shrink(MaskExtent(mask, anchor), level));
+            var area = mask == null ? rect : SKRectI.Intersect(rect, TileMip.Shrink(MaskExtent(mask, anchor), level));
             if (area.Width <= 0 || area.Height <= 0) continue;
 
             // 遮罩外的結果反正不要：只看鄰域的效果就只算遮罩那一塊，選一小角不必付整層的錢
@@ -161,10 +164,6 @@ public static partial class LayerEffectRenderer
         extent.Offset(-anchor.X, -anchor.Y);
         return extent;
     }
-
-    /// <summary>縮小 2^level 倍之後要蓋到同一塊的範圍（往外取整）。</summary>
-    internal static SKRectI Shrink(SKRectI rect, int level) =>
-        new(rect.Left >> level, rect.Top >> level, -(-rect.Right >> level), -(-rect.Bottom >> level));
 
     /// <summary>從一塊（<paramref name="rect"/>）裡裁出一部分；整塊都要就直接給原來那份。</summary>
     private static uint[] Crop(uint[] pixels, SKRectI rect, SKRectI part)

@@ -25,6 +25,7 @@ public sealed class StrokeBuffer
     public bool IsLingering { get; private set; }
 
     private int _lingerRevision;
+    private int _lingerMark;
     private readonly object _overlayGate = new();
 
     // 已經烙進圖層、群組套過效果的那一份裡卻還沒有的筆跡（連續快畫幾筆，效果還沒算到第一筆）
@@ -34,6 +35,11 @@ public sealed class StrokeBuffer
     public SKColor Color { get; private set; }
     public float Opacity { get; private set; } = 1f;
     public bool IsEraser { get; private set; }
+
+    /// <summary>整劃用什麼顏色、怎麼疊上去；橡皮擦是照覆蓋度擦掉。</summary>
+    public (SKColor Color, SKBlendMode Blend) Ink => IsEraser
+        ? (SKColors.White.WithAlpha((byte)(Opacity * 255)), SKBlendMode.DstOut)
+        : (Color.WithAlpha((byte)(Color.Alpha * Opacity)), SKBlendMode.SrcOver);
 
     public SKRectI DirtyBounds => Mask.Bounds;
 
@@ -56,13 +62,19 @@ public sealed class StrokeBuffer
         Mask.Clear();
     }
 
-    /// <summary>筆劃已烙進圖層（表面版本 <paramref name="surfaceRevision"/>），先別收，留成餘暉。</summary>
-    public void Linger(int surfaceRevision)
+    /// <summary>
+    /// 筆劃已烙進圖層（表面版本 <paramref name="surfaceRevision"/>、效果快取的時戳 <paramref name="mark"/>），先別收，留成餘暉。
+    /// </summary>
+    internal void Linger(int surfaceRevision, int mark)
     {
         if (!IsActive) return;
         IsLingering = true;
         _lingerRevision = surfaceRevision;
+        _lingerMark = mark;
     }
+
+    /// <summary>效果的代理是烙進去之後才畫的：這一筆已經在裡面，再疊上去半透明的會深一倍。在 Document.SyncRoot 內。</summary>
+    public bool IsInProxy(Layers.RasterLayer layer) => IsLingering && layer.FxCache.ProxyHas(_lingerMark);
 
     /// <summary>
     /// 筆劃烙進 <paramref name="layer"/> 了：它的群組有效果的話把筆跡留著，整組重算好之前
@@ -106,15 +118,15 @@ public sealed class StrokeBuffer
     }
 
     /// <summary>
-    /// 新的一筆要用遮罩了，上一筆卻還是餘暉：先把它畫進那份舊的效果快取再讓出來。直接收掉的話，
+    /// 新的一筆要用遮罩了，上一筆卻還是餘暉：先把它畫進那份舊的效果結果再讓出來。直接收掉的話，
     /// 上一筆會從畫面上消失、等效果算完才回來。那一塊本來就等著重算，正確的內容算好就換上。
     /// 在 Document.SyncRoot 內、<see cref="Begin"/> 之前呼叫。
     /// </summary>
     public void SettleLinger(Document doc)
     {
         if (!IsLingering) return;
-        if (doc.FindLayer(TargetLayerId) is Layers.RasterLayer { EffectsRendered: true } layer && ShouldOverlay(layer))
-            Compositing.TileCompositing.BakeStroke(this, layer.FxCache.Surface, layer.Offset);
+        if (doc.FindLayer(TargetLayerId) is Layers.RasterLayer layer && ShouldOverlay(layer))
+            layer.FxCache.Patch(_lingerMark, layer.Offset, Mask, DirtyBounds, Ink.Color, Ink.Blend);
         End();
     }
 

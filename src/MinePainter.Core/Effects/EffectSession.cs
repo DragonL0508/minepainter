@@ -198,7 +198,7 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
         // 從夠用的那一階縮小版縮下去，不必為了一張小圖把整張相片讀過一遍
         var level = 0;
         while (level < TileMip.MaxLevel && Math.Max(_regionDoc.Width, _regionDoc.Height) >> (level + 1) >= maxSize) level++;
-        var rect = LayerEffectRenderer.Shrink(_regionLayer, level);
+        var rect = TileMip.Shrink(_regionLayer, level);
         return ThumbnailOf(TileMip.Read(_before, level, rect), rect, maxSize);
     }
 

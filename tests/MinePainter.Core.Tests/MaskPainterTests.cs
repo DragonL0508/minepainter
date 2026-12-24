@@ -1,4 +1,5 @@
 using MinePainter.Core.Documents;
+using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -26,6 +27,19 @@ public class MaskPainterTests
         return Channel(24, 255) << 24 | Channel(16, color.Red) << 16 | Channel(8, color.Green) << 8 | Channel(0, color.Blue);
     }
 
+    /// <summary>1300×800，中間一大塊全滿（走整格捷徑）、外圈是漸層覆蓋度、右下角完全沒有遮罩。</summary>
+    private static MaskSurface SoftMask()
+    {
+        var mask = new MaskSurface();
+        for (var y = 0; y < 800; y++)
+        for (var x = 0; x < 1300; x++)
+        {
+            var edge = Math.Min(Math.Min(x, y), Math.Min(1299 - x, 799 - y));
+            mask.GetForWrite(TileIndex.FromPixel(x, y)).Alpha[(y & 255) * 256 + (x & 255)] = (byte)Math.Min(255, edge * 6);
+        }
+        return mask;
+    }
+
     [Theory]
     [InlineData(false, 255, 1290)]
     [InlineData(false, 255, 1000)] // 範圍的右邊切在全滿的地方：那幾格只塗一部分
@@ -39,14 +53,7 @@ public class MaskPainterTests
         layer.Surface.Fill(new SKRectI(0, 0, 1500, 700), new SKColor(40, 90, 200));
         using var before = layer.Surface.Snapshot();
 
-        // 中間一大塊全滿（走整格捷徑）、外圈是漸層覆蓋度、右下角完全沒有遮罩
-        var mask = new MaskSurface();
-        for (var y = 0; y < 800; y++)
-        for (var x = 0; x < 1300; x++)
-        {
-            var edge = Math.Min(Math.Min(x, y), Math.Min(1299 - x, 799 - y));
-            mask.GetForWrite(TileIndex.FromPixel(x, y)).Alpha[(y & 255) * 256 + (x & 255)] = (byte)Math.Min(255, edge * 6);
-        }
+        var mask = SoftMask();
         var clip = new SKRectI(10, 30, right, 760);
         var color = new SKColor(250, 30, 60, alpha);
 
@@ -66,6 +73,32 @@ public class MaskPainterTests
                 Assert.True(Math.Abs((int)(now >> shift & 255) - (int)(want >> shift & 255)) <= 2,
                     $"({x},{y}) 覆蓋 {coverage}：得到 {now:X8}，應為 {want:X8}");
         }
+    }
+
+    /// <summary>效果的預覽有時是縮小的：直接蓋進去，看起來要跟原寸蓋完再縮小一樣。</summary>
+    [Theory]
+    [InlineData(false, 255)]
+    [InlineData(false, 120)]
+    [InlineData(true, 255)]
+    public void 蓋進縮小的表面_跟蓋完再縮小一樣(bool erase, byte alpha)
+    {
+        const int level = 2;
+        var small = SKRectI.Create(1536 >> level, 768 >> level);
+        var background = new SKColor(40, 90, 200);
+        using var layer = new RasterLayer { Offset = new SKPointI(-36, 24) }; // 圖層格線與遮罩格線錯開
+        layer.Surface.Fill(SKRectI.Create(1536, 768), background);
+        using var shrunk = new TileSurface();
+        shrunk.Fill(small, background);
+
+        var mask = SoftMask();
+        var clip = new SKRectI(12, 32, 1292, 760);
+        var color = new SKColor(250, 30, 60, alpha);
+        var blend = erase ? SKBlendMode.DstOut : SKBlendMode.SrcOver;
+        MaskPainter.Paint(layer, mask, clip, color, blend);
+        MaskPainter.Paint(shrunk, layer.Offset, mask, clip, color, blend, level);
+
+        using var painted = layer.Surface.Snapshot();
+        PixelProbe.Equal(TileMip.Read(painted, level, small), LayerEffectRenderer.ReadPixels(shrunk, small), 6); // 差一個像素就差 24
     }
 
     [Fact]

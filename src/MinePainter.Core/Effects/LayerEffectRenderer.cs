@@ -45,7 +45,7 @@ public static partial class LayerEffectRenderer
     }
 
     /// <summary>
-    /// 立刻把效果快取裡這一塊（doc 座標）清成透明，不等背景重算。
+    /// 立刻把畫面正在看的效果結果裡這一塊（doc 座標）清成透明，不等背景重算。
     ///
     /// 用在「物件被藏起來」的那一刻：拖曳中原件改由覆疊代表，可是快取裡還留著**上一份**
     /// 算好的樣子（含外框／陰影），而快取重算要幾百毫秒 —— 那段期間畫面上會同時有兩份文字
@@ -54,42 +54,24 @@ public static partial class LayerEffectRenderer
     /// 範圍會往外加上整串效果的 margin：外框／光暈畫到內容之外，只清內容框會留下一圈殘影。
     /// 呼叫端須持有 Document.SyncRoot。
     /// </summary>
-    public static unsafe void ClearCacheRegionLocked(LayerNode layer, SKRectI docRect)
+    public static void ClearCacheRegionLocked(LayerNode layer, SKRectI docRect)
     {
         var cache = layer.FxCache;
-        if (!cache.Rendered || docRect.IsEmpty) return;
+        if (docRect.IsEmpty) return;
 
         // 純文字層的傾斜等效果可能把像素移到原框以外；藏起唯一文字時，整份輸出都屬於它。
         if (layer is RasterLayer { Elements.Count: 1 } textLayer && textLayer.Surface.Tiles.Count == 0)
         {
             cache.ClearTiles();
+            cache.DropProxy();
             return;
         }
 
         var margin = TotalMargin(layer);
-        var off = layer.EffectOffset;
-        var rect = new SKRectI(docRect.Left - off.X, docRect.Top - off.Y,
-            docRect.Right - off.X, docRect.Bottom - off.Y);
-        rect.Inflate(margin + 1, margin + 1);
-
-        foreach (var idx in TileIndex.CoveringRect(rect))
-        {
-            if (cache.Surface.GetTileForRead(idx) == null) continue;
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, rect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-
-            var tile = cache.Surface.GetTileForWrite(idx);
-            var dst = (uint*)tile.Pixels;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var row = dst + (y - tileRect.Top) * Tile.Size + (inter.Left - tileRect.Left);
-                new Span<uint>(row, inter.Width).Clear();
-            }
-            if (tile.IsBlank()) cache.Surface.RemoveTile(idx);
-        }
-
-        cache.MarkDirty(rect); // 正確內容還是要重算
+        docRect.Inflate(margin + 1, margin + 1);
+        cache.Patch(cache.Mark(), layer.EffectOffset, null, docRect, SKColors.White, SKBlendMode.DstOut);
+        docRect.Offset(-layer.EffectOffset.X, -layer.EffectOffset.Y);
+        cache.MarkDirty(docRect); // 正確內容還是要重算
     }
 
     /// <summary>

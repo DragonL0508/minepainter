@@ -25,6 +25,14 @@ public static unsafe class TileMip
     /// <summary>第 level 階一格的邊長（0 階是原格）。</summary>
     public static int Size(int level) => Tile.Size >> level;
 
+    /// <summary>縮小 2^level 倍之後要蓋到同一塊的範圍（往外取整）。</summary>
+    internal static SKRectI Shrink(SKRectI rect, int level) =>
+        new(rect.Left >> level, rect.Top >> level, -(-rect.Right >> level), -(-rect.Bottom >> level));
+
+    /// <summary><see cref="Shrink"/> 的反向：縮小版的這一塊蓋住原寸的哪裡。</summary>
+    internal static SKRectI Grow(SKRectI rect, int level) =>
+        new(rect.Left << level, rect.Top << level, rect.Right << level, rect.Bottom << level);
+
     /// <summary>第 level 階的像素：BGRA premul，列距是 Size(level) × 4。內容換過會當場重算。</summary>
     public static IntPtr Get(Tile tile, int level) => level switch
     {

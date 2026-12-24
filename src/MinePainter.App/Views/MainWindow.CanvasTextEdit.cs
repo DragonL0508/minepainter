@@ -111,6 +111,7 @@ public partial class MainWindow
         lock (session.Document.SyncRoot)
         {
             layer.HiddenElementId = composing ? element.Id : null;
+            if (!composing) layer.FxCache.ShowPlain(); // 組字期間算好的效果裡沒有字：選字落地的瞬間會整個不見一下
         }
         UpdateCanvasEditBoxStyle(); // 前景可見性跟著切
     }
@@ -267,6 +268,7 @@ public partial class MainWindow
 
     private void CommitCanvasTextEdit(bool cancel = false)
     {
+        SetCanvasEditComposing(false); // 可能在組字中途落地（點到別處），把 Skia 那份放回來
         var box = _canvasEditBox;
         var layer = _canvasEditLayer;
         var original = _canvasEditElement;
@@ -275,17 +277,11 @@ public partial class MainWindow
         _canvasEditLayer = null;
         _canvasEditElement = null;
         _canvasEditIsNew = false;
-        _canvasEditComposing = false;
         if (box == null || layer == null || original == null) return;
 
         EditHost.Children.Remove(box);
         var session = Canvas.Session;
         if (session == null) return;
-
-        lock (session.Document.SyncRoot)
-        {
-            layer.HiddenElementId = null; // 可能在組字中途落地（點到別處），把 Skia 那份放回來
-        }
 
         // 內容是逐鍵即時寫進圖層的（LiveApplyCanvasEditText），樣式改動也是 —— 圖層現行實例
         // 就是「編輯後的最終樣子」，這裡只負責一次補成單一步 undo（或取消時整個還原）。

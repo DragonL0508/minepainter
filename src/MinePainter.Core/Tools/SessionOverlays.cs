@@ -309,19 +309,20 @@ internal sealed class SessionOverlays(EditorSession session)
             Effects = overlay.Effects,
             TranslationOnly = Math.Abs(final.Width - overlay.InitialRect.Width) < .001f &&
                               Math.Abs(final.Height - overlay.InitialRect.Height) < .001f,
+            Mark = overlay.Layer.FxCache.Mark(),
         };
     }
 
     /// <summary>
-    /// 殘影等不到效果算好就得讓位：位子只有一個，或同一層又被提起、搬動。GPU 路徑直接畫快取，而快取裡還沒有它的內容：
-    /// 先退回沒套效果的樣子 —— 寧可少一圈外框，也不能整塊不見（同 TransformSession.HandOver）。在 SyncRoot 內呼叫。
+    /// 殘影等不到效果算好就得讓位：位子只有一個，或同一層又被提起、搬動。GPU 路徑直接畫快取，而快取裡還沒有它的內容，
+    /// 先退回沒套效果的樣子（代理裡已經有它就不必）。在 SyncRoot 內呼叫。
     /// </summary>
     /// <param name="only">只收這一層的；省略＝不管是誰的。</param>
     public void DropGhostLocked(RasterLayer? only = null)
     {
         if (_ghost is not { } ghost || (only != null && !ReferenceEquals(ghost.Layer, only))) return;
         _ghost = null;
-        if (LiveElementRendering && !ghost.Layer.FxCache.UpToDate) ghost.Layer.FxCache.Rendered = false;
+        if (LiveElementRendering && !ghost.IsInProxy) ghost.Layer.FxCache.ShowPlain();
         Compositor.Retire(ghost.Image);
     }
 
@@ -414,8 +415,8 @@ internal sealed class SessionOverlays(EditorSession session)
             _layerOverlay = new LayerDragOverlay(layer, snapshot, region, includesElements);
         }
 
-        // 讓合成器把這一層從結果裡拿掉（整趟拖曳只有這一次）
-        layer.Invalidate(region);
+        // 讓合成器把這一層從結果裡拿掉（整趟拖曳只有這一次）；圖層的內容沒變，它的效果不必重算
+        layer.InvalidateComposite(region);
         return true;
     }
 
@@ -476,12 +477,12 @@ internal sealed class SessionOverlays(EditorSession session)
     /// </summary>
     public void LeaveGhostLocked(FloatingSelection floating, RasterLayer layer, SKRect rect, bool overlaid)
     {
-        // GPU 路徑直接畫圖層，放回去就看得到了，要等的只有套過效果的那一份；tile 路徑等的是合成器
-        if (!(LiveElementRendering ? layer.EffectsRendered : overlaid) || floating.DetachPixels() is not { } image) return;
+        // GPU 路徑直接畫圖層，放回去就看得到了，要等的只有套過效果的那一份（或它的預覽）；tile 路徑等的是合成器
+        if (!(LiveElementRendering ? layer.HasActiveEffects : overlaid) || floating.DetachPixels() is not { } image) return;
         DropGhostLocked();
         var region = SKRectI.Round(rect);
         region.Inflate(2, 2);
-        _ghost = new OverlayGhost(image, rect, region) { Layer = layer };
+        _ghost = new OverlayGhost(image, rect, region) { Layer = layer, Mark = layer.FxCache.Mark() };
     }
 
     /// <summary>合成器停止後，依原順序退役仍待交接的影像。</summary>

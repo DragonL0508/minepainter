@@ -31,12 +31,12 @@ internal sealed class RasterEffectSource : IDisposable
 
     /// <summary>
     /// 只讀取已固定的來源，不存取仍在編輯中的圖層。
-    /// <paramref name="level"/>：縮小 2^level 倍讀，結果的範圍是 <see cref="LayerEffectRenderer.Shrink"/> 過的。
+    /// <paramref name="level"/>：縮小 2^level 倍讀，結果的範圍是 <see cref="TileMip.Shrink"/> 過的。
     /// </summary>
     public unsafe uint[] Read(CancellationToken ct, int level = 0)
     {
         ct.ThrowIfCancellationRequested();
-        var rect = LayerEffectRenderer.Shrink(_region, level);
+        var rect = TileMip.Shrink(_region, level);
         var pixels = TileMip.Read(_tiles, level, rect, ct);
         if (_elements.Length == 0 || pixels.Length == 0) return pixels;
         fixed (uint* ptr = pixels)

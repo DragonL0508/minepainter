@@ -51,17 +51,29 @@ public sealed unsafe partial class GpuLayerRenderer
     private sealed class SceneLayer(RasterLayer layer) : SceneNode(layer)
     {
         public BlockSet? Pixels;  // 圖層的樣子（效果也套好了）；變形手勢中沒有
+        public bool FromCache;    // Pixels 是套過效果的那一份，不是圖層自己的像素
         public SceneImage? Cover; // 變形手勢中頂替它的那張圖，或墊在它上面的落地殘影
+        public Missing CoverOn = Missing.Everywhere;
         public SKColorFilter? Filter; // 預覽：像素與物件還差這道色彩濾鏡
         public BlockSet? Proxy;   // 預覽：Window 以內改看這一份，物件也在裡面了
         public SKRectI Window;
         public SceneStroke? Stroke;
+        public Missing StrokeOn = Missing.Everywhere;
         public readonly List<SceneImage> Images = new(); // 蓋在筆劃上面的：浮動內容、拖曳中的物件
         public readonly List<VectorElement> Elements = new();
         public bool IsTransforming;
     }
 
-    private sealed record SceneStroke(SKColor Color, bool IsEraser, List<(SKImage Image, SKRectI At)> Tiles);
+    private sealed record SceneStroke((SKColor Color, SKBlendMode Blend) Ink, List<(SKImage Image, SKRectI At)> Tiles)
+    {
+        public bool IsEraser => Ink.Blend == SKBlendMode.DstOut;
+    }
+
+    /// <summary>
+    /// 剛放回圖層的內容（落地殘影、筆劃餘暉）哪一份裡還沒有，要疊上去。已經有的再疊一次，半透明的會深一倍。
+    /// </summary>
+    [Flags]
+    private enum Missing { Nowhere, Pixels, Proxy, Everywhere }
 
     private sealed class Scene(SceneGroup root, bool needsPsdComposite)
     {
@@ -180,11 +192,13 @@ public sealed unsafe partial class GpuLayerRenderer
     private SceneLayer ShootLayer(RasterLayer raster, EditorSession session, TransformSession.GestureOverlay? gesture)
     {
         var scene = new SceneLayer(raster);
+        var cache = raster.FxCache;
         bool hasElements; // 物件已經在選好的那份裡面，再畫就是兩份
-        if (gesture?.ItemOf(raster) is { } moving)
+        var landed = session.Transform is { HasLanded: true } && (cache.Proxy != null || cache.PendingAdjustment != null);
+        if (gesture?.ItemOf(raster) is { } moving && !landed)
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
-            // 放開之後也一直頂到新像素換進圖層、效果算好為止，中間不會露出舊的樣子
+            // 放開之後也一直頂到新像素換進圖層、它的效果有預覽可看（或算好）為止，中間不會露出舊的樣子
             scene.Cover = Place(PlacedImage.Of(moving, gesture!.Warp));
             hasElements = raster.EffectsRendered || moving.IsElements;
         }
@@ -192,13 +206,19 @@ public sealed unsafe partial class GpuLayerRenderer
         {
             hasElements = ShootPixels(scene, raster);
             // 剛放回來的內容：效果重算好之前，那一份裡還沒有它，先墊上殘影
-            if (session.Ghost is { } ghost && ReferenceEquals(ghost.Layer, raster) &&
-                raster.EffectsRendered && !raster.FxCache.UpToDate)
+            if (session.Ghost is { } ghost && ReferenceEquals(ghost.Layer, raster) && raster.HasActiveEffects && !cache.UpToDate)
+            {
                 scene.Cover = Place(PlacedImage.Of(ghost));
+                scene.CoverOn = MissingFrom(scene, ghost.IsInProxy);
+            }
         }
 
         // 含烙進去之後的餘暉（見 StrokeBuffer.IsLingering）
-        if (session.StrokeBuffer.ShouldOverlay(raster)) scene.Stroke = ShootStroke(session.StrokeBuffer);
+        if (session.StrokeBuffer.ShouldOverlay(raster))
+        {
+            scene.Stroke = new SceneStroke(session.StrokeBuffer.Ink, ShootMask(session.StrokeBuffer.Mask));
+            if (session.StrokeBuffer.IsLingering) scene.StrokeOn = MissingFrom(scene, session.StrokeBuffer.IsInProxy(raster));
+        }
         if (session.Floating is { } floating && floating.LayerId == raster.Id)
             scene.Images.Add(Place(PlacedImage.Of(floating)));
         // 手勢中的物件（「物件＋效果」的快照）照層序畫在它自己那一層的位置，上面有東西也不會被蓋錯
@@ -214,11 +234,9 @@ public sealed unsafe partial class GpuLayerRenderer
         return scene;
     }
 
-    private SceneStroke ShootStroke(StrokeBuffer stroke) => new(
-        stroke.IsEraser
-            ? SKColors.White.WithAlpha((byte)(stroke.Opacity * 255))
-            : stroke.Color.WithAlpha((byte)(stroke.Color.Alpha * stroke.Opacity)),
-        stroke.IsEraser, ShootMask(stroke.Mask));
+    /// <summary>放回圖層的內容，圖層自己的像素裡一定有，套過效果的那一份還沒有；代理要看是放回去之前還是之後畫的。</summary>
+    private static Missing MissingFrom(SceneLayer scene, bool inProxy) =>
+        (scene.FromCache ? Missing.Pixels : Missing.Nowhere) | (inProxy ? Missing.Nowhere : Missing.Proxy);
 
     /// <summary>
     /// 選這一層的像素看哪一份，回傳那一份是不是已經含物件。
@@ -227,17 +245,17 @@ public sealed unsafe partial class GpuLayerRenderer
     /// 曾經試過把效果翻成 Skia 濾鏡交給 GPU 算，但 Skia 的 dilate 是方形核心，
     /// 而外框走的是精確歐氏距離場：15px 的外框會把中文筆畫糊成一塊塊方塊（使用者回報）。
     ///
-    /// 例外只有堆疊剛換過、那份還沒算好的時候：只差一道色彩調整就現在套（色彩濾鏡逐像素算，跟 CPU 是同一個），
-    /// 其他的看代理（也是 CPU 算的，只是只算看得到的、解析度剛好夠）。算好的那一刻兩者都會收掉。
+    /// 例外只有剛改過、那份還沒跟上的時候：只差一道色彩調整就現在套（色彩濾鏡逐像素算，跟 CPU 是同一個），
+    /// 其他的看代理（也是 CPU 算的，只是只算看得到又不對的那一塊、解析度夠看就好）。算好的那一刻兩者都會收掉。
     /// </summary>
     private bool ShootPixels(SceneLayer scene, RasterLayer raster)
     {
         var cache = raster.FxCache;
-        var fromCache = raster.EffectsRendered;
+        scene.FromCache = raster.EffectsRendered;
         if (cache.PendingAdjustment is { } pending)
         {
             scene.Filter = AdjustmentFilter(pending.Entry.Id, ((AdjustmentEffect)pending.Entry.Effect).Adjustment);
-            fromCache &= !pending.OnBase;
+            scene.FromCache &= !pending.OnBase;
         }
         else if (cache.Proxy is { } proxy)
         {
@@ -246,8 +264,8 @@ public sealed unsafe partial class GpuLayerRenderer
             scene.Window.Offset(raster.Offset.X, raster.Offset.Y);
             if (scene.Window.Contains(_visible)) return true;
         }
-        scene.Pixels = Want(fromCache ? cache.Surface : raster.Surface, raster.Offset);
-        return fromCache;
+        scene.Pixels = Want(scene.FromCache ? cache.Surface : raster.Surface, raster.Offset);
+        return scene.FromCache;
     }
 
     /// <summary>

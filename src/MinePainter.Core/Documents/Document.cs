@@ -135,6 +135,14 @@ public sealed class Document : IDisposable
     /// <summary>文件某範圍已變更、需要重新合成。</summary>
     public event Action<SKRectI>? Changed;
 
+    /// <summary>
+    /// 有效果的圖層，內容剛變：效果執行緒靠它馬上醒來畫預覽，不必等下一次自己看。
+    /// 不搭 <see cref="Changed"/> 的便車：筆刷每動一步都會發，而那時候圖層的內容還沒變。
+    /// </summary>
+    internal event Action? EffectsStale;
+
+    internal void NotifyEffectsStale() => EffectsStale?.Invoke();
+
     public Document(int width, int height)
     {
         if (width <= 0 || height <= 0)

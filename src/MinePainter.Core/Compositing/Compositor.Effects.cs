@@ -12,7 +12,7 @@ public sealed partial class Compositor
     /// <summary>同時算幾層。單一效果內部本來就吃得滿核心，兩條只是讓看得到的小圖層不必排在一整張相片後面。</summary>
     private static readonly int EffectThreadCount = Math.Clamp(Environment.ProcessorCount / 2, 1, 2);
 
-    /// <summary>最久多久自己醒來看一次（毫秒）：單筆編輯與畫布外的變更沒有人來叫，靠這個發現。</summary>
+    /// <summary>最久多久自己醒來看一次（毫秒）：群組裡的編輯與畫布外的變更沒有人來叫，靠這個發現。</summary>
     private const int EffectPollMs = 100;
 
     private readonly Thread[] _effectThreads; // 最後一條只畫代理：那是使用者正盯著看的，不排在別層的正式運算後面

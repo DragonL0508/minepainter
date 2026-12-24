@@ -14,7 +14,7 @@ namespace MinePainter.App.Rendering;
 ///
 /// **這條路徑**：每幀直接走圖層樹，把每層的 tile 當貼圖畫上去，混合／不透明度交給 GPU。
 /// 效果堆疊仍舊由 CPU 算（DisplaySurface）—— 畫面看到的與匯出得到的因此是同一份；
-/// 只有剛換過堆疊、那份還沒算好時先看預覽（見 ShootPixels）。
+/// 只有剛改過、那份還沒跟上時先看預覽（見 ShootPixels）。
 /// CPU 合成器仍然是匯出與離線路徑的唯一真相，也是這條路出錯時的退路。
 ///
 /// **一律啟用**，什麼文件都畫得出來；只有畫到一半出錯，那一幀才整份改畫合成器的 tile。
@@ -163,9 +163,11 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
         var preview = layer.Filter != null || layer.Proxy != null;
         if (preview) DrawPreview(canvas, layer);
-        else if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
-        if (layer.Cover is { } cover) DrawPlaced(canvas, cover);
-        if (layer.Stroke is { } stroke) DrawStroke(canvas, stroke);
+        else
+        {
+            if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
+            DrawLanded(canvas, layer, Missing.Pixels);
+        }
         foreach (var image in layer.Images) DrawPlaced(canvas, image);
         if (!preview) DrawElements(canvas, layer);
 
@@ -173,7 +175,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
     }
 
     /// <summary>
-    /// 堆疊剛換過、正式結果還沒算好：效果吃的是「像素＋物件」，所以兩樣一起過濾鏡，
+    /// 剛改過、正式結果還沒跟上：效果吃的是「像素＋物件」，所以兩樣一起過濾鏡，
     /// 而且要在不透明度與混合模式的隔離層裡面做。代理蓋不到的地方照舊。
     /// </summary>
     private void DrawPreview(SKCanvas canvas, SceneLayer layer)
@@ -182,16 +184,36 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         {
             using var paint = new SKPaint { ColorFilter = filter };
             canvas.SaveLayer(paint);
+            DrawPixelsAndElements(canvas, layer);
+            canvas.Restore();
+            DrawLanded(canvas, layer, Missing.Pixels);
         }
-        else
+        if (layer.Proxy is { } proxy)
         {
             canvas.Save();
             canvas.ClipRect(layer.Window, SKClipOperation.Difference);
+            DrawPixelsAndElements(canvas, layer);
+            DrawLanded(canvas, layer, Missing.Pixels);
+            canvas.Restore();
+            DrawSurface(canvas, proxy);
+            canvas.Save();
+            canvas.ClipRect(layer.Window);
+            DrawLanded(canvas, layer, Missing.Proxy);
+            canvas.Restore();
         }
+    }
+
+    private void DrawPixelsAndElements(SKCanvas canvas, SceneLayer layer)
+    {
         if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
         DrawElements(canvas, layer);
-        canvas.Restore();
-        if (layer.Proxy is { } proxy) DrawSurface(canvas, proxy);
+    }
+
+    /// <summary>落地殘影與筆劃：只疊在 <paramref name="where"/> 那一份上，而且是那一份裡還沒有的。</summary>
+    private void DrawLanded(SKCanvas canvas, SceneLayer layer, Missing where)
+    {
+        if (layer.Cover is { } cover && (layer.CoverOn & where) != 0) DrawPlaced(canvas, cover);
+        if (layer.Stroke is { } stroke && (layer.StrokeOn & where) != 0) DrawStroke(canvas, stroke);
     }
 
     private void DrawElements(SKCanvas canvas, SceneLayer layer)
@@ -207,11 +229,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
     private static void DrawStroke(SKCanvas canvas, SceneStroke stroke)
     {
-        using var paint = new SKPaint
-        {
-            Color = stroke.Color,
-            BlendMode = stroke.IsEraser ? SKBlendMode.DstOut : SKBlendMode.SrcOver,
-        };
+        using var paint = new SKPaint { Color = stroke.Ink.Color, BlendMode = stroke.Ink.Blend };
         foreach (var (image, at) in stroke.Tiles) canvas.DrawImage(image, at.Left, at.Top, paint);
     }
 

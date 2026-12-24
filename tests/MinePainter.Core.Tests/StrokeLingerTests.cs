@@ -111,7 +111,7 @@ public class StrokeLingerTests
                 .Select(i => buffer.Mask.GetForWrite(new Tiles.TileIndex(i, 0)).Alpha).ToHashSet();
             Assert.Equal(12, arrays.Count);
             buffer.Mask.ExtendBounds(new SKRectI(0, 0, 12 * 256, 256));
-            buffer.Linger(layer.Surface.Revision - 1); // 圖層已經又改過了：一問就過期
+            buffer.Linger(layer.Surface.Revision - 1, mark: 0); // 圖層已經又改過了：一問就過期
 
             Parallel.For(0, 8, _ => Assert.False(buffer.ShouldOverlay(layer)));
             Assert.False(buffer.IsActive);

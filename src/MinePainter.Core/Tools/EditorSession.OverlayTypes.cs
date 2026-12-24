@@ -31,6 +31,12 @@ public sealed partial class EditorSession
         internal LayerEffect[] Effects { get; init; } = [];
         internal bool TranslationOnly { get; init; }
 
+        /// <summary>內容放回圖層那一刻的時戳（<see cref="LayerEffectCache.Mark"/>）。</summary>
+        internal int Mark { get; init; }
+
+        /// <summary>效果的代理是放回去之後才畫的：內容已經在裡面，再墊殘影半透明的會深一倍。在 Document.SyncRoot 內。</summary>
+        public bool IsInProxy => Layer.FxCache.ProxyHas(Mark);
+
         /// <summary>殘影該出現的位置（落地＝新位置，取消＝原位置）。</summary>
         public SKRect Rect { get; } = rect;
 

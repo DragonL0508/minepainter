@@ -10,6 +10,8 @@
   <ItemGroup>
     <!-- HistoryManager.Undo/Redo/JumpTo 是 internal（UI 必須走 EditorSession），測試要直接驗它 -->
     <InternalsVisibleTo Include="MinePainter.Core.Tests" />
+    <!-- 效果的代理什麼時候畫好，要由畫面的測試決定 -->
+    <InternalsVisibleTo Include="MinePainter.App.Tests" />
   </ItemGroup>
 
 </Project>

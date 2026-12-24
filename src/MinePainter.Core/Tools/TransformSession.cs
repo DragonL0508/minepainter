@@ -605,6 +605,11 @@ public sealed partial class TransformSession : IDisposable
         };
     }
 
+    /// <summary>
+    /// 放開之後的樣子已經換進圖層，覆疊只是頂到它的效果算好：畫面有預覽可看的話就不必再看覆疊。在 Document.SyncRoot 內讀。
+    /// </summary>
+    public bool HasLanded => _handoverReady;
+
     /// <summary>UI thread 每幀：合成器把蓋章區域畫完了，就收掉手勢覆疊的殘影。</summary>
     internal void CollectOverlay(Compositor compositor, bool liveRendering = false)
     {

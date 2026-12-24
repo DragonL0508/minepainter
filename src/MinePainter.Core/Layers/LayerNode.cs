@@ -98,6 +98,7 @@ public abstract class LayerNode
             FxCache.MarkDirty(new SKRectI(
                 docRect.Left - off.X, docRect.Top - off.Y,
                 docRect.Right - off.X, docRect.Bottom - off.Y));
+            Document?.NotifyEffectsStale();
         }
         InvalidateComposite(docRect);
     }

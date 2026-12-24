@@ -142,6 +142,7 @@ public sealed partial class Compositor : IDisposable
         _detachedProvider = detachedLayerProvider;
         _document.SizeChanged += OnDocumentSizeChanged;
         _document.Changed += MarkDirty;
+        _document.EffectsStale += WakeEffects;
 
         // 初始全域 dirty：所有涵蓋文件的 tile
         MarkDirty(document.Bounds);
@@ -240,7 +241,7 @@ public sealed partial class Compositor : IDisposable
         {
             lock (_dirtyGate) Monitor.PulseAll(_dirtyGate);
         }
-        // 換效果堆疊一定是整張失效：馬上叫醒。單筆編輯還要等冷卻，效果執行緒自己會看到
+        // 換效果堆疊一定是整張失效：馬上叫醒。圖層自己的內容變了另外有人叫（Document.EffectsStale）
         if (docRect == _document.Bounds) WakeEffects();
     }
 
@@ -619,6 +620,7 @@ public sealed partial class Compositor : IDisposable
     {
         if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
         _document.Changed -= MarkDirty;
+        _document.EffectsStale -= WakeEffects;
         _document.SizeChanged -= OnDocumentSizeChanged;
         _cts.Cancel();
         lock (_dirtyGate) Monitor.PulseAll(_dirtyGate);

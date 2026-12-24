@@ -19,15 +19,19 @@ internal static class MaskPainter
     public static void Paint(RasterLayer layer, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend) =>
         Paint(layer.Surface, layer.Offset, mask, clip, color, blend);
 
-    /// <summary>同上，直接給要蓋的表面與它在文件裡的位移（圖層的效果快取也是一張表面）。</summary>
-    public static void Paint(TileSurface surface, SKPointI offset, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend)
+    /// <summary>
+    /// 同上，直接給要蓋的表面與它在文件裡的位移（圖層的效果快取也是一張表面）。
+    /// <paramref name="level"/>：這張表面縮小了 2^level 倍（效果的代理）。
+    /// </summary>
+    public static void Paint(TileSurface surface, SKPointI offset, MaskSurface? mask, SKRectI clip, SKColor color,
+        SKBlendMode blend, int level = 0)
     {
         var touched = new HashSet<TileIndex>(); // 表面的格；一格遮罩最多跨四格
         foreach (var area in mask == null ? [clip] : mask.Tiles.Keys.Select(idx => SKRectI.Intersect(idx.ToPixelRect(), clip)))
         {
             var inLayer = area;
             inLayer.Offset(-offset.X, -offset.Y);
-            touched.UnionWith(TileIndex.CoveringRect(inLayer));
+            touched.UnionWith(TileIndex.CoveringRect(TileMip.Shrink(inLayer, level)));
         }
 
         // 同 TileSurface.Fill：整張倒滿只寫一格 256 KB，不是每格各填一份、總共 144 MB。擦掉的話就是沒有 tile
@@ -39,7 +43,7 @@ internal static class MaskPainter
         }
 
         var cells = touched.ToArray();
-        CompositeWorkers.Run(cells.Length, i => PaintCell(surface, offset, mask, clip, color, blend, solid, cells[i]));
+        CompositeWorkers.Run(cells.Length, i => PaintCell(surface, offset, mask, clip, color, blend, level, solid, cells[i]));
         solid?.Release(); // 各格各握一份，這裡放掉自己那份
     }
 
@@ -123,11 +127,11 @@ internal static class MaskPainter
     }
 
     private static void PaintCell(TileSurface surface, SKPointI offset, MaskSurface? mask, SKRectI clip,
-        SKColor color, SKBlendMode blend, Tile? solid, TileIndex idx)
+        SKColor color, SKBlendMode blend, int level, Tile? solid, TileIndex idx)
     {
         if (blend == SKBlendMode.DstOut && surface.GetTileForRead(idx) == null) return; // 本來就沒東西可擦
 
-        var cell = idx.ToPixelRect();
+        var cell = TileMip.Grow(idx.ToPixelRect(), level);
         cell.Offset(offset.X, offset.Y); // 這一格在文件上的位置
         if (color.Alpha == 255 && clip.Contains(cell) && (mask == null || mask.IsSolid(cell)))
         {
@@ -137,7 +141,7 @@ internal static class MaskPainter
 
         var tile = surface.GetTileForWrite(idx);
         var part = SKRectI.Intersect(cell, clip);
-        if (color.Alpha == 255 && (mask == null || mask.IsSolid(part)))
+        if (level == 0 && color.Alpha == 255 && (mask == null || mask.IsSolid(part)))
         {
             // 框選、畫布邊緣切到的格：要動的那一塊整塊都是滿的，直接填值就好
             part.Offset(-cell.Left, -cell.Top);
@@ -148,9 +152,15 @@ internal static class MaskPainter
         }
 
         using var target = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-        using var paint = new SKPaint { Color = color, BlendMode = blend };
+        using var paint = new SKPaint
+        {
+            Color = color,
+            BlendMode = blend,
+            FilterQuality = level == 0 ? SKFilterQuality.None : SKFilterQuality.Medium,
+        };
         var canvas = target.Canvas;
         var clipRect = SKRect.Create(clip.Left, clip.Top, clip.Width, clip.Height);
+        canvas.Scale(1f / (1 << level));
         canvas.Translate(-cell.Left, -cell.Top);
         canvas.ClipRect(clipRect);
         if (mask == null) canvas.DrawRect(clipRect, paint);

@@ -14,7 +14,7 @@ namespace MinePainter.Core.Effects;
 /// 拖曳覆疊也能直接拿快取的快照畫（外框、陰影、漸層在拖曳中都看得到）。
 ///
 /// 要重算的理由分兩種記：**像素變了**（髒區）與**堆疊換了**（<see cref="Stack"/> 跟 <see cref="RenderedStack"/> 不一樣）。
-/// 換了堆疊、正式結果還沒好的那段時間（<see cref="Restyled"/>）畫面先拿預覽頂著：<see cref="PendingAdjustment"/>
+/// 正式結果還沒跟上的那段時間（<see cref="IsBehind"/>）畫面先拿預覽頂著：<see cref="PendingAdjustment"/>
 /// 由畫面自己套一道色彩濾鏡，其他的看 <see cref="Proxy"/>。正式結果寫回與收掉預覽在同一把鎖裡，
 /// 不會有一幀套了兩次或沒套。
 ///
@@ -45,20 +45,17 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary><see cref="Surface"/> 是照哪一份堆疊算的；改回這一份（取消、復原）就不必重算。null＝還沒算過。</summary>
     internal IReadOnlyList<LayerEffect>? RenderedStack { get; private set; }
 
-    /// <summary>
-    /// 換過堆疊，照它算的那份還沒上畫面：這段時間可以先看預覽。跟「快取過時了」是兩回事 ——
-    /// 變形交接時快取也會先關掉，但那時有覆疊頂著，底下再墊一份預覽的話陰影會深一倍。
-    /// </summary>
-    internal bool Restyled { get; private set; }
-
-    /// <summary>正式結果算好之前先頂著的那張。在 Document.SyncRoot 內讀。</summary>
+    /// <summary>正式結果跟上之前先頂著的那張。在 Document.SyncRoot 內讀。</summary>
     public EffectProxy? Proxy { get; private set; }
 
     /// <summary>正拿這一層試參數的對話框。</summary>
     internal LayerEffectPreview? Preview;
 
-    /// <summary>上一張代理畫得太久，下一張要比檢視再粗幾階（只有畫代理的執行緒會碰）。</summary>
-    internal int ProxyCoarser;
+    /// <summary>還沒量過的堆疊先當它算一百萬像素要這麼久（毫秒）。</summary>
+    private const double UnmeasuredMs = 15;
+
+    /// <summary>這串效果上一次算一百萬像素花了幾毫秒、那次是第幾階。代理照它挑多清楚。</summary>
+    internal (double MsPerMegapixel, int Level) Speed = (UnmeasuredMs, 0);
 
     internal bool DirtyAll = true;
     internal SKRectI Dirty = SKRectI.Empty;      // 圖層座標（原始髒區，不含效果外擴；外擴在取工作時依當時的堆疊算）
@@ -77,7 +74,8 @@ public sealed class LayerEffectCache : IDisposable
     private EffectJob? _sharpening; // 正在補清楚的那張代理
     private bool _local = true;   // 之後的髒區能不能只補波及到的那幾格
     private bool _idle;           // 已經清乾淨、沒有效果要算；每次掃描都會再問一次，別每次都重清
-    private int _edits;           // 像素變過幾次
+    private int _edits;           // 像素變過幾次（也拿來當時戳，見 Mark）
+    private int _proxySince;      // 比這個時戳舊的代理都不能看
     private long _due;            // 幾點可以開工（Environment.TickCount64）
     private long _changedAt;      // 上次換堆疊、或整份標髒的時間
 
@@ -111,6 +109,27 @@ public sealed class LayerEffectCache : IDisposable
     /// </summary>
     public bool UpToDate => Rendered && !Busy;
 
+    /// <summary>
+    /// 來源變了、還沒寫進 <see cref="Surface"/> 的範圍（圖層座標，不含效果外擴；正在算的也算在內）。
+    /// null＝整份都對不上：沒算過、換了堆疊、像素整片換掉。空的＝都對。
+    /// </summary>
+    internal SKRectI? Stale
+    {
+        get
+        {
+            lock (_gate)
+                return !_rendered || DirtyAll || _running is { TakenAll: true } || !Same(RenderedStack, Stack)
+                    ? null
+                    : Union(Dirty, _running?.Taken ?? SKRectI.Empty);
+        }
+    }
+
+    /// <summary>
+    /// 算好的那份跟不上現在的圖層，畫面該先看預覽了。跟 <see cref="Busy"/> 差在堆疊改回算好的那份時：
+    /// 作廢的工作還沒收手，但畫面已經是對的。
+    /// </summary>
+    internal bool IsBehind => Stale is not { IsEmpty: true };
+
     /// <summary>還沒算到最新：有東西等著算，或正在算。</summary>
     internal bool Busy
     {
@@ -128,14 +147,14 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary>
     /// 這一塊的來源變了（圖層座標）。隔一個冷卻才算，跟合成器的 tile 一樣長，手一停兩邊一起補上。
     /// 只看鄰域的堆疊從「第一次變」起算：手不停地塗，效果也一段一段跟上。要整層重算的從「最後一次變」起算：
-    /// 太早開工，每一份都是還沒算完就作廢。
+    /// 太早開工，每一份都是還沒算完就作廢。有代理頂著的時候也一樣：畫面已經跟上了，途中的正式結果沒有人要看。
     /// </summary>
     public void MarkDirty(SKRectI layerRect)
     {
         if (layerRect.Width <= 0 || layerRect.Height <= 0) return;
         lock (_gate)
         {
-            if (!_local || !PendingLocked) _due = Environment.TickCount64 + Compositor.DirtyCoolDownMs;
+            if (!_local || !PendingLocked || Proxy != null) _due = Environment.TickCount64 + Compositor.DirtyCoolDownMs;
             if (!DirtyAll) Dirty = Union(Dirty, layerRect);
             _edits++;
             if (_running is { } job && (job.Whole || Inflated(Dirty, job.Margin).Contains(job.Write))) job.Cancel();
@@ -156,7 +175,6 @@ public sealed class LayerEffectCache : IDisposable
             _edits++;
             _running?.Cancel();
         }
-        DropProxy();
     }
 
     /// <summary>
@@ -169,14 +187,14 @@ public sealed class LayerEffectCache : IDisposable
         {
             if (Same(stack, Stack)) return; // 動到的是關著的那幾條
             Postpone();
+            if (stack.Count != Stack.Count) Speed = (UnmeasuredMs, 0); // 多一道、少一道就不是同一回事了
             Stack = stack;
             _sharpening?.Cancel();
             if (_running is { } job && !Same(job.Effects, stack)) job.Cancel();
             if (stack.Count == 0) RenderedStack = null;
         }
         if (stack.Count == 0) Rendered = false;
-        Restyled = stack.Count > 0 && !(Rendered && Same(RenderedStack, stack));
-        if (!Restyled || PendingAdjustment != null) DropProxy();
+        if (!IsBehind || PendingAdjustment != null) DropProxy();
     }
 
     private void Postpone()
@@ -206,7 +224,7 @@ public sealed class LayerEffectCache : IDisposable
     {
         get
         {
-            if (!Restyled || Stack is not [.., { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } } last])
+            if (!IsBehind || Stack is not [.., { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } } last])
                 return null;
             if (Stack.Count == 1) return (last, true);
             return Rendered && Same(RenderedStack, Stack.Take(Stack.Count - 1)) ? (last, false) : null;
@@ -219,7 +237,7 @@ public sealed class LayerEffectCache : IDisposable
     /// </summary>
     internal bool IsHeld
     {
-        get { lock (_gate) return Preview != null && Restyled && (!Rendered || !PixelsDirtyLocked); }
+        get { lock (_gate) return Preview != null && (!Rendered || !PixelsDirtyLocked); }
     }
 
     /// <summary>剛換過堆疊的話，再等幾毫秒讓代理先畫：兩邊搶同一批核心，先看到的那張反而慢。</summary>
@@ -242,25 +260,82 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary>手上的代理就是現在的像素、現在的堆疊。</summary>
     internal bool HasCurrentProxy => Proxy is { } proxy && proxy.Edits == Edits && Same(proxy.Stack, Stack);
 
-    /// <summary>換上剛畫好的代理。正式結果先到了、像素又變了就不要，回傳 false。</summary>
+    /// <summary>
+    /// 換上剛畫好的代理。畫的途中內容又變了照樣換：舊一點總比上一張新，只收最新的話，手不停就一張都看不到。
+    /// 正式結果先到了、或裡面還有已經提走的東西（<see cref="Patch"/>）才不要，回傳 false。
+    /// </summary>
     internal bool ShowProxy(EffectProxy proxy)
     {
-        if (!Restyled || PendingAdjustment != null || proxy.Edits != Edits) return false;
-        DropProxy();
+        if (proxy.Edits < _proxySince || !IsBehind || PendingAdjustment != null) return false;
+        Proxy?.Surface.Dispose();
         Proxy = proxy;
         return true;
+    }
+
+    /// <summary>
+    /// 蓋一個時戳：之後才讀像素的代理，裡面一定有這一刻之前放回圖層的東西（見 <see cref="ProxyHas"/>）。
+    /// 跟放回去同一把鎖，先後都可以。
+    /// </summary>
+    internal int Mark()
+    {
+        lock (_gate) return ++_edits;
+    }
+
+    /// <summary>手上的代理是不是那個時戳之後畫的。</summary>
+    internal bool ProxyHas(int mark) => Proxy is { } proxy && proxy.Edits >= mark;
+
+    /// <summary>代理不能看了，正在畫的那張也是。</summary>
+    internal void DropProxy()
+    {
+        _proxySince = Mark();
+        Proxy?.Surface.Dispose();
+        Proxy = null;
+    }
+
+    /// <summary>
+    /// 有東西剛從這一層提走、或剛放回去，畫面正在看的那幾份還是之前的樣子：照遮罩先補上，正確的算好就換掉。
+    /// </summary>
+    /// <param name="mark">提走、放回去那一刻的時戳。之後畫的代理已經是對的；之前就在畫的那張不要了。</param>
+    /// <param name="mask">null＝<paramref name="clip"/> 整塊。</param>
+    /// <param name="clip">只動這個範圍（跟遮罩一樣是文件座標）。</param>
+    internal void Patch(int mark, SKPointI offset, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend)
+    {
+        if (Rendered) MaskPainter.Paint(Surface, offset, mask, clip, color, blend);
+        _proxySince = Math.Max(_proxySince, mark);
+        if (Proxy is not { } proxy || proxy.Edits >= mark) return;
+        var window = proxy.Window;
+        window.Offset(offset.X, offset.Y);
+        MaskPainter.Paint(proxy.Surface, offset, mask, SKRectI.Intersect(clip, window), color, blend, proxy.Level);
+    }
+
+    /// <summary>
+    /// 剛放回圖層的東西，算好的那份裡還沒有，也沒有覆疊頂著：算好之前先看沒套效果的像素，
+    /// 寧可少一圈外框，也不要整塊不見。在 Document.SyncRoot 內呼叫。
+    /// </summary>
+    public void ShowPlain()
+    {
+        if (!UpToDate) Rendered = false;
+    }
+
+    /// <summary>
+    /// 用第 <paramref name="level"/> 階算這麼多像素（原寸的）大概要幾毫秒；再小的一塊也有固定的開銷。
+    /// 比量到的那次清楚就往壞處估：半徑也跟著變大，有的效果一階慢十六倍 —— 估得太樂觀，拖滑桿時會一張清楚一張糊。
+    /// </summary>
+    internal double EstimateMs(double pixels, int level)
+    {
+        lock (_gate)
+            return Speed.MsPerMegapixel * (pixels / (1 << 2 * level) / 1e6 + .1) * (1 << 2 * Math.Max(0, Speed.Level - level));
+    }
+
+    internal void Measured(SKRectI area, int level, TimeSpan took)
+    {
+        lock (_gate) Speed = (took.TotalMilliseconds / ((double)area.Width * area.Height / 1e6 + .1), level);
     }
 
     /// <summary>這份工作只是把粗的代理補清楚：參數再動就不值得算完，會被叫停。null＝補完了。</summary>
     internal void Sharpen(EffectJob? job)
     {
         lock (_gate) _sharpening = job;
-    }
-
-    internal void DropProxy()
-    {
-        Proxy?.Surface.Dispose();
-        Proxy = null;
     }
 
     // ---- 領走 → 對帳 → 結束／歸還（LayerEffectRenderer 專用，都在 Document.SyncRoot 內）----
@@ -316,7 +391,6 @@ public sealed class LayerEffectCache : IDisposable
         }
         if (!complete) return;
         Rendered = true;
-        Restyled = false;
         DropProxy();
     }
 
@@ -357,7 +431,7 @@ public sealed class LayerEffectCache : IDisposable
     internal void CopyResultFrom(LayerEffectCache other)
     {
         foreach (var (idx, tile) in other.Surface.Tiles) Surface.RestoreTile(idx, tile);
-        (_rendered, RenderedStack, Restyled) = (other._rendered, other.RenderedStack, other.Restyled);
+        (_rendered, RenderedStack) = (other._rendered, other.RenderedStack);
     }
 
     /// <summary>
@@ -369,8 +443,8 @@ public sealed class LayerEffectCache : IDisposable
         (_rendered, draft._rendered) = (draft._rendered, _rendered);
         (RenderedStack, draft.RenderedStack) = (draft.RenderedStack, RenderedStack);
         (Stack, draft.Stack) = (draft.Stack, Stack);
-        (Restyled, draft.Restyled) = (draft.Restyled, Restyled);
         MarkAllDirty();
+        DropProxy(); // 換上來的那份比它新
     }
 
     /// <summary>丟掉整份像素。釋放上百 MB 要好幾毫秒，搬到別條執行緒做，不讓握著文件鎖的人等。</summary>

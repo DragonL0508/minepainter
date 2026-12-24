@@ -157,7 +157,7 @@ public class BrushTool : ITool, IBrushCursorTool
             var dirtyDoc = buffer.DirtyBounds;
             if (target != null && target.Document == doc && !dirtyDoc.IsEmpty)
             {
-                CommitStroke(target, buffer);
+                MaskPainter.Paint(target, buffer.Mask, dirtyDoc, buffer.Ink.Color, buffer.Ink.Blend);
 
                 // 圖層座標的受影響範圍
                 var affected = new SKRectI(
@@ -169,7 +169,7 @@ public class BrushTool : ITool, IBrushCursorTool
                 // 疊在舊快取上，等快取追上再收（見 StrokeBuffer.IsLingering）；群組有效果的，留著筆跡就好
                 buffer.KeepForGroups(target);
                 target.Invalidate(dirtyDoc);
-                if (target.HasActiveEffects) buffer.Linger(target.Surface.Revision);
+                if (target.HasActiveEffects) buffer.Linger(target.Surface.Revision, target.FxCache.Mark());
             }
 
             if (!buffer.IsLingering) buffer.End();
@@ -182,17 +182,6 @@ public class BrushTool : ITool, IBrushCursorTool
             // 這一步是我們推的：同一輪的下一筆擦除才不會誤判「中間有人插隊」而重拍基準
             if (erasing) session.EraseBaseline.AfterStroke(target!, session.History);
         }
-    }
-
-    /// <summary>把筆劃遮罩以正確語意烙進圖層（在 SyncRoot 內）。</summary>
-    private static void CommitStroke(RasterLayer layer, StrokeBuffer buffer)
-    {
-        if (buffer.IsEraser)
-            MaskPainter.Paint(layer, buffer.Mask, buffer.DirtyBounds,
-                SKColors.White.WithAlpha((byte)(buffer.Opacity * 255)), SKBlendMode.DstOut);
-        else
-            MaskPainter.Paint(layer, buffer.Mask, buffer.DirtyBounds,
-                buffer.Color.WithAlpha((byte)(buffer.Color.Alpha * buffer.Opacity)), SKBlendMode.SrcOver);
     }
 }
 

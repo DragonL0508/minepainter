@@ -95,12 +95,13 @@ public class EffectSchedulingTests
 
     /// <summary>
     /// 像素編輯隔一個冷卻才算。只看附近的效果從第一筆起算，手不停地塗也會一段一段跟上；
-    /// 要整層重算的從最後一筆起算，不然每一份都是還沒算完就作廢。
+    /// 要整層重算的從最後一筆起算，不然每一份都是還沒算完就作廢；有預覽頂著的也是，畫面已經跟上了。
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void 手不停地塗_只看附近的效果照樣到期_要整層算的等最後一筆(bool local)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void 手不停地塗_只看附近的效果照樣到期_要整層算的與有預覽的等最後一筆(bool local, bool preview)
     {
         using var doc = ImageCodec.CreateBlankDocument(256, 256, SKColors.Red);
         var layer = (RasterLayer)doc.ActiveLayer!;
@@ -112,11 +113,12 @@ public class EffectSchedulingTests
         layer.Invalidate(new SKRectI(0, 0, 8, 8));
         var first = layer.FxCache.DueIn(start);
         Assert.InRange(first, Compositor.DirtyCoolDownMs, Compositor.DirtyCoolDownMs + 5000);
+        if (preview) Assert.True(LayerEffectRenderer.RenderProxy(doc, doc.Bounds, 0));
 
         Thread.Sleep(40);
         layer.Invalidate(new SKRectI(8, 0, 16, 8));
         var second = layer.FxCache.DueIn(start);
-        if (local) Assert.Equal(first, second);
+        if (local && !preview) Assert.Equal(first, second);
         else Assert.InRange(second, first + 1, int.MaxValue - 1);
     }
 }

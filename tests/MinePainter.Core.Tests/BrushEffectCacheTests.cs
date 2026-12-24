@@ -37,8 +37,9 @@ public class BrushEffectCacheTests
         session.BackgroundEraser.Settings.Radius = 10;
         ITool tool = backgroundEraser ? session.BackgroundEraser : session.Brush;
 
-        var changed = 0;
+        int changed = 0, stale = 0;
         doc.Changed += _ => changed++;
+        doc.EffectsStale += () => stale++;
 
         tool.OnPointerDown(new ToolPointerEvent(new SKPoint(40, 40), 1f), session);
         tool.OnPointerMove(new ToolPointerEvent(new SKPoint(80, 40), 1f), session);
@@ -50,10 +51,12 @@ public class BrushEffectCacheTests
             Assert.True(session.StrokeBuffer.ShouldOverlay(layer), "筆劃要靠合成器疊在舊快取上預覽");
         }
         Assert.True(changed >= 1, "合成器仍要收到通知，不然畫面上看不到正在畫的筆劃");
+        Assert.Equal(0, stale); // 沒有東西要算，別把效果的執行緒一直叫起來
 
         tool.OnPointerUp(new ToolPointerEvent(new SKPoint(120, 40), 1f), session);
         lock (doc.SyncRoot)
             Assert.False(layer.FxCache.UpToDate, "烙進圖層後像素真的變了，這時才該重算效果");
+        Assert.True(stale >= 1, "效果的執行緒要馬上叫起來畫預覽，等它自己醒要多 100 毫秒");
     }
 
     [Fact]

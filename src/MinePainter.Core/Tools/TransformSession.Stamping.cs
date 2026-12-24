@@ -259,17 +259,17 @@ public sealed partial class TransformSession
         if (_liveOverlay)
         {
             var moved = OffsetDelta != SKPointI.Empty; // land 會把位移歸零
-            land();
-            _handoverReady = true;
-            // 提早收工（Enter、換工具）時覆疊會馬上消失：效果還沒重算完的話，
-            // 寧可先看到還沒套效果的新位置，也不要效果快取裡舊位置的那份
+            // 換像素、關掉舊效果、宣布換好了要在同一把鎖：中間插進一張代理的話，畫出來的是舊位置
             lock (_doc.SyncRoot)
             {
+                land();
+                _handoverReady = true;
+                // 提早收工（Enter、換工具）時覆疊會馬上消失：效果還沒重算完的話，
+                // 寧可先看到還沒套效果的新位置，也不要效果快取裡舊位置的那份
                 foreach (var node in NodesWithEffects())
                 {
                     // 沒有覆疊頂著的，舊效果留到新的算好；但這一輪先搬過的話，它會跳回搬之前的位置，不能留
-                    if (!node.FxCache.UpToDate && (IsOverlaid(node) || (moved && node is RasterLayer)))
-                        node.FxCache.Rendered = false;
+                    if (IsOverlaid(node) || (moved && node is RasterLayer)) node.FxCache.ShowPlain();
                 }
             }
             return;

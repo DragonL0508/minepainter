@@ -111,9 +111,8 @@ internal sealed partial class FloatingEditor(EditorSession session, SessionOverl
     {
         if (Floating is not { } floating) return;
         overlays.DropGhostLocked(layer); // 剛落地就又提起
-        if (layer.EffectsRendered)
-            MaskPainter.Paint(layer.FxCache.Surface, layer.Offset, floating.SourceSelection.Mask, floating.SourceBounds,
-                SKColors.White, SKBlendMode.DstOut);
+        layer.FxCache.Patch(layer.FxCache.Mark(), layer.Offset, floating.SourceSelection.Mask, floating.SourceBounds,
+            SKColors.White, SKBlendMode.DstOut);
         layer.Invalidate(floating.AffectedBounds);
     }
 
