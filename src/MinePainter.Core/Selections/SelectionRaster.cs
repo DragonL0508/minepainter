@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Tiles;
@@ -17,8 +18,11 @@ namespace MinePainter.Core.Selections;
 /// </summary>
 public static class SelectionRaster
 {
+    /// <summary>邊線往哪個方向走是一格一格看的：格子從 device 的左上角切起，邊長這麼多個像素。</summary>
+    public const int Cell = 16;
+
     /// <summary>分給各執行緒的一份是幾列。</summary>
-    private const int Band = 16;
+    private const int Band = Cell;
 
     /// <summary>只沾到這麼一點點（裝置像素）不算：浮點誤差會讓對齊的邊多沾到隔壁一格。</summary>
     private const double Sliver = 1e-3;
@@ -44,9 +48,11 @@ public static class SelectionRaster
     /// <param name="thickness">線寬（裝置像素）。</param>
     /// <param name="clip">選取只剩這個範圍（裝置座標，可以有小數），被切到的地方也有邊線；null＝不裁。</param>
     /// <param name="edge">線上的像素＝255，其餘 0。</param>
+    /// <param name="slash">往「/」走的那幾格線放這裡，不放 <paramref name="edge"/>（為什麼要分開見 <see cref="SlashCells"/>）。</param>
     /// <param name="inside">線以內的像素＝255，其餘 0；不需要就傳 <see cref="IntPtr.Zero"/>。</param>
-    public static unsafe void Edges(SelectionMask mask, SKMatrix toDevice, SKRectI device, int thickness, SKRect? clip,
-        IntPtr edge, IntPtr inside)
+    /// <returns><paramref name="slash"/> 裡有沒有線。</returns>
+    public static unsafe bool Edges(SelectionMask mask, SKMatrix toDevice, SKRectI device, int thickness, SKRect? clip,
+        IntPtr edge, IntPtr slash, IntPtr inside)
     {
         var bits = mask.Bits;
         // 外圍多算一圈線寬：畫面邊緣的像素要知道外面還是不是選取，才不會在畫面邊上多出一條線
@@ -89,17 +95,18 @@ public static class SelectionRaster
             }
         });
 
+        Span<byte> Row(IntPtr image, int y) => new((byte*)image + (long)y * device.Width, device.Width);
+
+        var slanted = false;
         CompositeWorkers.Run((device.Height + Band - 1) / Band, band =>
         {
-            var end = Math.Min(device.Height, (band + 1) * Band);
-            for (var y = band * Band; y < end; y++)
+            var top = band * Band;
+            var end = Math.Min(device.Height, top + Band);
+            for (var x = 0; x < device.Width; x += 64)
             {
-                var edgeRow = new Span<byte>((byte*)edge + (long)y * device.Width, device.Width);
-                var insideRow = inside == IntPtr.Zero
-                    ? default
-                    : new Span<byte>((byte*)inside + (long)y * device.Width, device.Width);
-                var at = (y + thickness) * stride + 1;
-                for (var x = 0; x < device.Width; x += 64, at++)
+                var visible = CoverageBits.Range(0, device.Width - x);
+                var first = (top + thickness) * stride + 1 + x / 64;
+                for (int y = top, at = first; y < end; y++, at += stride)
                 {
                     // 線以內＝整個像素都選到，而且線寬以內的鄰居都沾得到選取
                     var core = all[at];
@@ -112,13 +119,48 @@ public static class SelectionRaster
                             core &= any[near] >> d | any[near + 1] << (64 - d);
                         }
                     }
-                    Write(edgeRow[x..], any[at] & ~core);
-                    if (!insideRow.IsEmpty) Write(insideRow[x..], core);
+                    if (inside != IntPtr.Zero) Write(Row(inside, y)[x..], core);
+                    all[at] = any[at] & ~core & visible; // 這個 word 看完了，拿來放線
+                }
+
+                var cells = SlashCells(all, first, stride, end - top);
+                for (int y = top, at = first; y < end; y++, at += stride)
+                {
+                    Write(Row(edge, y)[x..], all[at] & ~cells);
+                    Write(Row(slash, y)[x..], all[at] & cells);
+                    if ((all[at] & cells) != 0) slanted = true;
                 }
             }
         });
         pool.Return(any);
         pool.Return(all);
+        return slanted;
+    }
+
+    /// <summary>
+    /// 一個 word 寬、一格高的線裡，哪幾格是往「/」走的（那一格的 bit 全是 1）。
+    ///
+    /// 螞蟻線的條紋看的是 x+y。線跟條紋平行時 x+y 幾乎不變，整段同色、整段一起閃，白底上有一半的時間看不見；
+    /// 這幾格要換成看 x−y 的條紋。橫、直的線兩者跨的範圍一樣大，矩形的角最多剛好兩倍，
+    /// 所以矩形不管多大、線多寬、被格子切在哪裡都不會換。
+    /// </summary>
+    private static ulong SlashCells(ulong[] lines, int first, int stride, int rows)
+    {
+        static int Reach(uint found) => BitOperations.Log2(found) - BitOperations.TrailingZeroCount(found);
+
+        ulong cells = 0;
+        for (var x = 0; x < 64; x += Cell)
+        {
+            uint sums = 0, differences = 0; // 第 n 個 bit＝有像素落在 x+y＝n（x−y＝n−15）
+            for (var y = 0; y < rows; y++)
+            {
+                var row = (uint)(lines[first + y * stride] >> x) & 0xFFFF;
+                sums |= row << y;
+                differences |= row << (Cell - 1 - y);
+            }
+            if (sums != 0 && Reach(differences) > 2 * Reach(sums)) cells |= CoverageBits.Range(x, x + Cell);
+        }
+        return cells;
     }
 
     /// <summary>

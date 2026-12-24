@@ -75,13 +75,15 @@ public class SelectionRasterTests
         // Skia 的點陣圖最後一列沒有補白，多寫的那幾個位元組弄壞的是別人的記憶體（2026-12-24 測試行程整個當掉）
         const byte untouched = 1;
         var size = device.Width * device.Height;
-        var edge = new byte[size + 64];
-        var inside = new byte[size + 64];
-        Array.Fill(edge, untouched);
-        Array.Fill(inside, untouched);
-        fixed (byte* edgePixels = edge, insidePixels = inside)
-            SelectionRaster.Edges(mask, toDevice, device, thickness, clip, (IntPtr)edgePixels, (IntPtr)insidePixels);
-        Assert.False(edge.AsSpan(size).ContainsAnyExcept(untouched) || inside.AsSpan(size).ContainsAnyExcept(untouched), "寫出界了");
+        var images = new[] { new byte[size + 64], new byte[size + 64], new byte[size + 64] };
+        foreach (var image in images) Array.Fill(image, untouched);
+        var (edge, slash, inside) = (images[0], images[1], images[2]);
+        bool slanted;
+        fixed (byte* edgePixels = edge, slashPixels = slash, insidePixels = inside)
+            slanted = SelectionRaster.Edges(mask, toDevice, device, thickness, clip,
+                (IntPtr)edgePixels, (IntPtr)slashPixels, (IntPtr)insidePixels);
+        Assert.DoesNotContain(images, image => image.AsSpan(size).ContainsAnyExcept(untouched)); // 寫出界
+        Assert.Equal(slash.AsSpan(0, size).ContainsAnyExcept((byte)0), slanted);
 
         for (var y = 0; y < device.Height; y++)
         for (var x = 0; x < device.Width; x++)
@@ -91,7 +93,8 @@ public class SelectionRasterTests
             for (var dx = 0; dx <= 2 * thickness; dx++)
                 core &= touched[x + dx, y + dy];
             var want = (touched[x + thickness, y + thickness] && !core ? 255 : 0, core ? 255 : 0);
-            var got = ((int)edge[y * device.Width + x], (int)inside[y * device.Width + x]);
+            var at = y * device.Width + x;
+            var got = (edge[at] + slash[at], (int)inside[at]); // 一個像素的線只在其中一張
             if (want != got) Assert.Fail($"裝置像素 ({device.Left + x},{device.Top + y}) 的（線, 線以內）應為 {want}，得到 {got}");
         }
     }
@@ -131,8 +134,9 @@ public class SelectionRasterTests
     {
         var device = new SKRectI(0, 0, 320, 320);
         var edge = new byte[320 * 320];
-        fixed (byte* pixels = edge)
-            SelectionRaster.Edges(Rect(10, 12, 30, 25), SKMatrix.CreateScale(8, 8), device, 1, null, (IntPtr)pixels, IntPtr.Zero);
+        fixed (byte* pixels = edge, slash = new byte[edge.Length])
+            SelectionRaster.Edges(Rect(10, 12, 30, 25), SKMatrix.CreateScale(8, 8), device, 1, null,
+                (IntPtr)pixels, (IntPtr)slash, IntPtr.Zero);
 
         for (var y = 0; y < 320; y++)
         for (var x = 0; x < 320; x++)
@@ -142,6 +146,38 @@ public class SelectionRasterTests
         }
     }
 
+    /// <summary>
+    /// 往「/」走的邊另放一張，讓畫面端換一個方向的條紋畫；「\」、橫、直的邊與矩形的角都不換。
+    /// 矩形的邊與角落在格子裡的每一個位置都要試：換了的話，拉選取框時螞蟻線會一格一格地跳。
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public unsafe void 只有往右上走的斜邊另放一張(int thickness)
+    {
+        bool AnySlash(SelectionMask mask, int left, int top)
+        {
+            fixed (byte* edge = new byte[64 * 64], slash = new byte[64 * 64])
+                return SelectionRaster.Edges(mask, SKMatrix.CreateScale(1, 1), SKRectI.Create(left, top, 64, 64), thickness, null,
+                    (IntPtr)edge, (IntPtr)slash, IntPtr.Zero);
+        }
+
+        static SelectionMask Triangle(SKPoint a, SKPoint b, SKPoint c)
+        {
+            using var path = new SKPath();
+            path.AddPoly([a, b, c]);
+            return SelectionMask.FromPath(path, new SKRectI(0, 0, 100, 100));
+        }
+
+        foreach (var rect in new[] { Rect(0, 0, 37, 21), Rect(0, 0, 9, 5) })
+            for (var y = 0; y < SelectionRaster.Cell; y++)
+            for (var x = 0; x < SelectionRaster.Cell; x++)
+                Assert.False(AnySlash(rect, -x, -y), $"矩形 {rect.Bounds} 放在 ({x},{y})");
+        Assert.True(AnySlash(Triangle(new SKPoint(5, 55), new SKPoint(55, 5), new SKPoint(55, 55)), 0, 0));
+        Assert.False(AnySlash(Triangle(new SKPoint(5, 5), new SKPoint(55, 55), new SKPoint(5, 55)), 0, 0));
+    }
+
     /// <summary>縮小到一個像素裡好幾格都是洞：線會連成一片，但選取外面不能沾到，也不能漏掉只有一個像素的選取。</summary>
     [Fact]
     public unsafe void 縮小很多_孤立的一個像素也看得到()
@@ -149,8 +185,9 @@ public class SelectionRasterTests
         var single = Rect(503, 207, 504, 208);
         var device = new SKRectI(0, 0, 100, 100);
         var edge = new byte[100 * 100];
-        fixed (byte* pixels = edge)
-            SelectionRaster.Edges(single, SKMatrix.CreateScale(0.1f, 0.1f), device, 1, null, (IntPtr)pixels, IntPtr.Zero);
+        fixed (byte* pixels = edge, slash = new byte[edge.Length])
+            SelectionRaster.Edges(single, SKMatrix.CreateScale(0.1f, 0.1f), device, 1, null,
+                (IntPtr)pixels, (IntPtr)slash, IntPtr.Zero);
         Assert.Equal(20 * 100 + 50, Assert.Single(Enumerable.Range(0, edge.Length), i => edge[i] != 0));
     }
 

@@ -103,7 +103,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 19. **undo 步驟握著的東西，別的路徑不能先釋放。** 圖層、原始高清來源都可能被某一步握著等 undo／redo 放回來：`RasterLayer.SetPixelSource`／`ValidPixelSource` 只換不釋放（沒人握著的交給 GC）；會釋放圖層的 `ActionHistoryEntry` 用 `onDispose(undone)` 分辨兩種丟法 —— 「新增」類只在已復原（redo 被清掉）時釋放，「刪除」類只在未復原（太舊被淘汰）時釋放，不能只看 `layer.Document == null`。Undo／Redo 做成功才移出堆疊，`CompositeHistoryEntry` 中途失敗會退回已做的子步驟。握著整片表面的步驟要回報 `memoryCost`。守門：`UndoOwnershipTests`。
 20. **寫使用者的檔案一律 `IO/AtomicFile.Write`**（寫到同資料夾暫存檔，成功才蓋過去）；直接 `File.Create` 會先清空舊檔，寫到一半失敗專案就沒了。守門：`AtomicFileTests`。
 21. **選取（`SelectionMask`）建好就不再改。** 要改就算一份新的（寫它的遮罩會丟例外）：沒變的格在新舊兩份、復原紀錄、效果遮罩之間共用，而且任何執行緒不取鎖就在讀。搬選取、拉把手的途中只發布 `EditorSession.SelectionPreview`（手勢開始那份＋矩陣），放開才一次變形到位、記一步 undo —— 每一步都重算的話，相片上的魔術棒選取一步要 0.4 秒。守門：`SelectionMaskTests`、`SelectionGestureTests`、`FloodFillReferenceTests`。
-    **選取在畫面上的樣子（螞蟻線、淡藍底、形狀預覽的裁切）只走 `Rendering/SelectionOverlay`**：以螢幕解析度算成一張影像，視埠或選取變了才重算。不要把選取描成路徑，零碎的選取有幾十萬個轉角，留在畫面上每一幀光重描就要 60 ms 以上。守門：`SelectionRasterTests`、`SelectionOverlayTests`、`PerfBench --gpu`。
+    **選取在畫面上的樣子（螞蟻線、淡藍底、形狀預覽的裁切）只走 `Rendering/SelectionOverlay`**：以螢幕解析度算成一張影像，視埠或選取變了才重算。不要把選取描成路徑，零碎的選取有幾十萬個轉角，留在畫面上每一幀光重描就要 60 ms 以上。條紋是斜的，往「/」走的邊跟它平行、會整段同色一起閃，那幾格換成反方向的條紋（`SelectionRaster.SlashCells`）；矩形的邊永遠不換。守門：`SelectionRasterTests`、`SelectionOverlayTests`、`PerfBench --gpu`。
     **算很久的事走 `EditorSession.RunInBackground`**（App 接上進度視窗；沒接就當場做完）：鎖內只借走 tile，算完才回介面執行緒換上結果。還沒落地就復原＝取消它（工作要收 `CancellationToken`）；重做與歷史跳轉在它落地前一律不做，不然退回去的步驟會跟著重做一起被清掉、再也回不來。物件選取是第一個，守門：`GrabCutTests`、`BackgroundJobInputTests`。
 12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。
 

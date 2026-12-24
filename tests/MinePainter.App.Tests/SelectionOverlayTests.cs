@@ -123,6 +123,65 @@ public class SelectionOverlayTests
         }
     }
 
+    /// <summary>
+    /// 條紋是斜的：往「/」走的邊跟它平行，用同一個方向畫會整段同色、整段一起閃，白底上每秒有半秒看不見。
+    /// 不管縮放幾倍、動到哪一格，線上每一點的附近都要同時有黑有白。
+    /// </summary>
+    [Theory]
+    [InlineData(1f, 1f)]
+    [InlineData(0.5f, 1f)]
+    [InlineData(4f, 1f)] // 放大之後斜邊是一階一階的
+    [InlineData(1f, 2f)] // 200% 顯示比例
+    public void 斜邊_附近隨時都有黑有白(float scale, float dpi)
+    {
+        var size = (int)(View / (scale * dpi));
+        float center = size / 2f, radius = size * 0.45f;
+        var near = (int)(8 * dpi);
+        using var session = NewSession(size, size);
+        foreach (var shape in new Action<SKPath>[]
+                 {
+                     p => p.AddCircle(center, center, radius),
+                     p => p.AddPoly([new SKPoint(center, center - radius), new SKPoint(center + radius, center),
+                         new SKPoint(center, center + radius), new SKPoint(center - radius, center)]),
+                 })
+        {
+            SelectionCommands.SetSelection(session, Mask(session, shape), "選取");
+            for (var phase = 0; phase < 2 * SelectionOverlay.Dash; phase++)
+            {
+                using var frame = Frame(session, scale, phase: phase, dpi: dpi);
+                var pixels = frame.Pixels;
+                for (var i = 0; i < pixels.Length; i++)
+                {
+                    if (pixels[i] != SKColors.Black && pixels[i] != SKColors.White) continue;
+                    var other = pixels[i] == SKColors.Black ? SKColors.White : SKColors.Black;
+                    int x = i % View, y = i / View;
+                    var found = false;
+                    for (var v = Math.Max(0, y - near); v <= Math.Min(View - 1, y + near); v++)
+                    for (var u = Math.Max(0, x - near); u <= Math.Min(View - 1, x + near); u++)
+                        found |= pixels[v * View + u] == other;
+                    Assert.True(found, $"相位 {phase}：({x},{y}) 附近整段都是 {pixels[i]}");
+                }
+            }
+        }
+    }
+
+    /// <summary>橫、直的邊與矩形的角：六黑六白，每推一格就往右、往下走一格。</summary>
+    [Fact]
+    public void 矩形_四邊都是六黑六白往前走()
+    {
+        using var session = NewSession(View, View);
+        var rect = new SKRectI(21, 34, 157, 113);
+        Select(session, rect);
+        for (var phase = 0; phase < 2; phase++)
+        {
+            using var frame = Frame(session, 1, phase: phase);
+            for (var y = rect.Top; y < rect.Bottom; y++)
+            for (var x = rect.Left; x < rect.Right; x++)
+                if (Ring(rect, x, y))
+                    Assert.Equal((x + y - phase) % 12 < 6 ? SKColors.Black : SKColors.White, frame.GetPixel(x, y));
+        }
+    }
+
     [Fact]
     public void 有洞的選取_洞的邊也有線()
     {

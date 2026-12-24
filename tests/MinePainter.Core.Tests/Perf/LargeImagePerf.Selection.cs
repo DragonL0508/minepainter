@@ -148,18 +148,23 @@ public sealed partial class LargeImagePerf
         var view = new SKImageInfo((int)(_w * ViewScale), (int)(_h * ViewScale), SKColorType.Alpha8, SKAlphaType.Premul);
         using var surface = SKSurface.Create(view.WithColorType(SKColorType.Bgra8888));
         using var edge = new SKBitmap(view);
+        using var slash = new SKBitmap(view);
+        var slanted = false;
 
         void Draw()
         {
-            using var pixmap = edge.PeekPixels();
-            using var image = SKImage.FromPixels(pixmap);
-            surface.Canvas.DrawImage(image, 0, 0);
+            foreach (var line in slanted ? new[] { edge, slash } : new[] { edge })
+            {
+                using var pixmap = line.PeekPixels();
+                using var image = SKImage.FromPixels(pixmap);
+                surface.Canvas.DrawImage(image, 0, 0);
+            }
         }
 
         MeasureSteps($"螞蟻線（{what}）：視埠或選取剛變的一幀", 5, _ =>
         {
-            SelectionRaster.Edges(s.Selection!, SKMatrix.CreateScale(ViewScale, ViewScale), view.Rect, 1, null,
-                edge.GetPixels(), IntPtr.Zero);
+            slanted = SelectionRaster.Edges(s.Selection!, SKMatrix.CreateScale(ViewScale, ViewScale), view.Rect, 1, null,
+                edge.GetPixels(), slash.GetPixels(), IntPtr.Zero);
             Draw();
         });
         MeasureSteps($"螞蟻線（{what}）：之後的每一幀", 5, _ => Draw());

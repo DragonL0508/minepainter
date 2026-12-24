@@ -9,7 +9,7 @@ namespace MinePainter.App.Rendering;
 /// 選取在畫面上的樣子：螞蟻線、選取類工具下的淡藍底、形狀預覽的裁切。render thread 專用，不取 SyncRoot。
 ///
 /// 邊線先以螢幕解析度算成一張 8-bit 影像（<see cref="SelectionRaster"/>，成本只跟視窗大小有關），
-/// 視埠或選取變了才重算；「會動」只是把條紋的相位往前推，每一幀就是貼一張圖。
+/// 視埠或選取變了才重算；「會動」只是把條紋的相位往前推，每一幀就是貼一張圖（有往「/」走的邊就兩張）。
 /// </summary>
 public sealed class SelectionOverlay
 {
@@ -26,7 +26,7 @@ public sealed class SelectionOverlay
         bool Filled);
 
     private Input? _input;
-    private SKImage? _edge, _inside;
+    private SKImage? _edge, _slash, _inside;
 
     /// <summary>影像重算過幾次（測試用：畫面沒變就不該增加）。</summary>
     internal int Builds { get; private set; }
@@ -69,6 +69,10 @@ public sealed class SelectionOverlay
             Clear();
             return;
         }
+        // 條紋往哪邊斜是一格一格決定的：格子釘在螢幕上，選取的範圍變了一點，別處的條紋才不會跟著跳
+        const int cell = SelectionRaster.Cell;
+        device = new SKRectI(device.Left & -cell, device.Top & -cell, (device.Right + cell - 1) & -cell,
+            (device.Bottom + cell - 1) & -cell);
 
         var dpi = toView.ScaleX * screenPx;
         // 線寬取整數個實際像素；多加的 0.01 是讓 150% 顯示比例不會因為浮點誤差在 1 和 2 之間跳
@@ -88,12 +92,18 @@ public sealed class SelectionOverlay
             using var fill = new SKPaint { Color = FillColor };
             canvas.DrawImage(_inside, 0, 0, fill);
         }
-        // 條紋釘在螢幕上，不跟著影像的左上角跑
-        using var stripes = SKShader.CreateBitmap(Stripes, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat,
-            SKMatrix.CreateScaleTranslation(dpi, dpi, phase / screenPx * dpi - device.Left, -device.Top));
-        using var ants = new SKPaint { Shader = stripes };
-        canvas.DrawImage(_edge, 0, 0, ants);
+        DrawAnts(_edge, 1);
+        if (_slash != null) DrawAnts(_slash, -1);
         canvas.Restore();
+
+        void DrawAnts(SKImage line, int down)
+        {
+            // 條紋釘在螢幕上，不跟著影像的左上角跑；往「/」走的線跟條紋平行，上下翻過來才會一段黑一段白
+            using var stripes = SKShader.CreateBitmap(Stripes, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat,
+                SKMatrix.CreateScaleTranslation(dpi, down * dpi, phase / screenPx * dpi - device.Left, -device.Top));
+            using var ants = new SKPaint { Shader = stripes };
+            canvas.DrawImage(line, 0, 0, ants);
+        }
     }
 
     /// <summary>畫 <paramref name="content"/>，只留在選取範圍內；柔邊的地方照覆蓋度變淡，跟落筆之後同一個樣子。</summary>
@@ -127,10 +137,12 @@ public sealed class SelectionOverlay
         try
         {
             using var edge = NewBitmap(input.Device);
+            using var slash = NewBitmap(input.Device);
             using var inside = input.Filled ? NewBitmap(input.Device) : null;
-            SelectionRaster.Edges(input.Mask, input.ToDevice, input.Device, input.Thickness, input.Clip,
-                edge.GetPixels(), inside?.GetPixels() ?? IntPtr.Zero);
+            var slanted = SelectionRaster.Edges(input.Mask, input.ToDevice, input.Device, input.Thickness, input.Clip,
+                edge.GetPixels(), slash.GetPixels(), inside?.GetPixels() ?? IntPtr.Zero);
             _edge = ToImage(edge);
+            if (slanted) _slash = ToImage(slash);
             if (inside != null) _inside = ToImage(inside);
         }
         catch (Exception ex)
@@ -144,8 +156,9 @@ public sealed class SelectionOverlay
     {
         _input = null;
         _edge?.Dispose();
+        _slash?.Dispose();
         _inside?.Dispose();
-        _edge = _inside = null;
+        _edge = _slash = _inside = null;
     }
 
     /// <summary>一塊範圍蓋到的裝置像素（沾到就算）。</summary>
