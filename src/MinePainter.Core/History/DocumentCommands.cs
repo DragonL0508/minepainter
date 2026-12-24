@@ -158,11 +158,7 @@ public static class DocumentCommands
             node.FxCache.Rendered = false;
             return;
         }
-        layer.Offset = new SKPointI(layer.Offset.X + dx, layer.Offset.Y + dy);
-        // 物件與圖層搬的是同一段整數位移：在圖層座標裡沒有動，效果快取照樣能用
-        foreach (var element in layer.Elements.ToList())
-            layer.ReplaceElement(element.Translated(dx, dy), effectsUnchanged: true);
-        layer.FxCache.FollowOffset(layer.Offset);
+        layer.MoveTo(new SKPointI(layer.Offset.X + dx, layer.Offset.Y + dy), [.. layer.Elements.Select(e => e.Translated(dx, dy))]);
     }
 
     private static void MapEffectMasks(LayerNode node, Func<LayerEffect, LayerEffect> map)

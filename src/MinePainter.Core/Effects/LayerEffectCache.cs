@@ -82,13 +82,10 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary>
     /// 物件與圖層一起平移了同一個整數向量：物件在圖層座標裡沒動，快取內容沒變 ——
     /// 把基準位移一起帶過去，算繪器才不會誤判「Offset 變了而物件沒跟著動」而整批重算。
+    /// 只加這一段，不是設成現在的位置：在這之前圖層自己搬走的那段還沒補算，不能一起蓋掉。
     /// 在 Document.SyncRoot 內呼叫。
     /// </summary>
-    internal void FollowOffset(SKPointI offset)
-    {
-        if (!HasLastOffset) return;
-        LastOffset = offset;
-    }
+    internal void FollowOffset(int dx, int dy) => LastOffset = new SKPointI(LastOffset.X + dx, LastOffset.Y + dy);
 
     /// <summary>還有東西等著算（正在算的那份不算在內）。</summary>
     public bool HasPending

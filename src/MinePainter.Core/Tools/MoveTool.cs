@@ -400,16 +400,9 @@ public sealed class MoveTool : ITool
                         var layer = _moveLayers[i];
                         var overlaid = session.LayerOverlay is { HandingOver: false } overlay && overlay.Layer == layer;
                         var before = overlaid ? SKRectI.Empty : layer.DisplayContentBounds;
-                        layer.Offset = new SKPointI(_startOffsets[i].X + delta.X, _startOffsets[i].Y + delta.Y);
-                        // 文字物件跟著整層移動；一律從起始快照換算，避免逐步累積誤差。
-                        // 跟 Offset 走同一個整數位移，在圖層座標裡等於沒動，效果不必重算（同 TransformSession.TranslateTo）
-                        if (_startElements[i].Length > 0 && !ElementsDeferred(session, layer))
-                        {
-                            foreach (var el in _startElements[i])
-                                if (layer.FindElement(el.Id) != null)
-                                    layer.ReplaceElement(el.Translated(delta.X, delta.Y), effectsUnchanged: true);
-                            layer.FxCache.FollowOffset(layer.EffectOffset);
-                        }
+                        // 文字物件跟著整層移動；一律從起始快照換算，避免逐步累積誤差
+                        layer.MoveTo(new SKPointI(_startOffsets[i].X + delta.X, _startOffsets[i].Y + delta.Y),
+                            ElementsDeferred(session, layer) ? [] : [.. _startElements[i].Select(el => el.Translated(delta.X, delta.Y))]);
                         if (overlaid) continue;
                         var after = layer.DisplayContentBounds;
                         var dirty = before.IsEmpty ? after
@@ -521,12 +514,7 @@ public sealed class MoveTool : ITool
                         if (!ReferenceEquals(newSelection, oldSelection)) session.ApplySelection(oldSelection);
                         for (var i = 0; i < layers.Length; i++)
                         {
-                            layers[i].Offset = oldOffsets[i];
-                            foreach (var el in oldElements[i])
-                            {
-                                if (layers[i].FindElement(el.Id) != null)
-                                    layers[i].ReplaceElement(el);
-                            }
+                            layers[i].MoveTo(oldOffsets[i], oldElements[i]);
                             layers[i].InvalidateComposite(layers[i].Document?.Bounds ?? SKRectI.Empty); // 平移不重算效果
                         }
                     },
@@ -540,12 +528,7 @@ public sealed class MoveTool : ITool
                         if (!ReferenceEquals(newSelection, oldSelection)) session.ApplySelection(newSelection);
                         for (var i = 0; i < layers.Length; i++)
                         {
-                            layers[i].Offset = newOffsets[i];
-                            foreach (var el in oldElements[i])
-                            {
-                                if (layers[i].FindElement(el.Id) != null)
-                                    layers[i].ReplaceElement(el.Translated(delta.X, delta.Y));
-                            }
+                            layers[i].MoveTo(newOffsets[i], [.. oldElements[i].Select(el => el.Translated(delta.X, delta.Y))]);
                             layers[i].InvalidateComposite(layers[i].Document?.Bounds ?? SKRectI.Empty);
                         }
                     }));
@@ -703,14 +686,7 @@ public sealed class MoveTool : ITool
             {
                 var layer = layers[i];
                 lock (doc.SyncRoot)
-                {
-                    layer.Offset = offsets[i];
-                    foreach (var el in oldElements[i])
-                    {
-                        if (layer.FindElement(el.Id) != null)
-                            layer.ReplaceElement(moved ? el.Translated(dx, dy) : el);
-                    }
-                }
+                    layer.MoveTo(offsets[i], moved ? [.. oldElements[i].Select(el => el.Translated(dx, dy))] : oldElements[i]);
                 layer.InvalidateComposite(doc.Bounds); // 純平移：效果快取是圖層座標，不重算
             }
             session.RefreshSelectionHandles();

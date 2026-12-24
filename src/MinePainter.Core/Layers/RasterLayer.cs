@@ -243,12 +243,24 @@ public sealed class RasterLayer : LayerNode, IDisposable
     }
 
     /// <summary>以同 Id 的新實例替換（不可變編輯模型的核心操作）。</summary>
+    public void ReplaceElement(VectorElement replacement) => Replace(replacement, effectsUnchanged: false);
+
     /// <summary>
-    /// 換掉一個物件。<paramref name="effectsUnchanged"/>＝這次改動不會讓效果堆疊算出不同的東西
-    /// （目前只有「物件與圖層 Offset 一起平移同一個整數向量」符合），效果快取因此不必重算 ——
-    /// 4K 上一個帶外光暈的文字圖層重算一次要 56 ms，拖曳時每動一步一次就是一路卡到底。
+    /// 整層搬到 <paramref name="offset"/>；<paramref name="elements"/>＝跟著走同一段整數位移、已經搬好的物件（空的＝物件留在原地）。
+    /// 在圖層座標裡誰都沒動，效果快取照樣能用。當成內容變了來重算的話，4K 上一個帶外光暈的文字圖層一次要 56 ms，
+    /// 拖曳時一路卡到底，復原時畫面會先糊一下。重新合成的範圍由呼叫端通知。在 Document.SyncRoot 內呼叫。
     /// </summary>
-    public void ReplaceElement(VectorElement replacement, bool effectsUnchanged = false)
+    internal void MoveTo(SKPointI offset, IReadOnlyCollection<VectorElement> elements)
+    {
+        var from = Offset;
+        Offset = offset;
+        if (elements.Count == 0) return;
+        foreach (var element in elements)
+            if (FindElement(element.Id) != null) Replace(element, effectsUnchanged: true);
+        FxCache.FollowOffset(offset.X - from.X, offset.Y - from.Y);
+    }
+
+    private void Replace(VectorElement replacement, bool effectsUnchanged)
     {
         var index = _elements.FindIndex(e => e.Id == replacement.Id);
         if (index < 0) throw new InvalidOperationException("找不到要替換的物件。");
@@ -263,8 +275,6 @@ public sealed class RasterLayer : LayerNode, IDisposable
     {
         if (bounds.IsEmpty) return;
         ElementCache.MarkDirty(bounds);
-        // effectsUnchanged＝物件與圖層 Offset 走了同一個整數位移：物件在「圖層座標」裡沒動，
-        // 效果快取算出來會一模一樣，只是要重新合成到新位置而已（見 TransformSession.TranslateTo）
         if (effectsUnchanged) InvalidateComposite(bounds);
         else Invalidate(bounds);
     }

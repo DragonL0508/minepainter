@@ -210,6 +210,7 @@ public sealed partial class TransformSession : IDisposable
     private SKPoint _stampedOrigin;  // 蓋章時 TargetRect 的左上（呈現位置 = 這裡 + OffsetDelta）
     private bool _stampedHigh;       // 蓋章已是最終品質（純平移的 None 視為無損）
     private bool _pixelsStamped;     // 已經動過像素（false = 圖層裡還是原始像素）
+    private bool _elementsReshaped;  // 手勢中直接改過物件的樣子（快照拍不出來時才會）
 
     public bool IsGroup { get; }
 
@@ -413,6 +414,7 @@ public sealed partial class TransformSession : IDisposable
         _stampedOrigin = new SKPoint(SourceRect.Left, SourceRect.Top);
         _stampedHigh = true;
         _pixelsStamped = false;
+        _elementsReshaped = false;
         OffsetDelta = SKPointI.Empty;
         // 四角模式：原始像素 = 起始四角（identity 時 _quadBase 也是 identity）
         _stampedQuad = _quadStart == null ? null : (SKPoint[])_quadStart.Clone();
@@ -726,10 +728,7 @@ public sealed partial class TransformSession : IDisposable
         if (old == delta) return;
         OffsetDelta = delta;
 
-        // 物件也走同一個整數位移（而不是從起始快照以矩陣重算）：整數相加不累積誤差，
-        // 而且這樣物件與圖層 Offset 是同一個位移 —— 物件在「圖層座標」裡等於沒動，
-        // 效果堆疊算出來會一模一樣，於是整串效果都不必重算。4K 上一個帶外光暈的文字圖層
-        // 重算一次 56 ms，拖曳時每動一步一次＝移動文字圖層一路卡到底（使用者回報）。
+        // 物件也走同一個整數位移（而不是從起始快照以矩陣重算）：整數相加不累積誤差，效果也不必重算（見 RasterLayer.MoveTo）。
         // 網格模式例外：那裡的位移是套在網格上的，物件要照原本的路重算。
         var step = new SKPointI(delta.X - old.X, delta.Y - old.Y);
         lock (_doc.SyncRoot)
@@ -747,18 +746,11 @@ public sealed partial class TransformSession : IDisposable
             var external = pixelsHandledExternally?.Invoke(item.Layer) == true;
             lock (_doc.SyncRoot)
             {
-                item.Layer.Offset = new SKPointI(
-                    item.BaseOffset.X + delta.X, item.BaseOffset.Y + delta.Y);
-                foreach (var start in item.StartElements)
-                {
-                    if (item.Layer.FindElement(start.Id) is not { } current) continue;
-                    if (lockstep)
-                        item.Layer.ReplaceElement(current.Translated(step.X, step.Y), effectsUnchanged: true);
-                    else
-                        item.Layer.ReplaceElement(TransformedElement(item, start, m, sx, sy));
-                }
-                // 物件跟著 Offset 一起走了，把快取的基準位移一起帶過去
-                if (lockstep && item.Layer.HasElements) item.Layer.FxCache.FollowOffset(item.Layer.EffectOffset);
+                var present = item.StartElements.Where(start => item.Layer.FindElement(start.Id) != null).ToList();
+                item.Layer.MoveTo(new SKPointI(item.BaseOffset.X + delta.X, item.BaseOffset.Y + delta.Y),
+                    lockstep ? [.. present.Select(start => item.Layer.FindElement(start.Id)!.Translated(step.X, step.Y))] : []);
+                if (!lockstep)
+                    foreach (var start in present) item.Layer.ReplaceElement(TransformedElement(item, start, m, sx, sy));
             }
 
             if (!external && !item.LastStamp.IsEmpty)
@@ -778,6 +770,7 @@ public sealed partial class TransformSession : IDisposable
     /// <summary>把文字物件更新到目前的累積矩陣（一律從起始快照換算）。</summary>
     private void UpdateElements()
     {
+        _elementsReshaped = true;
         var m = Matrix;
         var (sx, sy) = Scales;
         foreach (var item in _items)
@@ -791,150 +784,6 @@ public sealed partial class TransformSession : IDisposable
                 }
             }
         }
-    }
-
-    /// <summary>回到開始時的原狀：還原像素快照、位移與文字物件（無損）。</summary>
-    public void RestoreOriginal()
-    {
-        if (_disposed) return;
-        DropStamp();
-        lock (_doc.SyncRoot)
-            foreach (var (node, mask) in _startMasks)
-            {
-                node.Mask = mask;
-                node.InvalidateComposite(_doc.Bounds);
-            }
-        foreach (var item in _items)
-        {
-            var touchedPixels = _pixelsStamped;
-            lock (_doc.SyncRoot)
-            {
-                item.Layer.Offset = item.BaseOffset;
-                if (touchedPixels)
-                {
-                    ClearPixelTiles(item.Layer);
-                    foreach (var (idx, tile) in item.Before.Tiles)
-                        item.Layer.Surface.RestoreTile(idx, tile);
-                }
-                foreach (var start in item.StartElements)
-                {
-                    // 手勢中取消時原件根本沒動過：再換一次只是讓效果白白重算
-                    if (item.Layer.FindElement(start.Id) is { } current && !ReferenceEquals(current, start))
-                        item.Layer.ReplaceElement(start);
-                }
-            }
-
-            if (touchedPixels || OffsetDelta != SKPointI.Empty) Repaint(item, OffsetDelta, item.StartBounds);
-        }
-        if (_pixelsStamped) RepublishBorrowedSources();
-        ResetStampStateToOriginal();
-    }
-
-    /// <summary>
-    /// session 期間圖層的像素完全歸本 session 管（開始時的內容已全部提起），
-    /// 清空 = 移除所有 tile。
-    /// </summary>
-    private static void ClearPixelTiles(RasterLayer layer)
-    {
-        if (layer.Surface.TileCount == 0) return;
-        foreach (var idx in layer.Surface.Tiles.Keys.ToList())
-            layer.Surface.RemoveTile(idx);
-    }
-
-    /// <summary>
-    /// 落地：以 High 品質蓋最後一章（純平移已無損則不重蓋），回傳單一 undo 步驟
-    /// （各層像素差異 + 位移 + 文字物件變更）。identity 時回傳 null（呼叫端直接還原）。
-    /// </summary>
-    internal IHistoryEntry? BuildCommit(string label)
-    {
-        if (IsIdentity && OffsetDelta == SKPointI.Empty) return null;
-        Apply(preview: false);
-
-        var entries = new List<IHistoryEntry>();
-        foreach (var (node, original) in _startMasks)
-        {
-            var current = node.Mask;
-            if (ReferenceEquals(original, current)) continue;
-            entries.Add(new ActionHistoryEntry(label, _doc.Bounds,
-                undo: _ => { node.Mask = original; node.InvalidateComposite(_doc.Bounds); },
-                redo: _ => { node.Mask = current; node.InvalidateComposite(_doc.Bounds); }));
-        }
-        foreach (var item in _items)
-        {
-            var layer = item.Layer;
-
-            if (_pixelsStamped)
-            {
-                TileDeltaEntry? pixelEntry;
-                lock (_doc.SyncRoot)
-                {
-                    var affected = item.StartBounds.IsEmpty ? item.LastStamp
-                        : item.LastStamp.IsEmpty ? item.StartBounds
-                        : SKRectI.Union(item.StartBounds, item.LastStamp);
-                    var layerRect = new SKRectI(
-                        affected.Left - item.BaseOffset.X, affected.Top - item.BaseOffset.Y,
-                        affected.Right - item.BaseOffset.X, affected.Bottom - item.BaseOffset.Y);
-                    pixelEntry = TileDeltaEntry.Capture(label, layer, item.Before, layerRect);
-                }
-                if (pixelEntry != null)
-                {
-                    entries.Add(pixelEntry);
-                    object oldFrame = layer.PixelFrame, newFrame = new();
-                    layer.PixelFrame = newFrame;
-                    entries.Add(new ActionHistoryEntry(label, SKRectI.Empty,
-                        undo: _ => layer.PixelFrame = oldFrame,
-                        redo: _ => layer.PixelFrame = newFrame));
-                }
-            }
-
-            // 純平移落在 Offset：記位移變更
-            if (OffsetDelta != SKPointI.Empty)
-            {
-                var oldOffset = item.BaseOffset;
-                var newOffset = new SKPointI(
-                    item.BaseOffset.X + OffsetDelta.X, item.BaseOffset.Y + OffsetDelta.Y);
-                entries.Add(new ActionHistoryEntry(label, SKRectI.Empty,
-                    undo: _ => { layer.Offset = oldOffset; layer.InvalidateAll(); },
-                    redo: _ => { layer.Offset = newOffset; layer.InvalidateAll(); }));
-            }
-
-            // 文字物件：舊/新成對記錄（同 Id 替換）
-            var olds = item.StartElements;
-            if (olds.Length > 0)
-            {
-                var news = new VectorElement?[olds.Length];
-                var changed = false;
-                lock (_doc.SyncRoot)
-                {
-                    for (var i = 0; i < olds.Length; i++)
-                    {
-                        news[i] = layer.FindElement(olds[i].Id);
-                        changed |= news[i] != null && !Equals(news[i], olds[i]);
-                    }
-                }
-                if (changed)
-                {
-                    var pairs = olds.Zip(news).Where(p => p.Second != null)
-                        .Select(p => (Old: p.First, New: p.Second!)).ToArray();
-                    entries.Add(new ActionHistoryEntry(label, SKRectI.Empty,
-                        undo: _ =>
-                        {
-                            foreach (var (o, _) in pairs) layer.ReplaceElement(o);
-                        },
-                        redo: _ =>
-                        {
-                            foreach (var (_, n) in pairs) layer.ReplaceElement(n);
-                        }));
-                }
-            }
-        }
-
-        return entries.Count switch
-        {
-            0 => null,
-            1 => entries[0],
-            _ => new CompositeHistoryEntry(label, entries.ToArray()),
-        };
     }
 
     public void Dispose() => DisposeCore(null);
