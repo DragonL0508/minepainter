@@ -3,6 +3,7 @@ using MinePainter.Core.Documents;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tools;
+using MinePainter.Core.Vectors;
 using SkiaSharp;
 using Xunit;
 
@@ -40,6 +41,12 @@ public sealed partial class LargeImagePerf
 
         Command(s, "向下合併", () => Must(LayerCommands.MergeLayerDown(doc, s.History, top), "合併不了"));
         Command(s, "平面化（兩層）", () => Must(LayerCommands.Flatten(doc, s.History), "沒有東西可平面化"));
+
+        var text = new RasterLayer { Name = "文字" };
+        text.AddElement(new TextElement { Text = "平面化文字", Position = P(600, 1200), FontSize = P(1300, 0).X });
+        LayerCommands.InsertLayer(doc, s.History, doc.Root, doc.Root.Children.Count, text);
+        WaitForCanvas(s);
+        Command(s, "平面化文字（橫跨畫布的大字）", () => Must(LayerCommands.FlattenText(doc, s.History, text), "沒有文字"));
     }
 
     /// <summary>新增圖層，照 App 的做法（MainWindow.OnAddLayerClicked）：插在作用中圖層上面並切過去。</summary>
