@@ -84,10 +84,9 @@ public class TransformTextGestureTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void 透視模式放開_文字的效果不會先消失_也不會跳回搬之前的位置(bool movedFirst)
+    public void 透視模式_文字的效果途中與剛放開都在(bool movedFirst)
     {
-        // 網格模式拍不成快照、沒有覆疊可以頂著：舊的效果要留到新的算好，不然外框會整個閃掉一下。
-        // 但這一輪先搬過的話，放開時位移歸零，舊效果會畫回搬之前的位置，那就不能留
+        // 剛調完就拉、效果還沒算好的話沒有東西可以頂著，那是另一回事；算好了的就要一路跟著，搬過再拉也一樣
         var (doc, layer, _) = NewTextDoc(withGlow: true);
         using (doc)
         using (var transform = TransformSession.Begin(doc, layer, out _)!)
@@ -101,10 +100,14 @@ public class TransformTextGestureTests
             }
             Assert.True(transform.EnterQuadMode());
             transform.BeginGesturePreview(live: true);
+            var styled = Assert.Single(transform.Overlay!.Items);
+            Assert.NotNull(styled.Styled);
             Assert.True(transform.SetQuad(QuadGeometry.PerspectiveDrag(transform.Quad!, 1, new SKPoint(0, 10))));
             transform.Apply(preview: true);
+            Assert.NotEqual(styled.Matrix, Assert.Single(transform.Overlay!.Items).Matrix);
             transform.EndGesture();
-            Assert.Equal(!movedFirst, layer.EffectsRendered);
+            Assert.Same(styled.Styled, Assert.Single(transform.Overlay!.Items).Styled); // 頂到新的算好
+            Assert.True(styled.SrcBounds.Contains(layer.DisplayContentBounds), "先搬過的話，快照要擺在搬過去的地方");
         }
     }
 
@@ -137,7 +140,8 @@ public class TransformTextGestureTests
         using (var transform = TransformSession.Begin(doc, layer, out _)!)
         {
             transform.BeginGesturePreview(live: true);
-            var snapshot = transform.Overlay!.Items[0].Image;
+            var snapshot = transform.Overlay!.Items[0].Styled;
+            Assert.NotNull(snapshot);
             Turn(30f);
             transform.EndGesture();
             Assert.False(layer.FxCache.UpToDate, "前提：效果還沒追上");
@@ -147,7 +151,7 @@ public class TransformTextGestureTests
             Assert.False(transform.HasLanded);
             Assert.False(layer.FxCache.UpToDate, "在介面執行緒上把整串效果算完了");
             Turn(50f);
-            Assert.Same(snapshot, transform.Overlay!.Items[0].Image);
+            Assert.Same(snapshot, transform.Overlay!.Items[0].Styled);
             Assert.Equal(30f, ((TextElement)layer.Elements[0]).Rotation, 2); // 手勢中原件不動
             transform.EndGesture();
             Assert.Equal(50f, ((TextElement)layer.Elements[0]).Rotation, 2);
@@ -172,9 +176,10 @@ public class TransformTextGestureTests
             Assert.True(transform.SetQuad(QuadGeometry.PerspectiveDrag(transform.Quad!, 1, new SKPoint(0, 10))));
             transform.Apply(preview: true);
             transform.EndGesture();
-            Assert.Null(transform.Overlay); // 前提：扭曲中的文字沒有覆疊
             transform.ResetAll();
             transform.Apply(preview: false);
+            var reset = Assert.Single(transform.Overlay!.Items).Matrix; // 還頂著的那張也要跟著擺回平的
+            Assert.Equal((1f, 0f, 0f), (reset.ScaleX, reset.SkewX, reset.Persp1));
 
             transform.BeginGesturePreview(live: true);
             Assert.NotNull(transform.Overlay);

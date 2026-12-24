@@ -36,7 +36,8 @@ public static partial class LayerEffectRenderer
     /// <summary>
     /// 算好的那份還沒跟上，而畫面有辦法先給預覽（色彩濾鏡或代理）。
     /// 看不到的、在有效果的群組裡的（畫面拿的是整組算好的那份），預覽沒有人看。
-    /// 群組只有對話框試參數的時候有：組裡有東西在動的話，畫面改看子層（GpuLayerRenderer.OpenGroups）。
+    /// 群組只有對話框試參數、或組裡有東西在搬的時候有（<see cref="GroupMotion"/>），而且子層要先算好；
+    /// 其他時候等整組重算。
     /// </summary>
     /// <param name="viewLevel">檢視用第幾階（1/2^L）。-1＝畫面不看預覽。</param>
     /// <param name="part">代理要蓋住哪裡：看得到、而且還不對的那一塊（圖層座標）。</param>
@@ -46,7 +47,7 @@ public static partial class LayerEffectRenderer
         (part, level) = (SKRectI.Empty, 0);
         var cache = layer.FxCache;
         if (viewLevel < 0 || visible.IsEmpty || cache.Stack.Count == 0 || !cache.IsBehind ||
-            (cache.IsGroup && !cache.IsHeld)) return false;
+            (layer is GroupLayer group && !cache.IsHeld && !(cache.IsFollowed && IsReadyInside(group)))) return false;
         for (LayerNode? node = layer; node != null; node = node.Parent)
             if (!node.IsVisible || (node != layer && node.HasActiveEffects)) return false;
         var stale = cache.Stale;
@@ -66,16 +67,19 @@ public static partial class LayerEffectRenderer
         return level >= 0;
     }
 
+    private static bool IsReadyInside(GroupLayer group) =>
+        Document.WithDescendants(group.Children).All(n => !n.IsVisible || !n.HasActiveEffects || n.FxCache.UpToDate);
+
     /// <summary>
     /// 代理用第幾階畫；-1＝要等很久，或只能畫得比不畫還難看。
     ///
-    /// 對話框開著、手還在拖：檢視看得出來的清晰度就夠（縮小了會走樣的，趕得上手就照原寸算），趕得上手要緊，
-    /// 停下來會再補清楚。改內容的那種，夠快就畫原寸的：跟正式結果逐位元相同，跟旁邊算好的接得起來，正式的來了
+    /// 對話框開著、或組裡有東西在搬，手還在拖：檢視看得出來的清晰度就夠（縮小了會走樣的，趕得上手就照原寸算），
+    /// 趕得上手要緊，停下來會再補清楚。其他改內容的，夠快就畫原寸的：跟正式結果逐位元相同，跟旁邊算好的接得起來，正式的來了
     /// 也不會動一下；縮小了會走樣的只准原寸，整張都要換掉的不准比檢視糊 —— 改一小塊，整個畫面糊一下太醒目。
     /// </summary>
     private static int ProxyLevel(LayerEffectCache cache, double pixels, int viewLevel, bool whole)
     {
-        var held = cache.Preview != null;
+        var held = cache.Preview != null || cache.IsFollowed;
         var alike = ScalesDown(cache);
         var patience = held ? ProxyBudgetMs : ProxyPatienceMs;
         var coarsest = held || (alike && !whole) ? TileMip.MaxLevel : alike ? viewLevel : 0;
@@ -212,7 +216,8 @@ public static partial class LayerEffectRenderer
         if (last != null && last.Level <= proxy.Level && TileMip.Grow(last.Rect, last.Level).Contains(rect))
             return last.Shrink(proxy.Level);
 
-        rect = SnapOutToTiles(LayerEffectCache.Inflated(rect, Tile.Size)); // 多讀一圈：外框再拉寬一點也還夠用
+        // 多讀一圈：外框再拉寬一點也還夠用。組裡有東西在搬的話每一步都要重讀，多讀的用不到
+        rect = SnapOutToTiles(LayerEffectCache.Inflated(rect, group.FxCache.IsFollowed ? 0 : Tile.Size));
         var small = TileMip.Shrink(rect, proxy.Level);
         var source = new GroupSource(ScratchArrays.Rent<uint>(small.Width * small.Height), small, proxy.Level);
         for (var top = rect.Top; top < rect.Bottom; top += Tile.Size)

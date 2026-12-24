@@ -1,4 +1,5 @@
-﻿using MinePainter.Core.History;
+﻿using MinePainter.Core.Effects;
+using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
 using MinePainter.Core.Vectors;
@@ -382,40 +383,33 @@ public sealed partial class MoveTool : ITool
                 (rawDx, rawDy) = CanvasSnap.Adjust(session, _startRect, rawDx, rawDy); // 對齊模式
                 var delta = new SKPointI((int)MathF.Round(rawDx), (int)MathF.Round(rawDy));
                 if (delta == _lastMoveDelta) return; // 同一格像素內的抖動
-                _lastMoveDelta = delta;
+                (var step, _lastMoveDelta) = (delta - _lastMoveDelta, delta);
 
                 // 第一次真的動了才把圖層從合成結果拆下來 —— 只是點一下的話不必付這個代價。
                 // 拆下來之後拖曳期間一格都不用重合成（見 EditorSession.BeginLayerDrag）。
-                // 群組（多圖層）沒有覆疊快路徑，直接走合成器（層序正確優先）。
                 if (!_layerDetachTried)
                 {
                     _layerDetachTried = true;
                     session.BeginLayerDrag([.. _moveLayers]);
                 }
 
-                lock (doc.SyncRoot) // 整組一次搬完：分幾次拿鎖的話，中間那一幀會看到有的層先走了一步
+                GroupMotion.Together(doc, [.. _moveLayers, .. _startMasks.Select(m => m.Layer)], step, () =>
                 {
                     for (var i = 0; i < _moveLayers.Count; i++)
                     {
                         var layer = _moveLayers[i];
                         var overlaid = session.LayerOverlay is { HandingOver: false } overlay && overlay.Layer == layer;
-                        var before = overlaid ? SKRectI.Empty : layer.DisplayContentBounds;
                         // 文字物件跟著整層移動；一律從起始快照換算，避免逐步累積誤差
-                        layer.MoveTo(new SKPointI(_startOffsets[i].X + delta.X, _startOffsets[i].Y + delta.Y),
-                            ElementsDeferred(session, layer) ? [] : [.. _startElements[i].Select(el => el.Translated(delta.X, delta.Y))]);
-                        if (overlaid) continue;
-                        var after = layer.DisplayContentBounds;
-                        var dirty = before.IsEmpty ? after
-                            : after.IsEmpty ? before : SKRectI.Union(before, after);
-                        // 純平移：效果快取是圖層座標、與 Offset 無關 —— 只重新合成，不重算效果
-                        if (!dirty.IsEmpty) layer.InvalidateComposite(dirty);
+                        layer.MoveTo(_startOffsets[i] + delta,
+                            ElementsDeferred(session, layer) ? [] : [.. _startElements[i].Select(el => el.Translated(delta.X, delta.Y))],
+                            recomposite: !overlaid);
                     }
                     foreach (var (node, mask) in _startMasks)
                     {
                         node.Mask = mask.Translated(delta.X, delta.Y);
                         node.InvalidateComposite(doc.Bounds);
                     }
-                }
+                });
                 session.RefreshSelectionHandles(); // 圖層內容框跟著 offset 走（內容快取沒失效，O(1)）
                 break;
             }
@@ -503,36 +497,22 @@ public sealed partial class MoveTool : ITool
                     : oldSelection;
                 if (!ReferenceEquals(newSelection, oldSelection)) session.ApplySelection(newSelection);
 
-                session.History.Push(new ActionHistoryEntry(label, session.Document.Bounds,
-                    undo: _ =>
-                    {
-                        foreach (var (node, oldMask, _) in masks)
-                        {
-                            node.Mask = oldMask;
-                            node.InvalidateComposite(session.Document.Bounds);
-                        }
-                        if (!ReferenceEquals(newSelection, oldSelection)) session.ApplySelection(oldSelection);
-                        for (var i = 0; i < layers.Length; i++)
-                        {
-                            layers[i].MoveTo(oldOffsets[i], oldElements[i]);
-                            layers[i].InvalidateComposite(layers[i].Document?.Bounds ?? SKRectI.Empty); // 平移不重算效果
-                        }
-                    },
-                    redo: _ =>
-                    {
-                        foreach (var (node, _, newMask) in masks)
-                        {
-                            node.Mask = newMask;
-                            node.InvalidateComposite(session.Document.Bounds);
-                        }
-                        if (!ReferenceEquals(newSelection, oldSelection)) session.ApplySelection(newSelection);
-                        for (var i = 0; i < layers.Length; i++)
-                        {
-                            layers[i].MoveTo(newOffsets[i], [.. oldElements[i].Select(el => el.Translated(delta.X, delta.Y))]);
-                            layers[i].InvalidateComposite(layers[i].Document?.Bounds ?? SKRectI.Empty);
-                        }
-                    }));
+                session.History.Push(new ActionHistoryEntry(label, session.Document.Bounds, undo: _ => Apply(false), redo: _ => Apply(true)));
                 break;
+
+                void Apply(bool moved) => GroupMotion.Together(session.Document, [.. layers, .. masks.Select(m => m.Layer)],
+                    moved ? delta : SKPointI.Empty - delta, () =>
+                    {
+                        foreach (var (node, oldMask, newMask) in masks)
+                        {
+                            node.Mask = moved ? newMask : oldMask;
+                            node.InvalidateComposite(session.Document.Bounds);
+                        }
+                        if (!ReferenceEquals(newSelection, oldSelection)) session.ApplySelection(moved ? newSelection : oldSelection);
+                        for (var i = 0; i < layers.Length; i++)
+                            layers[i].MoveTo(moved ? newOffsets[i] : oldOffsets[i],
+                                moved ? [.. oldElements[i].Select(el => el.Translated(delta.X, delta.Y))] : oldElements[i], recomposite: true);
+                    });
             }
         }
 

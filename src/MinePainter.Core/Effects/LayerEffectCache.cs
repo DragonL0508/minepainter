@@ -84,6 +84,8 @@ public sealed class LayerEffectCache : IDisposable
     private int _proxySince;      // 比這個時戳舊的代理都不能看
     private long _due;            // 幾點可以開工（Environment.TickCount64）
     private long _changedAt;      // 上次換堆疊、或整份標髒的時間
+    private long? _wrongSince;    // Surface（擺在 Shift）從什麼時候起跟現在的像素對不上；null＝還是對的
+    private long _proxyWrongSince; // 手上的代理從什麼時候起跟不上
 
     /// <summary>
     /// 物件與圖層一起平移了同一個整數向量：物件在圖層座標裡沒動，快取內容沒變 ——
@@ -102,6 +104,60 @@ public sealed class LayerEffectCache : IDisposable
     private bool PendingLocked => PixelsDirtyLocked || !Same(_running?.Effects ?? RenderedStack, Stack);
 
     private bool PixelsDirtyLocked => DirtyAll || !Dirty.IsEmpty;
+
+    /// <summary>
+    /// 群組：算好之後整組又搬了多遠（見 <see cref="GroupMotion"/>），重算好之前 <see cref="Surface"/> 要平移這麼多來畫。
+    /// 搬完接著改了組裡的什麼，也還是照它擺。在 Document.SyncRoot 內讀。
+    /// </summary>
+    public SKPointI Shift { get; private set; }
+
+    /// <summary>群組：組裡有一部分在動，算好的那份追不上手，畫面邊動邊看預覽。算到最新就歸零。</summary>
+    public bool IsFollowed { get; internal set; }
+
+    /// <summary><see cref="Surface"/> 擺在 <see cref="Shift"/> 就是現在的樣子。跟 <see cref="UpToDate"/> 差在整組剛搬過的也算。</summary>
+    public bool IsRight
+    {
+        get { lock (_gate) return _rendered && _wrongSince == null && Same(RenderedStack, Stack); }
+    }
+
+    /// <summary>畫面能拿到的最新那張（預覽，或算好的那份）已經落後現在的像素幾毫秒。在 Document.SyncRoot 內讀。</summary>
+    public long LagMs(long now)
+    {
+        lock (_gate)
+            return now - (Proxy is { } proxy ? (proxy.Edits == _edits ? now : _proxyWrongSince) : _wrongSince ?? now);
+    }
+
+    /// <summary>
+    /// 本來是對的（<see cref="IsRight"/>），整組剛搬了 <paramref name="by"/>、髒區也標好了：跟著平移就還是對的。
+    /// 多半還會接著搬，隔一個冷卻才重算 —— 每一步都作廢的話白算。
+    /// </summary>
+    internal void ShiftBy(SKPointI by)
+    {
+        DropProxy();
+        Shift += by;
+        lock (_gate)
+        {
+            _wrongSince = null;
+            _due = Environment.TickCount64 + Compositor.DirtyCoolDownMs;
+        }
+    }
+
+    /// <summary>
+    /// 現在的樣子另外佔住一份（跟這裡共用 tile，呼叫端 Dispose）：之後怎麼重算都影響不到它。
+    /// null＝還沒算好、什麼都沒有，或 <paramref name="content"/>（圖層座標）有一截在畫布外沒算到，縮小、搬進來就缺一角。
+    /// 在 Document.SyncRoot 內呼叫。
+    /// </summary>
+    internal TileSurface? Share(SKRectI content, int margin = 0)
+    {
+        var source = IsRight ? (!LastClipped || LastRegion.Contains(content) ? Surface : null)
+            // 剛改完就拖，正式的還在算：原寸的預覽跟它一模一樣
+            : HasCurrentProxy && Proxy is { Level: 0 } proxy && proxy.Window.Contains(Inflated(content, margin)) ? proxy.Surface
+            : null;
+        if (source is not { TileCount: > 0 }) return null;
+        var shared = new TileSurface();
+        foreach (var (idx, tile) in source.Tiles) shared.RestoreTile(idx, tile);
+        return shared;
+    }
 
     /// <summary>
     /// 快取現在就代表這一層的樣子（算過、沒有待處理、也沒有在飛的工作）。
@@ -159,7 +215,7 @@ public sealed class LayerEffectCache : IDisposable
         {
             if (!_local || !PendingLocked || Proxy != null) _due = Environment.TickCount64 + Compositor.DirtyCoolDownMs;
             if (!DirtyAll) Dirty = Union(Dirty, layerRect);
-            _edits++;
+            Edited();
             if (_running is { } job && (job.Whole || Inflated(Dirty, job.Margin).Contains(job.Write))) job.Cancel();
         }
     }
@@ -175,9 +231,18 @@ public sealed class LayerEffectCache : IDisposable
             Postpone();
             DirtyAll = true;
             Dirty = SKRectI.Empty;
-            _edits++;
+            Edited();
             _running?.Cancel();
         }
+    }
+
+    /// <summary>像素變了：手上的兩份從現在起都跟不上（早就跟不上的不重新起算）。在 _gate 內呼叫。</summary>
+    private void Edited()
+    {
+        var now = Environment.TickCount64;
+        if (Proxy?.Edits == _edits) _proxyWrongSince = now;
+        _wrongSince ??= now;
+        _edits++;
     }
 
     /// <summary>
@@ -273,6 +338,7 @@ public sealed class LayerEffectCache : IDisposable
         if (proxy.Edits < _proxySince || !IsBehind || PendingAdjustment != null) return false;
         Proxy?.Surface.Dispose();
         Proxy = proxy;
+        lock (_gate) _proxyWrongSince = proxy.TakenAt; // 畫的途中又變了的話
         return true;
     }
 
@@ -356,9 +422,9 @@ public sealed class LayerEffectCache : IDisposable
         {
             (job.TakenAll, job.Taken) = (DirtyAll, Dirty);
             job.Restacked = !Same(RenderedStack, job.Effects);
-            // 畫面正拿快取那份再套一道濾鏡：先換好的那幾格就會套到兩次。其他時候換堆疊也是一格一格換 ——
-            // 接著畫的每一筆都把整份叫停的話，手不停就一直看不到新的效果，還每一筆都從頭算一次整層
-            job.Whole = !job.Local || PendingAdjustment is { OnBase: false };
+            // 畫面正拿快取那份再套一道濾鏡、或整份平移著看：先換好的那幾格就會套到兩次、擺到兩處。其他時候換堆疊
+            // 也是一格一格換 —— 接著畫的每一筆都把整份叫停的話，手不停就一直看不到新的效果，還每一筆都從頭算一次整層
+            job.Whole = !job.Local || Shift != SKPointI.Empty || PendingAdjustment is { OnBase: false };
             DirtyAll = false;
             Dirty = SKRectI.Empty;
             _running = job;
@@ -399,9 +465,10 @@ public sealed class LayerEffectCache : IDisposable
             _local = job.Local;
             _mixed = !complete && (_mixed || job.Restacked);
             RenderedStack = job.Effects;
+            if (complete && !PixelsDirtyLocked) _wrongSince = null; // 群組會在文件鎖外被標髒，可能剛好又變了
         }
         if (!complete) return;
-        Rendered = true;
+        (Rendered, Shift, IsFollowed) = (true, SKPointI.Empty, false);
         DropProxy();
     }
 
@@ -442,7 +509,7 @@ public sealed class LayerEffectCache : IDisposable
     internal void CopyResultFrom(LayerEffectCache other)
     {
         foreach (var (idx, tile) in other.Surface.Tiles) Surface.RestoreTile(idx, tile);
-        (_rendered, RenderedStack) = (other._rendered, other.RenderedStack);
+        (_rendered, RenderedStack, Shift, _wrongSince) = (other._rendered, other.RenderedStack, other.Shift, other._wrongSince);
     }
 
     /// <summary>
@@ -454,6 +521,7 @@ public sealed class LayerEffectCache : IDisposable
         (_rendered, draft._rendered) = (draft._rendered, _rendered);
         (RenderedStack, draft.RenderedStack) = (draft.RenderedStack, RenderedStack);
         (Stack, draft.Stack) = (draft.Stack, Stack);
+        (Shift, draft.Shift) = (draft.Shift, Shift);
         MarkAllDirty();
         DropProxy(); // 換上來的那份比它新
     }

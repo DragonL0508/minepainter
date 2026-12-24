@@ -248,16 +248,21 @@ public sealed class RasterLayer : LayerNode, IDisposable
     /// <summary>
     /// 整層搬到 <paramref name="offset"/>；<paramref name="elements"/>＝跟著走同一段整數位移、已經搬好的物件（空的＝物件留在原地）。
     /// 在圖層座標裡誰都沒動，效果快取照樣能用。當成內容變了來重算的話，4K 上一個帶外光暈的文字圖層一次要 56 ms，
-    /// 拖曳時一路卡到底，復原時畫面會先糊一下。重新合成的範圍由呼叫端通知。在 Document.SyncRoot 內呼叫。
+    /// 拖曳時一路卡到底，復原時畫面會先糊一下。在 Document.SyncRoot 內呼叫。
     /// </summary>
-    internal void MoveTo(SKPointI offset, IReadOnlyCollection<VectorElement> elements)
+    /// <param name="recomposite">搬過的地方（含效果外擴）順便通知重新合成；false＝由呼叫端通知。</param>
+    internal void MoveTo(SKPointI offset, IReadOnlyCollection<VectorElement> elements, bool recomposite = false)
     {
+        var before = recomposite ? DisplayContentBounds : SKRectI.Empty;
         var from = Offset;
         Offset = offset;
-        if (elements.Count == 0) return;
-        foreach (var element in elements)
-            if (FindElement(element.Id) != null) Replace(element, effectsUnchanged: true);
-        FxCache.FollowOffset(offset.X - from.X, offset.Y - from.Y);
+        if (elements.Count > 0)
+        {
+            foreach (var element in elements)
+                if (FindElement(element.Id) != null) Replace(element, effectsUnchanged: true);
+            FxCache.FollowOffset(offset.X - from.X, offset.Y - from.Y);
+        }
+        if (recomposite && LayerEffectCache.Union(before, DisplayContentBounds) is { IsEmpty: false } moved) InvalidateComposite(moved);
     }
 
     private void Replace(VectorElement replacement, bool effectsUnchanged)

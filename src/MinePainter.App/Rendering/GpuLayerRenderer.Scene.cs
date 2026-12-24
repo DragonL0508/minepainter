@@ -33,9 +33,12 @@ public sealed unsafe partial class GpuLayerRenderer
         /// <summary>整組套過效果的那一份；有它就不看子層，除了 <see cref="Strokes"/> 蓋到的地方。</summary>
         public BlockSet? Rendered;
 
-        /// <summary>對話框正在試的參數：<see cref="Window"/> 以內改看這一份。</summary>
+        /// <summary>預覽（對話框正在試的參數、組裡有東西在搬）：<see cref="Window"/> 以內改看這一份。</summary>
         public BlockSet? Proxy;
         public SKRectI Window;
+
+        /// <summary>整組一起變形的手勢中：套好效果的樣子跟著手勢走，別的都不必看。</summary>
+        public SceneImage? Moving;
 
         /// <summary>還沒算進上面那兩份的筆跡。</summary>
         public readonly List<(SKImage Image, SKRectI At)> Strokes = new();
@@ -97,6 +100,8 @@ public sealed unsafe partial class GpuLayerRenderer
     private readonly List<SKColorFilter> _composed = new(); // 只活一幀
 
     private readonly HashSet<GroupLayer> _open = new(); // 見 OpenGroups
+    private readonly HashSet<GroupLayer> _late = new(); // 其中追不上手的：這一趟放開之前都逐層畫
+    private const int LateMs = 100;                     // 畫面落後手這麼久（毫秒）就算追不上
 
     private SKRectI _docBounds;
     private SKRectI _visible;    // 這一幀看得到的範圍（文件座標）
@@ -129,19 +134,29 @@ public sealed unsafe partial class GpuLayerRenderer
     }
 
     /// <summary>
-    /// 哪些群組要逐層畫、先不看整組的效果。整組套過效果的那一份追不上手勢：每一步都重算、算好又過期，
-    /// 拿它來畫的話，組裡正在搬的東西會停在原地、甚至整個不見（同單層變形的作法）。
+    /// 哪些群組要逐層畫、先不看整組的效果。組裡有圖層在搬，整組一起搬的平移著看、其他的看預覽（見 GroupMotion）；
+    /// 預覽追不上手、或根本沒有的才逐層畫 —— 拿舊的那份來畫的話，正在搬的東西會停在原地、甚至整個不見。
     /// 放開之後也一直逐層畫到整組重算好，中間才不會閃回搬動前的樣子。
     /// </summary>
     private void OpenGroups(EditorSession session, TransformSession.GestureOverlay? gesture)
     {
-        _open.RemoveWhere(group => group.FxCache.UpToDate || group.FxCache.HasCurrentProxy || group.Document != session.Document);
+        _open.RemoveWhere(group => group.FxCache.IsRight || group.FxCache.HasCurrentProxy || group.Document != session.Document);
         if (session.Floating is { } floating)
             Open(session.Document.FindLayer(floating.LayerId), floating.IsPasted || floating.TargetRect != (SKRect)floating.SourceBounds);
         if (session.ElementOverlay is { } drag) Open(drag.Layer, drag.CurrentRect != drag.InitialRect || drag.Rotation != 0);
-        foreach (var layer in session.DraggedLayers) Open(layer);
         if (gesture != null)
             foreach (var item in gesture.Items) Open(item.Layer);
+
+        foreach (var layer in session.DraggedLayers)
+            for (var group = layer.Parent; group != null; group = group.Parent)
+                if (!group.FxCache.IsFollowed && IsBehind(group)) _late.Add(group);
+        // 不只正在搬的：一甩就放開的，放開之後才發現追不上
+        foreach (var group in session.Document.Descendants().OfType<GroupLayer>())
+            if (group.FxCache.IsFollowed && IsBehind(group) && group.FxCache.LagMs(Environment.TickCount64) > LateMs) _late.Add(group);
+        _open.UnionWith(_late);
+        if (session.DraggedLayers.Length == 0) _late.Clear(); // 途中不收：一下看預覽、一下逐層畫，外框會一直閃
+
+        static bool IsBehind(GroupLayer group) => group is { HasActiveEffects: true, FxCache: { IsRight: false, HasCurrentProxy: false } };
 
         // 只是按住、還沒動：舊的那份剛好還是對的，等它重算好（少了被提起的那塊）才換，點一下就不會讓整組的效果閃一次
         void Open(LayerNode? layer, bool moved = true)
@@ -167,7 +182,8 @@ public sealed unsafe partial class GpuLayerRenderer
                     break;
                 case GroupLayer nested:
                     var inner = new SceneGroup(nested);
-                    if (!_open.Contains(nested) && ShootWhole(inner, nested)) ShootUnderStrokes(inner, nested, session, gesture);
+                    if (gesture?.ItemOf(nested) is { } whole && !HasLanded(session, nested.FxCache)) inner.Moving = Place(whole, gesture.Warp);
+                    else if (!_open.Contains(nested) && ShootWhole(inner, nested)) ShootUnderStrokes(inner, nested, session, gesture);
                     else ShootChildren(inner, nested, session, gesture);
                     scene.Children.Add(inner);
                     break;
@@ -191,7 +207,7 @@ public sealed unsafe partial class GpuLayerRenderer
             scene.Window = proxy.Window;
             if (scene.Window.Contains(_visible)) return true;
         }
-        if (group.EffectsRendered) scene.Rendered = Want(cache.Surface, SKPointI.Empty);
+        if (group.EffectsRendered) scene.Rendered = Want(cache.Surface, cache.Shift);
         return scene.Rendered != null;
     }
 
@@ -216,13 +232,11 @@ public sealed unsafe partial class GpuLayerRenderer
         var scene = new SceneLayer(raster);
         var cache = raster.FxCache;
         bool hasElements; // 物件已經在選好的那份裡面，再畫就是兩份
-        var landed = session.Transform is { HasLanded: true } &&
-                     (cache.UpToDate || cache.Proxy != null || cache.PendingAdjustment != null);
-        if (gesture?.ItemOf(raster) is { } moving && !landed)
+        if (gesture?.ItemOf(raster) is { } moving && !HasLanded(session, cache))
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
             // 放開之後也一直頂到新像素換進圖層、它的效果有預覽可看（或算好）為止，中間不會露出舊的樣子
-            scene.Moving = Place(PlacedImage.Of(moving, gesture!.Warp));
+            scene.Moving = Place(moving, gesture.Warp);
             hasElements = moving.IsElements;
             if (!hasElements) scene.Filter = ColorsOf(raster);
         }
@@ -257,6 +271,10 @@ public sealed unsafe partial class GpuLayerRenderer
         }
         return scene;
     }
+
+    /// <summary>變形放開之後的樣子已經換進圖層，它的效果也有得看了：不必再由覆疊頂著。</summary>
+    private static bool HasLanded(EditorSession session, LayerEffectCache cache) => session.Transform is { HasLanded: true } &&
+        (cache.UpToDate || cache.Proxy != null || cache.PendingAdjustment != null);
 
     /// <summary>放回圖層的內容，圖層自己的像素裡一定有，套過效果的那一份還沒有；代理要看是放回去之前還是之後畫的。</summary>
     private static Missing MissingFrom(SceneLayer scene, bool inProxy) =>

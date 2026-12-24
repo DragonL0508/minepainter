@@ -1,3 +1,4 @@
+using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Vectors;
@@ -31,12 +32,12 @@ public sealed partial class MoveTool
         session.Document.ActiveLayer is RasterLayer { IsTextLayer: false };
 
     /// <summary>
-    /// 選中的物件就是這一層的全部，層上又有效果：搬它走「搬整層」的路，效果原封不動地跟著走。換掉物件的話每一步都要重算，
-    /// 在有效果的群組裡連預覽都沒有，按著方向鍵東西就停在原地。會害別的東西一起動的（遮色片、只套在一塊的效果、選取）不行。
+    /// 選中的物件就是這一層的全部，這一層或包著它的群組又有效果：搬它走「搬整層」的路，效果原封不動地跟著走，
+    /// 換掉物件的話每一步都要重算。會害別的東西一起動的（遮色片、只套在一塊的效果、選取）不行。
     /// </summary>
-    private static bool IsWholeLayer(EditorSession session, RasterLayer layer) =>
-        layer is { HasActiveEffects: true, Elements.Count: 1, Surface.TileCount: 0, Mask: null } &&
-        ReferenceEquals(layer, session.Document.ActiveLayer) &&
+    internal static bool IsWholeLayer(EditorSession session, RasterLayer layer) =>
+        layer is { Elements.Count: 1, Surface.TileCount: 0, Mask: null } &&
+        (layer.HasActiveEffects || GroupMotion.IsInside(layer)) && ReferenceEquals(layer, session.Document.ActiveLayer) &&
         session.Selection is not { IsEmpty: false } && layer.Effects.All(e => e.Mask == null);
 
     /// <summary>
@@ -91,6 +92,7 @@ public sealed partial class MoveTool
             {
                 if (gliding) session.GlideLayers(layer);
                 VectorCommands.ReplaceElement(doc, session.History, layer, element, element.Translated(dx, dy), "微調物件");
+                lock (doc.SyncRoot) GroupMotion.Follow(doc, [layer]);
                 session.RefreshSelectionHandles();
                 return true;
             }
@@ -122,7 +124,8 @@ public sealed partial class MoveTool
 
         void Apply(SKPointI[] offsets, bool moved)
         {
-            lock (doc.SyncRoot) // 一次搬完：分好幾次的話，中間那一幀有的搬了、有的還沒
+            var by = moved ? new SKPointI(dx, dy) : new SKPointI(-dx, -dy);
+            GroupMotion.Together(doc, [.. layers, .. masks.Select(m => m.Layer)], by, () =>
             {
                 foreach (var (node, oldMask, newMask) in masks)
                 {
@@ -131,10 +134,10 @@ public sealed partial class MoveTool
                 }
                 for (var i = 0; i < layers.Count; i++)
                 {
-                    layers[i].MoveTo(offsets[i], moved ? [.. oldElements[i].Select(el => el.Translated(dx, dy))] : oldElements[i]);
-                    layers[i].InvalidateComposite(doc.Bounds); // 純平移：效果快取是圖層座標，不重算
+                    layers[i].MoveTo(offsets[i], moved ? [.. oldElements[i].Select(el => el.Translated(dx, dy))] : oldElements[i],
+                        recomposite: true);
                 }
-            }
+            });
             session.RefreshSelectionHandles();
         }
 

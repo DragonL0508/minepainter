@@ -387,7 +387,7 @@ public static partial class LayerEffectRenderer
 
         // 上次裁掉一部分、這次整份都要：以前沒算的那些從來沒有人標髒過，得整層補齊
         job.TakenAll |= wasClipped && !cache.LastClipped;
-        job.Full = job.TakenAll || !job.Local || job.Restacked || region.IsEmpty;
+        job.Full = job.TakenAll || !job.Local || job.Restacked || cache.Shift != SKPointI.Empty || region.IsEmpty;
         if (job.Full)
         {
             job.Write = region;

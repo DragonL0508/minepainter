@@ -1,4 +1,5 @@
 ﻿using MinePainter.Core.Documents;
+using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Vectors;
@@ -40,6 +41,7 @@ public sealed class ElementDragHelper
     private VectorElement? _original;
     private SKPoint _dragStart;
     private SKPoint _moveDelta;   // move 模式：目前位移（覆疊圖在挪，原件還沒動）
+    private SKPointI? _carriedFrom; // move 模式：不用覆疊、每一步搬整層（見 BeginMoveLocked）；手勢開始時圖層的位移
     private SKPoint _anchor;      // resize 時固定不動的對角
     private enum ResizeAxis { Both, Vertical, Horizontal }
     private ResizeAxis _resizeAxis; // 邊把手只動一軸
@@ -108,8 +110,22 @@ public sealed class ElementDragHelper
         _moveDelta = SKPoint.Empty;
         session.BeginSnapDrag(element.Id); // 對齊參考：畫布與其他物件，但不含自己
         SetSelected(session, layer, element);
-        // 拖曳期間用覆疊圖代替原件：不重排版、不逐格重畫（文字帶外框／陰影時每步重畫很貴）
-        session.BeginElementOverlayLocked(layer, element);
+        // 在有效果的群組裡，整組的外框也要跟著走，單獨一張覆疊圖帶不動：每一步搬整層（見 GroupMotion）
+        _carriedFrom = session.LiveElementRendering && GroupMotion.IsInside(layer) && MoveTool.IsWholeLayer(session, layer)
+            ? layer.Offset
+            : null;
+        // 其他的拖曳期間用覆疊圖代替原件：不重排版、不逐格重畫（文字帶外框／陰影時每步重畫很貴）
+        if (_carriedFrom == null) session.BeginElementOverlayLocked(layer, element);
+    }
+
+    /// <summary>整層（只有這一個物件）搬到離起點 <paramref name="delta"/> 的地方；復原、重做也走這裡。</summary>
+    private static void Carry(EditorSession session, RasterLayer layer, VectorElement original, SKPointI from, SKPointI delta)
+    {
+        var to = from + delta;
+        if (to == layer.Offset) return;
+        GroupMotion.Together(session.Document, [layer], to - layer.Offset, () =>
+            layer.MoveTo(to, [original.Translated(delta.X, delta.Y)], recomposite: true));
+        session.RefreshSelectionHandles();
     }
 
     /// <summary>
@@ -199,6 +215,12 @@ public sealed class ElementDragHelper
                 // 對齊模式：對「使用者看到的框」吸附；文字是向量，精確貼齊（不取整）
                 (dx, dy) = CanvasSnap.Adjust(session, _original.FrameBounds, dx, dy, wholePixels: false);
                 _moveDelta = new SKPoint(dx, dy);
+                if (_carriedFrom is { } from)
+                {
+                    if (session.DraggedLayers.Length == 0) session.BeginLayerDrag(_layer);
+                    Carry(session, _layer, _original, from, new SKPointI((int)MathF.Round(dx), (int)MathF.Round(dy)));
+                    return;
+                }
                 if (session.ElementOverlay is { } overlay && overlay.ElementId == _original.Id)
                 {
                     session.MoveElementOverlay(dx, dy); // 只挪覆疊圖；原件放開時才動
@@ -305,11 +327,24 @@ public sealed class ElementDragHelper
         var original = _original;
         var mode = _mode;
         var preview = _preview;
+        var carriedFrom = _carriedFrom;
         _mode = Mode.None;
         _layer = null;
         _original = null;
         _preview = null;
+        _carriedFrom = null;
         if (layer == null || original == null) return;
+
+        if (carriedFrom is { } from)
+        {
+            session.EndLayerDrag();
+            var delta = layer.Offset - from;
+            if (delta == SKPointI.Empty) return;
+            session.History.Push(new ActionHistoryEntry("移動元素", session.Document.Bounds,
+                undo: _ => Carry(session, layer, original, from, SKPointI.Empty),
+                redo: _ => Carry(session, layer, original, from, delta)));
+            return;
+        }
 
         VectorElement? current;
         lock (session.Document.SyncRoot)

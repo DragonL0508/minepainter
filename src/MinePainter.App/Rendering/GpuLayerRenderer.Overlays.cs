@@ -1,4 +1,5 @@
 using MinePainter.Core.Tiles;
+using MinePainter.Core.Tools;
 using SkiaSharp;
 
 namespace MinePainter.App.Rendering;
@@ -28,6 +29,9 @@ public sealed unsafe partial class GpuLayerRenderer
         public readonly SKPixmap? Pixels;
         public readonly BlockSet? Blocks;
 
+        /// <summary>來源是 tile 表面時，影像的左上角在表面的哪裡（對齊 tile）。</summary>
+        public readonly SKPointI Origin;
+
         /// <summary>這張是還沒套過效果的原始像素，畫的時候補上那一層的調色（見 <see cref="ColorsOf"/>）。</summary>
         public SKColorFilter? Colors;
 
@@ -47,6 +51,19 @@ public sealed unsafe partial class GpuLayerRenderer
                 Blocks = new BlockSet(new BlockSource(null, this));
             }
             else pixels?.Dispose();
+        }
+
+        /// <summary>
+        /// 整張 tile 表面當成一張影像，內容填滿 <paramref name="target"/>。貼圖跟圖層平常畫的是同一批，
+        /// 手勢的第一幀不必上傳任何東西。
+        /// </summary>
+        public SceneImage(TileSurface surface, SKRectI target, SKMatrix matrix, WarpMesh? warp)
+        {
+            var bounds = surface.ContentBounds;
+            Origin = bounds.Location;
+            (Width, Height) = (bounds.Width, bounds.Height);
+            Placed = new PlacedImage(null!, target, matrix, warp, SKFilterQuality.Low, true);
+            Blocks = new BlockSet(new BlockSource(surface, this));
         }
 
         /// <summary>影像不會被改寫，所以「哪張影像的第幾塊」就是內容版本；影像以外沒有東西。</summary>
@@ -82,13 +99,18 @@ public sealed unsafe partial class GpuLayerRenderer
     private SKSurface? _sheet;
     private SKSizeI _sheetSize;
     private SKImage? _sheetImage;
-    private (uint Image, int Level, SKRectI Part) _sheetContent;
+    private (uint Image, TileSurface? Surface, int Level, SKRectI Part) _sheetContent;
     private long _overlayUsedMs; // 0＝沒有東西要收
 
     /// <summary>這一幀要疊上這張影像（鎖內）；大張的貼哪幾塊等整棵樹走完再一起決定。</summary>
-    private SceneImage Place(PlacedImage placed, SKColorFilter? colors = null)
+    private SceneImage Place(PlacedImage placed, SKColorFilter? colors = null) => Place(new SceneImage(placed) { Colors = colors });
+
+    private SceneImage Place(TransformSession.GestureItem item, WarpMesh? warp) => Place(item.Styled is { } styled
+        ? new SceneImage(styled, item.SrcBounds, item.Matrix, warp)
+        : new SceneImage(PlacedImage.Of(item, warp)));
+
+    private SceneImage Place(SceneImage image)
     {
-        var image = new SceneImage(placed) { Colors = colors };
         _images.Add(image);
         if (image.Blocks is { } blocks)
         {
@@ -172,9 +194,11 @@ public sealed unsafe partial class GpuLayerRenderer
         var placed = image.Placed;
         var (level, part) = (blocks.Level, blocks.Part);
         if (part.IsEmpty) return;
-        if (Stitch(image.Id, blocks) is not { } sheet)
+        if (Stitch(image, blocks) is not { } sheet)
         {
-            image.Draw(canvas); // 配不出離屏：慢，但畫面是對的
+            // 配不出離屏：慢，或塊與塊之間看得到接縫，但東西還在
+            if (blocks.Source.Surface == null) image.Draw(canvas);
+            else DrawLoose(canvas, image, blocks);
             return;
         }
 
@@ -204,11 +228,23 @@ public sealed unsafe partial class GpuLayerRenderer
         piece.Draw(canvas);
     }
 
+    /// <summary>不拼，一塊一塊直接照矩陣貼。</summary>
+    private void DrawLoose(SKCanvas canvas, SceneImage image, BlockSet blocks)
+    {
+        var (target, matrix) = (image.Placed.Target, image.Placed.Matrix);
+        using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low };
+        canvas.Save();
+        canvas.Concat(ref matrix);
+        DrawBlocks(canvas, blocks, new SKPoint(target.Left - image.Origin.X, target.Top - image.Origin.Y),
+            Tile.Size << blocks.Level, target, paint);
+        canvas.Restore();
+    }
+
     /// <summary>把看得到的那幾塊拼到紙上，左上角對齊那一段的左上角；跟上次一樣就直接用上次的。</summary>
-    private SKImage? Stitch(uint image, BlockSet blocks)
+    private SKImage? Stitch(SceneImage image, BlockSet blocks)
     {
         var part = blocks.Part;
-        var content = (image, blocks.Level, part);
+        var content = (image.Id, blocks.Source.Surface, blocks.Level, part);
         if (_sheetImage != null && _sheetContent == content) return _sheetImage;
         _sheetImage?.Dispose(); // 重畫之前先放掉，Skia 才不會為了保住它把整張紙複製一份
         _sheetImage = null;
@@ -227,8 +263,8 @@ public sealed unsafe partial class GpuLayerRenderer
         }
         PrepareSurface(_sheet);
         using var paint = new SKPaint();
-        DrawBlocks(_sheet.Canvas, blocks, new SKPoint(-part.Left, -part.Top), Tile.Size,
-            SKRect.Create(part.Width, part.Height), paint);
+        var origin = new SKPoint(-part.Left - (image.Origin.X >> blocks.Level), -part.Top - (image.Origin.Y >> blocks.Level));
+        DrawBlocks(_sheet.Canvas, blocks, origin, Tile.Size, SKRect.Create(part.Width, part.Height), paint);
         // 有的塊還是別階頂著的，補齊之後要重拼
         _sheetContent = blocks.Parts.TrueForAll(p => p.Key.Level == blocks.Level) ? content : default;
         return _sheetImage = _sheet.Snapshot();

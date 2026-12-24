@@ -1,3 +1,4 @@
+using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Vectors;
@@ -22,20 +23,20 @@ public sealed partial class TransformSession
     {
         if (_disposed) return;
         DropStamp();
-        lock (_doc.SyncRoot)
-            foreach (var (node, mask) in _startMasks)
+        if (OnlyMoved)
+        {
+            GroupMotion.Together(_doc, MovingNodes, SKPointI.Empty - OffsetDelta, () =>
             {
-                node.Mask = mask;
-                node.InvalidateComposite(_doc.Bounds);
-            }
+                RestoreMasks();
+                if (OffsetDelta == SKPointI.Empty) return;
+                foreach (var item in _items) Move(item.Layer, item.BaseOffset, item.StartElements);
+            });
+            ResetStampStateToOriginal();
+            return;
+        }
+        lock (_doc.SyncRoot) RestoreMasks();
         foreach (var item in _items)
         {
-            if (OnlyMoved)
-            {
-                if (OffsetDelta != SKPointI.Empty)
-                    lock (_doc.SyncRoot) Move(item.Layer, item.BaseOffset, item.StartElements);
-                continue;
-            }
             var touchedPixels = _pixelsStamped;
             lock (_doc.SyncRoot)
             {
@@ -58,6 +59,15 @@ public sealed partial class TransformSession
         }
         if (_pixelsStamped) RepublishBorrowedSources();
         ResetStampStateToOriginal();
+    }
+
+    private void RestoreMasks()
+    {
+        foreach (var (node, mask) in _startMasks)
+        {
+            node.Mask = mask;
+            node.InvalidateComposite(_doc.Bounds);
+        }
     }
 
     /// <summary>

@@ -221,7 +221,8 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         if (_session.ElementOverlay is { Image: not null } element) PlacedImage.Of(element, quality).Draw(canvas);
         if (_session.FloatingOverlay is { } floating) PlacedImage.Of(floating, quality).Draw(canvas);
         if (_session.Transform?.Overlay is { } gesture)
-            foreach (var item in gesture.Items) PlacedImage.Of(item, gesture.Warp).Draw(canvas);
+            foreach (var item in gesture.Items)
+                if (item.Image != null) PlacedImage.Of(item, gesture.Warp).Draw(canvas);
         return pending;
     }
 

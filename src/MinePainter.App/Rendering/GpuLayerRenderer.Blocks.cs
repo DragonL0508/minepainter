@@ -26,13 +26,13 @@ public sealed unsafe partial class GpuLayerRenderer
     /// <summary>一塊貼圖的內容。Version 是 Tile.Version（0 階）或 <see cref="LodVersion"/>，0＝沒有東西；Image≠0＝那張影像的一塊。</summary>
     private readonly record struct BlockKey(int Level, long Version, uint Image = 0);
 
-    /// <summary>塊從哪裡來：一張 tile 表面，或一張連續的大影像（見 Overlays）。</summary>
+    /// <summary>塊從哪裡來：一張 tile 表面，或一張連續的大影像（見 Overlays）。兩個都有＝整張表面當成影像，跟著手勢的矩陣走。</summary>
     private readonly record struct BlockSource(TileSurface? Surface, SceneImage? Image = null)
     {
         public BlockKey KeyAt(int level, int x, int y) =>
-            Image is { } image ? image.KeyAt(level, x, y)
-            : level > 0 ? new BlockKey(level, LodVersion(Surface!, level, x, y))
-            : new BlockKey(0, Surface!.GetTileForRead(new TileIndex(x, y))?.Version ?? 0);
+            Surface == null ? Image!.KeyAt(level, x, y)
+            : level > 0 ? new BlockKey(level, LodVersion(Surface, level, x, y))
+            : new BlockKey(0, Surface.GetTileForRead(new TileIndex(x, y))?.Version ?? 0);
     }
 
     /// <summary>
@@ -66,7 +66,7 @@ public sealed unsafe partial class GpuLayerRenderer
         public void Assemble()
         {
             if (Buffer == null) return;
-            if (Source.Image is { } image) TileMip.AssembleBlock(image.Pixels!, Key.Level, X, Y, Buffer.Pixels);
+            if (Source.Surface == null) TileMip.AssembleBlock(Source.Image!.Pixels!, Key.Level, X, Y, Buffer.Pixels);
             else TileMip.AssembleBlock(Tiles, Key.Level, Buffer.Pixels);
         }
     }
@@ -157,7 +157,9 @@ public sealed unsafe partial class GpuLayerRenderer
                 if (set.Source.Image is { } image)
                 {
                     (set.Level, set.Part) = Locate(image, coarser);
-                    blocks = BlocksIn(set.Part, TileShift);
+                    var part = set.Part;
+                    if (!part.IsEmpty) part.Offset(image.Origin.X >> set.Level, image.Origin.Y >> set.Level);
+                    blocks = BlocksIn(part, TileShift);
                 }
                 else
                 {

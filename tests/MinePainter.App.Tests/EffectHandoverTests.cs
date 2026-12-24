@@ -16,132 +16,9 @@ namespace MinePainter.App.Tests;
 /// <summary>
 /// 圖層（或它的群組）有外框、陰影時改內容：效果在背景重算，算好之前套過效果的那一份還是舊的，中間還會先來一張預覽。
 /// 不論算到哪裡，畫面上的內容都要剛好一份、在對的地方 —— 少了是整塊不見，多了是舊的還留著。
-/// 合成器的 worker 停掉了，效果什麼時候算好由測試決定。
 /// </summary>
-public sealed class EffectHandoverTests : IDisposable
+public sealed class EffectHandoverTests : EffectStage
 {
-    private static readonly SKRectI Home = new(100, 100, 160, 160);
-    private static readonly SKRectI Midway = new(200, 170, 260, 230);
-    private static readonly SKRectI Away = new(300, 240, 360, 300);
-    private static readonly SKRectI Blind = new(330, 250, 350, 270); // 在 Away 裡，被上面那一層擋住
-
-    /// <summary>手勢的途中，背景剛好做到哪裡。</summary>
-    public enum Background { 還沒動, 預覽到了, 算好了 }
-
-    private readonly FrameStage _stage = new();
-
-    public void Dispose() => _stage.Dispose();
-
-    /// <summary>
-    /// 白底上一個群組，裡面一層紅方塊。黑外框掛在群組（<paramref name="onGroup"/>）或那一層上；
-    /// <paramref name="covered"/>＝上面還有一層，擋住目的地的一小塊。
-    /// </summary>
-    private static EditorSession Open(bool onGroup, bool covered, bool element = false, bool empty = false, byte alpha = 255)
-    {
-        var red = SKColors.Red.WithAlpha(alpha);
-        var doc = ImageCodec.CreateBlankDocument(FrameStage.Width, FrameStage.Height, SKColors.White);
-        var group = new GroupLayer();
-        var layer = new RasterLayer();
-        if (element) layer.AddElement(Square(Home, red));
-        else if (!empty) layer.Surface.Fill(Home, red);
-        LayerNode framed = onGroup ? group : layer;
-        framed.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 6 })]);
-        lock (doc.SyncRoot)
-        {
-            doc.Root.Add(group);
-            group.Add(layer);
-            if (covered)
-            {
-                var above = new RasterLayer();
-                above.Surface.Fill(Blind, SKColors.Blue);
-                doc.Root.Add(above);
-            }
-            doc.ActiveLayer = layer;
-        }
-        var session = FrameStage.Open(doc);
-        session.ActiveTool = session.Move;
-        LayerEffectRenderer.RenderAllNow(doc);
-        return session;
-    }
-
-    private static PathElement Square(SKRectI at, SKColor color)
-    {
-        using var path = new SKPath();
-        path.AddRect(at);
-        return new PathElement { Color = color, Contours = PathElement.ContoursFrom(path, p => p) };
-    }
-
-    private static SKPoint Center(SKRectI rect) => new(rect.MidX, rect.MidY);
-
-    private static void Select(EditorSession session, SKRectI rect)
-    {
-        using var path = new SKPath();
-        path.AddRect(rect);
-        SelectionCommands.SetSelection(session, SelectionMask.FromPath(path, session.Document.Bounds), "選取");
-    }
-
-    private static void Press(EditorSession session, SKPoint at) => session.Move.OnPointerDown(new ToolPointerEvent(at, 1f), session);
-    private static void Drag(EditorSession session, SKPoint at) => session.Move.OnPointerMove(new ToolPointerEvent(at, 1f), session);
-    private static void Release(EditorSession session, SKPoint at) => session.Move.OnPointerUp(new ToolPointerEvent(at, 1f), session);
-
-    /// <summary>介面的一輪：收殘影、畫一幀。</summary>
-    private uint[] Frame(EditorSession session)
-    {
-        session.CollectOverlayGhost();
-        return _stage.Frame(session, ViewportTransform.Identity);
-    }
-
-    private static void CatchUp(EditorSession session, Background background)
-    {
-        if (background == Background.預覽到了)
-        {
-            foreach (var layer in session.Document.Descendants()) layer.FxCache.Speed = (15, 0); // 一律畫原寸的，不看機器快慢
-            while (LayerEffectRenderer.RenderProxy(session.Document, session.Document.Bounds, 0)) { }
-        }
-        if (background == Background.算好了) LayerEffectRenderer.RenderAllNow(session.Document);
-    }
-
-    /// <summary>畫面上的紅色剛好就是 <paramref name="places"/>，扣掉被上面擋住的。</summary>
-    private void Shows(EditorSession session, string when, params SKRectI[] places)
-    {
-        var frame = Frame(session);
-        var covered = session.Document.Root.Children.Count > 2;
-        int missing = 0, extra = 0;
-        for (var i = 0; i < frame.Length; i++)
-        {
-            int x = i % FrameStage.Width, y = i / FrameStage.Width;
-            var wanted = false;
-            foreach (var place in places) wanted |= place.Contains(x, y);
-            wanted &= !(covered && Blind.Contains(x, y));
-            var shown = FrameStage.Difference(frame[i], (uint)SKColors.Red) <= 8;
-            if (wanted && !shown) missing++;
-            if (shown && !wanted) extra++;
-        }
-        Assert.True(missing + extra == 0, $"{when}：該有的少了 {missing} 個像素，不該有的多了 {extra} 個");
-    }
-
-    /// <summary>手勢中的一刻；背景剛好在這時追上來（<paramref name="background"/>）的話，追上前後都要對。</summary>
-    private void During(EditorSession session, Background background, string when, SKRectI place)
-    {
-        Shows(session, when, place);
-        if (background == Background.還沒動) return;
-        CatchUp(session, background);
-        Shows(session, $"{when}，{background}", place);
-    }
-
-    /// <summary>放下之後先來預覽、再算好：東西一直在那裡，算好了殘影收掉、外框也回來了。</summary>
-    private void Settles(EditorSession session, params SKRectI[] places)
-    {
-        CatchUp(session, Background.預覽到了);
-        Shows(session, "放下之後預覽先到", places);
-        CatchUp(session, Background.算好了);
-        Shows(session, "放下之後效果算好了", places);
-        Assert.Null(session.Ghost);
-        var frame = _stage.Frame(session, ViewportTransform.Identity);
-        foreach (var place in places)
-            Assert.Equal((uint)SKColors.Black, frame[place.MidY * FrameStage.Width + place.Left - 3]);
-    }
-
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -238,21 +115,41 @@ public sealed class EffectHandoverTests : IDisposable
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void 拖曳物件_過程中與放開後都剛好一份(bool onGroup, bool covered)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public void 拖曳物件_過程中與放開後都剛好一份(bool onGroup, bool covered, bool another = false)
     {
         foreach (var background in Enum.GetValues<Background>())
         {
             using var session = Open(onGroup, covered, element: true);
             var layer = (RasterLayer)session.Document.ActiveLayer!;
+            if (another)
+            {
+                lock (session.Document.SyncRoot) layer.AddElement(Square(Midway, SKColors.Red));
+                LayerEffectRenderer.RenderAllNow(session.Document);
+            }
             session.SelectedElement = (layer.Id, layer.Elements[0].Id);
             Press(session, Center(Home));
-            Assert.NotNull(session.ElementOverlay);
-            During(session, background, "按下", Home);
+            Assert.True(session.ElementOverlay == null == (onGroup && !another), "群組的外框要跟著走，一張覆疊圖帶不動，改成搬整層");
+            At("按下", Home);
             Drag(session, Center(Away));
-            During(session, background, "拖曳中", Away);
+            At("拖曳中", Away);
             Release(session, Center(Away));
-            Shows(session, "剛放開", Away);
-            Settles(session, Away);
+            Shows(session, "剛放開", Places(Away));
+            Settles(session, Places(Away));
+            session.Undo();
+            Assert.Empty(session.History.UndoStack);
+            if (onGroup && another) CatchUp(session, Background.算好了);
+            Settles(session, Places(Home));
+
+            SKRectI[] Places(SKRectI place) => another ? [place, Midway] : [place];
+            void At(string when, SKRectI place)
+            {
+                if (!another) During(session, background, when, place, framed: true);
+                Shows(session, when, Places(place));
+                CatchUp(session, background);
+                Shows(session, $"{when}，{background}", Places(place));
+            }
         }
     }
 
@@ -285,13 +182,13 @@ public sealed class EffectHandoverTests : IDisposable
             SKPoint At(SKRectI place) => new(grab.X + place.Left - Home.Left, grab.Y + place.Top - Home.Top);
 
             Press(session, At(Home));
-            During(session, background, $"{what}：按下", Home);
+            During(session, background, $"{what}：按下", Home, framed: true);
             Drag(session, At(Midway));
-            During(session, background, $"{what}：拖到一半", Midway);
+            During(session, background, $"{what}：拖到一半", Midway, framed: true);
             Drag(session, At(Away));
-            During(session, background, $"{what}：拖到定位", Away);
+            During(session, background, $"{what}：拖到定位", Away, framed: true);
             Release(session, At(Away));
-            During(session, background, $"{what}：剛放開", Away);
+            During(session, background, $"{what}：剛放開", Away, framed: true);
             session.CommitTransform();
             Shows(session, $"{what}：落地", Away);
             Settles(session, Away);
@@ -322,7 +219,7 @@ public sealed class EffectHandoverTests : IDisposable
         transform.Apply(preview: true);
         transform.EndGesture();
         var edge = (int)(from.Left + (Home.Left - from.Left) * 1.5f) - 3; // 外框那一圈的中間
-        Assert.Equal((uint)SKColors.White, Edge());
+        Assert.Equal((uint)SKColors.Black, Edge());
 
         LayerEffectRenderer.RenderLayerNow(doc, first);
         Assert.False(second.FxCache.UpToDate, "前提：另一層還在算");
@@ -333,7 +230,7 @@ public sealed class EffectHandoverTests : IDisposable
         uint Edge() => Frame(session)[Home.MidY * FrameStage.Width + edge];
     }
 
-    /// <summary>只點一下的照舊等整組算好，外框才不會閃一下；按著不放的追不上，跟拖曳一樣逐層畫。</summary>
+    /// <summary>整組一起搬，外框平移過去就是對的：不必等重算，也一幀都不會不見。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -342,20 +239,22 @@ public sealed class EffectHandoverTests : IDisposable
         using var session = Open(onGroup: true, covered: false);
         var layer = (RasterLayer)session.Document.ActiveLayer!;
         if (box) Assert.NotNull(session.BeginTransform());
-        var before = Frame(session);
         var nudge = new CanvasNudgeController();
         nudge.Begin(session, Key.Right, shift: false);
         nudge.Step(session, .016, () => { });
         Assert.Equal(1, layer.Offset.X);
-        FrameStage.Same(before, Frame(session));
+        Shows(session, "點一下", Moved());
+        Framed(session, "點一下", Moved());
 
         nudge.Step(session, .4, () => { });
         Assert.True(layer.Offset.X > 10, "前提：滑行了一段");
         Shows(session, "滑行中", Moved());
+        Framed(session, "滑行中", Moved());
         CatchUp(session, Background.算好了);
         Shows(session, "滑行中，剛好算好", Moved());
         nudge.Step(session, .1, () => { });
         Shows(session, "繼續滑行", Moved());
+        Framed(session, "繼續滑行", Moved());
         nudge.End(Key.Right);
         nudge.Step(session, .016, () => { });
         Assert.Empty(session.DraggedLayers);
@@ -521,18 +420,6 @@ public sealed class EffectHandoverTests : IDisposable
         }
     }
 
-    /// <summary>沿著 y 畫半透明的一劃，畫到一半就停。</summary>
-    private static void Draw(EditorSession session, BrushTool brush, float y, float opacity = .5f)
-    {
-        brush.Settings.Radius = 12;
-        brush.Settings.Opacity = opacity;
-        brush.OnPointerDown(new ToolPointerEvent(new SKPoint(60, y), 1f), session);
-        for (var x = 80; x <= 240; x += 20) brush.OnPointerMove(new ToolPointerEvent(new SKPoint(x, y), 1f), session);
-    }
-
-    private static void Lift(EditorSession session, BrushTool brush, float y) =>
-        brush.OnPointerUp(new ToolPointerEvent(new SKPoint(240, y), 1f), session);
-
     /// <summary>
     /// 半透明的內容最看得出疊了兩份：預覽裡已經有剛放回去的東西，殘影、筆劃還墊著就深一倍。
     /// 預覽是原寸的，跟算好的要一模一樣。
@@ -638,11 +525,11 @@ public sealed class EffectHandoverTests : IDisposable
         using var session = Open(onGroup: true, covered: false, element: true);
         var layer = (RasterLayer)session.Document.ActiveLayer!;
         session.SelectedElement = (layer.Id, layer.Elements[0].Id);
-        var before = _stage.Frame(session, ViewportTransform.Identity);
+        var before = Frame(session);
         Press(session, Center(Home));
-        FrameStage.Same(before, _stage.Frame(session, ViewportTransform.Identity)); // 外框一閃都不閃
+        FrameStage.Same(before, Frame(session)); // 外框一閃都不閃
         Release(session, Center(Home));
-        FrameStage.Same(before, _stage.Frame(session, ViewportTransform.Identity));
+        FrameStage.Same(before, Frame(session));
         Settles(session, Home);
     }
 }

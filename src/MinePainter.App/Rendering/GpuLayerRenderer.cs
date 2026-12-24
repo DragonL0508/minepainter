@@ -102,6 +102,14 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
     private void DrawNestedGroup(SKCanvas canvas, SceneGroup group)
     {
+        if (group.Moving is { } moving)
+        {
+            using var whole = LayerPaint(group);
+            canvas.SaveLayer(whole);
+            DrawPlaced(canvas, moving);
+            canvas.Restore();
+            return;
+        }
         if (group is { Rendered: { } rendered, Proxy: null, Strokes.Count: 0 })
         {
             DrawSurface(canvas, rendered, group.Opacity, group.BlendMode);

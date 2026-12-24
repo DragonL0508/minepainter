@@ -381,14 +381,15 @@ internal sealed class SessionOverlays(EditorSession session)
     /// 一步十幾毫秒），畫面因此永遠落後滑鼠、看起來像「等合成完才跳過去」。
     /// 拆下來之後拖曳期間**一格都不用重合成**，只有這裡與 <see cref="EndLayerDrag"/>
     /// 各失效一次。條件與浮動內容同一套（<see cref="FloatingSelection.CanOverlay"/>），
-    /// 遮色片得每一步跟著搬、也不行 —— 不成立就回傳 false，呼叫端照舊逐格重合成。
+    /// 遮色片得每一步跟著搬、也不行；在有效果的群組裡，整組的外框要包住它，拆不開 —— 不成立就回傳 false，
+    /// 呼叫端照舊逐格重合成。
     /// </summary>
     public bool BeginLayerDrag(params RasterLayer[] layers)
     {
         _dragged = layers;
         lock (Document.SyncRoot)
             foreach (var dragged in layers) DropGhostLocked(dragged); // 殘影不會跟著圖層走
-        if (layers is not [var layer] || MoveTool.HasMaskInAncestry(layer)) return false;
+        if (layers is not [var layer] || MoveTool.HasMaskInAncestry(layer) || GroupMotion.IsInside(layer)) return false;
         if (_layerOverlay != null) return _layerOverlay.Layer == layer;
         Transform?.FinishStamp(); // 下面要拍這一層現在的樣子
 

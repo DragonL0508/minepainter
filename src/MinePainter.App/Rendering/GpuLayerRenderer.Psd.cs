@@ -390,7 +390,8 @@ public sealed unsafe partial class GpuLayerRenderer
         var backdrop = mask != null || custom ? SnapBackdrop(target) : null;
         var isolated = AcquireLike(target);
         if (isolated == null) return false;
-        if (group.Rendered is { } rendered) DrawSurface(isolated.Canvas, rendered);
+        if (group.Moving is { } moving) DrawPlaced(isolated.Canvas, moving);
+        else if (group.Rendered is { } rendered) DrawSurface(isolated.Canvas, rendered);
         else if (group.Strokes.Count == 0 && !DrawPsdChildren(isolated, group)) return false;
         DrawGroupPreview(isolated.Canvas, group);
         if (group.Strokes.Count > 0 && !DrawPsdUnderStrokes(isolated, group)) return false;

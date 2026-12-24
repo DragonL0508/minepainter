@@ -292,10 +292,6 @@ public sealed partial class TransformSession
     /// 這個節點現在的樣子由覆疊代表。透視／彎曲中的文字拍不成快照，沒有東西頂著，
     /// 舊效果一關，放開的瞬間外框就會整個消失一下。
     /// </summary>
-    private bool IsOverlaid(LayerNode node) => _overlay is { } overlay && node switch
-    {
-        RasterLayer raster => overlay.ItemOf(raster) != null,
-        GroupLayer group => overlay.IsInside(group),
-        _ => false,
-    };
+    private bool IsOverlaid(LayerNode node) => _overlay is { } overlay &&
+        (overlay.ItemOf(node) != null || (node is GroupLayer group && overlay.IsInside(group)));
 }

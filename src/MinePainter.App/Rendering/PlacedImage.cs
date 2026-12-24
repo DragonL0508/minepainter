@@ -18,8 +18,8 @@ internal readonly record struct PlacedImage(SKImage Image, SKRect Target, SKMatr
         Of(floating.Pixels, floating.TargetRect, default, 0, quality);
 
     /// <summary>變形手勢的一項。矩陣是逐項的：像素與物件快照的基準時間不同（見 TransformSession.GestureOverlay.Items）。</summary>
-    public static PlacedImage Of(TransformSession.GestureItem item, WarpMesh? warp) => new(item.Image,
-        SKRect.Create(item.SrcBounds.Left, item.SrcBounds.Top, item.Image.Width, item.Image.Height),
+    public static PlacedImage Of(TransformSession.GestureItem item, WarpMesh? warp) => new(item.Image!,
+        SKRect.Create(item.SrcBounds.Left, item.SrcBounds.Top, item.Image!.Width, item.Image.Height),
         item.Matrix, warp, SKFilterQuality.Low, true);
 
     /// <summary>手勢中的文字物件：一張快照跟著滑鼠走／轉／縮（原件已隱藏）。</summary>

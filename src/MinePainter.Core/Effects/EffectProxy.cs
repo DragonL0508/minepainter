@@ -15,6 +15,9 @@ namespace MinePainter.Core.Effects;
 public sealed record EffectProxy(
     TileSurface Surface, int Level, SKRectI Window, IReadOnlyList<LayerEffect> Stack, int Edits)
 {
+    /// <summary>來源是幾點讀的（Environment.TickCount64）。</summary>
+    internal long TakenAt { get; } = Environment.TickCount64;
+
     /// <summary>群組才有：這一張的來源。拖滑桿時組裡沒有變，下一張接著用。</summary>
     internal GroupSource? Source { get; init; }
 }
