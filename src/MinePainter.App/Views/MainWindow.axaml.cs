@@ -589,6 +589,7 @@ public partial class MainWindow : Window
         }
 
         _toolsContent.SetActive(key);
+        UpdateVariantSwitcher(key);
         ActiveToolLabel.Text = key == "line" ? "直線" : session.ActiveTool.Name;
         UpdateToolOptions(key);
         if (changed) Toasts.Show($"工具：{session.ActiveTool.Name}");

@@ -7,40 +7,53 @@ using Material.Icons.Avalonia;
 
 namespace MinePainter.App.Views;
 
+/// <summary>一格工具裡的一種：同一格的變體共用面板上的一顆鈕，在上方工具列切換。</summary>
+internal sealed record ToolVariant(string Key, MaterialIconKind Icon, string Tip);
+
 /// <summary>paint.net 式直條工具面板：雙欄 icon-only 按鈕。</summary>
 public sealed class ToolsPanelContent : UserControl
 {
     /// <summary>
-    /// 工具依用途分組（組間畫一條分隔線），每組內成對排在同一列（面板是雙欄）：
-    /// 選取與移動 → 手繪 → 填色取色 → 形狀與物件。
-    /// 鋼筆排在移動旁邊（第一組的第六格）：它畫出來的路徑 Enter 就變成選取範圍，
-    /// 用途比較靠選取那一組，也剛好把第一組原本空著的格子補滿。
+    /// 分組（組間畫一條分隔線）→ 一格 → 這一格的變體。面板是雙欄，每組內成對排：
+    /// 移動與選取 → 畫與擦、填色取色 → 物件（形狀、文字、路徑）。
+    ///
+    /// 做同一件事的工具併成一格（使用者 2026-12-24：面板太亂）：矩形／橢圓／套索／魔術棒都是「選取」，
+    /// 筆刷／鉛筆、橡皮擦／去背筆、形狀／直線、鋼筆／節點同理。一格只佔一顆鈕，圖示是上次用的那一種；
+    /// 變體在工具選項列最前面切換（形狀用它自己的下拉），快捷鍵照舊各自直達。
     /// </summary>
-    private static readonly (string Key, MaterialIconKind Icon, string Tip)[][] Groups =
+    private static readonly ToolVariant[][][] Groups =
     [
         [
-            ("rectselect", MaterialIconKind.Select, "矩形選取 (S)：Shift 加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
-            ("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖出外接矩形；Shift 加選、Alt（或 Ctrl）減選"),
-            ("lasso", MaterialIconKind.Lasso, "套索選取 (L)：Shift 加選、Alt（或 Ctrl）減選"),
-            ("wand", MaterialIconKind.AutoFix, "魔術棒 (W)：Shift 加選、Alt（或 Ctrl）減選"),
-            ("move", MaterialIconKind.CursorMove, "移動 (M)"),
-            ("pen", MaterialIconKind.VectorBezier, "鋼筆 (P)：點一下加角點、按住拖曳拉出曲線、點回起點封閉；Enter 轉為選取、Backspace 退一點、Esc 清除"),
+            [new("move", MaterialIconKind.CursorMove, "移動 (M)")],
+            [
+                new("rectselect", MaterialIconKind.Select, "矩形選取 (S)：Shift 加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
+                new("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖出外接矩形；Shift 加選、Alt（或 Ctrl）減選"),
+                new("lasso", MaterialIconKind.Lasso, "套索選取 (L)：Shift 加選、Alt（或 Ctrl）減選"),
+                new("wand", MaterialIconKind.MagicStaff, "魔術棒 (W)：Shift 加選、Alt（或 Ctrl）減選"),
+            ],
         ],
         [
-            ("brush", MaterialIconKind.Brush, "筆刷 (B)：柔邊、抗鋸齒；按住 Alt＝暫時變成橡皮擦"),
-            ("pencil", MaterialIconKind.Pencil, "鉛筆 (N)：硬邊、無抗鋸齒的方形筆尖（像素繪圖）；按住 Alt＝暫時變成橡皮擦"),
-            ("eraser", MaterialIconKind.Eraser, "橡皮擦 (E)：按住 Alt＝反向，刷回擦除／AI 去背之前的樣子"),
-            ("bgeraser", MaterialIconKind.EraserVariant, "去背筆 (Shift+E)：擦掉與筆刷中心相近的顏色，物件留下；按住 Alt＝刷回擦除／AI 去背之前的樣子"),
+            [
+                new("brush", MaterialIconKind.Brush, "筆刷 (B)：柔邊、抗鋸齒；按住 Alt＝暫時變成橡皮擦"),
+                new("pencil", MaterialIconKind.Pencil, "鉛筆 (N)：硬邊、無抗鋸齒的方形筆尖（像素繪圖）；按住 Alt＝暫時變成橡皮擦"),
+            ],
+            [
+                new("eraser", MaterialIconKind.Eraser, "橡皮擦 (E)：按住 Alt＝反向，刷回擦除／AI 去背之前的樣子"),
+                new("bgeraser", MaterialIconKind.EraserVariant, "去背筆 (Shift+E)：擦掉與筆刷中心相近的顏色，物件留下；按住 Alt＝刷回擦除／AI 去背之前的樣子"),
+            ],
+            [new("fill", MaterialIconKind.FormatColorFill, "油漆桶 (F)")],
+            [new("eyedropper", MaterialIconKind.Eyedropper, "滴管 (I)")],
         ],
         [
-            ("fill", MaterialIconKind.FormatColorFill, "油漆桶 (F)"),
-            ("eyedropper", MaterialIconKind.Eyedropper, "滴管 (I)"),
-        ],
-        [
-            ("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓"),
-            ("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
-            ("text", MaterialIconKind.FormatText, "文字 (T)"),
-            ("node", MaterialIconKind.VectorPoint, "節點 (A)：拉輪廓的錨點改字形（先「圖層 → 文字轉為路徑」）；點選或框選錨點再拖曳，Shift 加選／鎖水平垂直，拖把手調曲線"),
+            [
+                new("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓／三角形"),
+                new("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
+            ],
+            [new("text", MaterialIconKind.FormatText, "文字 (T)")],
+            [
+                new("pen", MaterialIconKind.VectorBezier, "鋼筆 (P)：點一下加角點、按住拖曳拉出曲線、點回起點封閉；Enter 轉為選取、Backspace 退一點、Esc 清除"),
+                new("node", MaterialIconKind.VectorPoint, "節點 (A)：拉輪廓的錨點改字形（先「圖層 → 文字轉為路徑」）；點選或框選錨點再拖曳，Shift 加選／鎖水平垂直，拖把手調曲線"),
+            ],
         ],
     ];
 
@@ -48,15 +61,33 @@ public sealed class ToolsPanelContent : UserControl
     /// 不常用的工具：收在面板最下面那條箭頭底下，預設收起來（開關記在 AppSettings.ShowExtraTools）。
     /// 快捷鍵照常能用 —— 切到這裡的工具時會自動展開，不然面板上看不到目前是哪個工具。
     /// </summary>
-    private static readonly (string Key, MaterialIconKind Icon, string Tip)[] Extras =
+    private static readonly ToolVariant[][] Extras =
     [
-        ("skinhead", MaterialIconKind.Minecraft, "玩家頭像：拖出正方形、輸入 Minecraft ID，把那位玩家的臉與 ID 放進新圖層"),
+        [new("skinhead", MaterialIconKind.Minecraft, "玩家頭像：拖出正方形、輸入 Minecraft ID，把那位玩家的臉與 ID 放進新圖層")],
     ];
+
+    /// <summary>這個工具所在那一格的全部變體（同一格永遠回同一個陣列）；不在面板上的回空的。</summary>
+    internal static IReadOnlyList<ToolVariant> VariantsOf(string key) =>
+        Groups.SelectMany(g => g).Concat(Extras).FirstOrDefault(slot => slot.Any(v => v.Key == key)) ?? [];
+
+    /// <summary>面板上的一顆鈕＝一格工具；Current 是上次用的那一種，點這顆鈕就回到它。</summary>
+    private sealed class Slot(ToolVariant[] variants)
+    {
+        public readonly ToolVariant[] Variants = variants;
+        public ToolVariant Current = variants[0];
+        public readonly MaterialIcon Icon = new()
+        {
+            Kind = variants[0].Icon, Width = 18, Height = 18,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        public ToggleButton Button = null!;
+        public Border Highlight = null!;
+    }
 
     private const double HighlightOpacity = 0.45;
 
-    private readonly Dictionary<string, ToggleButton> _buttons = new();
-    private readonly Dictionary<string, Border> _highlights = new();
+    private readonly List<Slot> _slots = [];
     private readonly UniformGrid _extraGrid = new() { Columns = 2 };
     private readonly MaterialIcon _extraArrow = new() { Width = 14, Height = 14 };
     private readonly Button _extraToggle;
@@ -73,11 +104,11 @@ public sealed class ToolsPanelContent : UserControl
         {
             if (g > 0) stack.Children.Add(Separator());
             var grid = new UniformGrid { Columns = 2 };
-            foreach (var (key, icon, tip) in Groups[g]) grid.Children.Add(BuildButton(key, icon, tip));
+            foreach (var variants in Groups[g]) grid.Children.Add(BuildButton(variants));
             stack.Children.Add(grid);
         }
 
-        foreach (var (key, icon, tip) in Extras) _extraGrid.Children.Add(BuildButton(key, icon, tip));
+        foreach (var variants in Extras) _extraGrid.Children.Add(BuildButton(variants));
         _extraToggle = new Button
         {
             Content = _extraArrow,
@@ -117,8 +148,9 @@ public sealed class ToolsPanelContent : UserControl
     }
 
     /// <summary>一顆工具鈕（icon-only；選中底色交給指示器）。</summary>
-    private ToggleButton BuildButton(string key, MaterialIconKind icon, string tip)
+    private ToggleButton BuildButton(ToolVariant[] variants)
     {
+        var slot = new Slot(variants);
         // 選中的高亮：每顆按鈕自己墊一塊主題色，切換工具時舊的淡出、新的淡入（不滑動）
         var highlight = new Border
         {
@@ -133,7 +165,7 @@ public sealed class ToolsPanelContent : UserControl
                 },
             ],
         };
-        _highlights[key] = highlight;
+        slot.Highlight = highlight;
         var button = new ToggleButton
         {
             Content = new Panel
@@ -141,12 +173,7 @@ public sealed class ToolsPanelContent : UserControl
                 Children =
                 {
                     highlight,
-                    new MaterialIcon
-                    {
-                        Kind = icon, Width = 18, Height = 18,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
+                    slot.Icon,
                 },
             },
             Width = 34,
@@ -156,7 +183,8 @@ public sealed class ToolsPanelContent : UserControl
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
         };
-        ToolTip.SetTip(button, tip);
+        slot.Button = button;
+        ToolTip.SetTip(button, TipOf(slot));
         // 按鈕自己的選中底色在 Animations.axaml 設成透明（.tool）：高亮只由上面那塊負責
         button.Classes.Add("tool");
 
@@ -171,21 +199,40 @@ public sealed class ToolsPanelContent : UserControl
                 _suppress = false;
                 return;
             }
-            ToolSelected?.Invoke(key);
+            ToolSelected?.Invoke(slot.Current.Key);
         };
-        _buttons[key] = button;
+        _slots.Add(slot);
         return button;
     }
+
+    /// <summary>提示＝目前這一種的說明；同一格還有別種時列出名字，免得以為那些工具不見了。</summary>
+    private static string TipOf(Slot slot)
+    {
+        if (slot.Variants.Length == 1) return slot.Current.Tip;
+        var others = slot.Variants.Where(v => v != slot.Current).Select(v => v.Tip.Split('：')[0]);
+        return $"{slot.Current.Tip}\n\n這一格還有：{string.Join("、", others)}（在上方工具列切換）";
+    }
+
+    /// <summary>這個工具所在的那顆鈕（測試用）。</summary>
+    internal ToggleButton? ButtonFor(string key) =>
+        _slots.FirstOrDefault(s => s.Variants.Any(v => v.Key == key))?.Button;
 
     public void SetActive(string key)
     {
         _suppress = true;
-        foreach (var (k, b) in _buttons)
+        foreach (var slot in _slots)
         {
-            b.IsChecked = k == key;
-            _highlights[k].Opacity = k == key ? HighlightOpacity : 0;
+            var variant = Array.Find(slot.Variants, v => v.Key == key);
+            if (variant != null && variant != slot.Current)
+            {
+                slot.Current = variant;
+                slot.Icon.Kind = variant.Icon;
+                ToolTip.SetTip(slot.Button, TipOf(slot));
+            }
+            slot.Button.IsChecked = variant != null;
+            slot.Highlight.Opacity = variant != null ? HighlightOpacity : 0;
         }
         _suppress = false;
-        if (!_extraGrid.IsVisible && Extras.Any(e => e.Key == key)) SetExtrasVisible(true, save: false);
+        if (!_extraGrid.IsVisible && Extras.Any(e => e.Any(v => v.Key == key))) SetExtrasVisible(true, save: false);
     }
 }

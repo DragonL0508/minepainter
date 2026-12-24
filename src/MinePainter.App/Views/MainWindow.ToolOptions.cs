@@ -94,6 +94,40 @@ public partial class MainWindow
         bg.ProtectForeground = ProtectFgCheck.IsChecked == true;
     }
 
+    /// <summary>
+    /// 同一格工具的變體鈕（工具選項列最前面）：面板上一格只有一顆鈕，換哪一種在這裡點。
+    /// 形狀那一格不出這排 —— 它的種類本來就由「形狀」下拉決定（下拉是唯一真相來源）。
+    /// </summary>
+    private void UpdateVariantSwitcher(string key)
+    {
+        var variants = ToolsPanelContent.VariantsOf(key);
+        var show = variants.Count > 1 && key is not ("shape" or "line");
+        if (show && !ReferenceEquals(VariantGroup.Tag, variants))
+        {
+            VariantGroup.Tag = variants;
+            VariantGroup.Children.Clear();
+            foreach (var variant in variants)
+            {
+                var button = new ToggleButton
+                {
+                    Tag = variant.Key,
+                    Width = 28, Height = 24, Padding = new Thickness(0),
+                    HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    Content = new MaterialIcon { Kind = variant.Icon, Width = 16, Height = 16 },
+                };
+                ToolTip.SetTip(button, variant.Tip);
+                button.Click += (_, _) => SelectTool(variant.Key); // 點已選中的會先被取消勾選，SelectTool 再勾回來
+                VariantGroup.Children.Add(button);
+            }
+        }
+        foreach (var child in VariantGroup.Children)
+        {
+            if (child is ToggleButton toggle) toggle.IsChecked = (string?)toggle.Tag == key;
+        }
+        Motion.Reveal(VariantGroup, show);
+    }
+
     private void ApplyShapeOptions()
     {
         var session = Canvas.Session;

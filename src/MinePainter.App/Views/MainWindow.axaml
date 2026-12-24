@@ -307,6 +307,9 @@
                    VerticalAlignment="Center" MinWidth="52" />
         <Separator Width="1" Height="24" Background="{x:Static app:AppTheme.SeparatorBrush}" />
 
+        <!-- 同一格工具的變體（矩形／橢圓／套索／魔術棒…）：鈕由 UpdateVariantSwitcher 依目前工具建 -->
+        <StackPanel x:Name="VariantGroup" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center" IsVisible="False" />
+
         <StackPanel x:Name="SizeGroup" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
           <TextBlock Text="大小：" FontSize="12" VerticalAlignment="Center" />
           <controls:NumberBox x:Name="SizeBox" Minimum="1" Maximum="2000" AdaptiveStep="True" Width="64"

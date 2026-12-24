@@ -17,4 +17,32 @@ public class ToolsPanelTests
         Assert.True(panel.ExtrasVisible);
         Assert.True(before == Services.AppSettings.Instance.ShowExtraTools, "一般工具不該動到展開狀態");
     }
+
+    /// <summary>併格之後每個有快捷鍵的工具都還在面板上找得到那一格（不然切過去面板上沒有高亮）。</summary>
+    [AvaloniaFact]
+    public void 每個工具都有自己的一格()
+    {
+        var panel = new ToolsPanelContent();
+        foreach (var key in new[] { "brush", "pencil", "eraser", "bgeraser", "eyedropper", "move", "rectselect", "ellipseselect", "lasso", "wand", "fill", "text", "shape", "line", "pen", "node", "skinhead" })
+        {
+            Assert.Contains(ToolsPanelContent.VariantsOf(key), v => v.Key == key);
+            Assert.NotNull(panel.ButtonFor(key));
+        }
+        Assert.Same(panel.ButtonFor("rectselect"), panel.ButtonFor("wand"));
+        Assert.Same(panel.ButtonFor("pen"), panel.ButtonFor("node"));
+    }
+
+    /// <summary>一格只有一顆鈕：點它要回到這一格上次用的那一種，不是每次都跳回第一種。</summary>
+    [AvaloniaFact]
+    public void 點一格_回到上次用的那一種()
+    {
+        var panel = new ToolsPanelContent();
+        string? selected = null;
+        panel.ToolSelected += key => selected = key;
+
+        panel.SetActive("lasso");
+        panel.SetActive("brush");
+        panel.ButtonFor("rectselect")!.IsChecked = true;
+        Assert.Equal("lasso", selected);
+    }
 }
