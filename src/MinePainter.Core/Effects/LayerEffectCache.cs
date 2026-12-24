@@ -312,10 +312,13 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary>
     /// 剛放回圖層的東西，算好的那份裡還沒有，也沒有覆疊頂著：算好之前先看沒套效果的像素，
     /// 寧可少一圈外框，也不要整塊不見。在 Document.SyncRoot 內呼叫。
+    /// 只是換了堆疊的話內容都在，不能關：堆疊改回去就沒有東西記著還要算，從此沒有人再打開它。
     /// </summary>
     public void ShowPlain()
     {
-        if (!UpToDate) Rendered = false;
+        lock (_gate)
+            if (!PixelsDirtyLocked && _running is null or { TakenAll: false, Taken.IsEmpty: true }) return;
+        Rendered = false;
     }
 
     /// <summary>

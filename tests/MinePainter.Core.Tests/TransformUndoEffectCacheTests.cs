@@ -100,6 +100,35 @@ public class TransformUndoEffectCacheTests
         session.Dispose();
     }
 
+    /// <summary>
+    /// 內容從頭到尾沒變過，算好的那份一直是對的。關掉它的話沒有人會再算一次：
+    /// 效果從此不見，之後烙印更會清掉效果、像素裡卻什麼都沒有。
+    /// </summary>
+    [Fact]
+    public void 換了效果還沒算好就點一下把手_復原之後原本那份還在()
+    {
+        var (session, layer) = NewTransparentSession();
+        using var closing = session;
+        session.Compositor.StopRendering();
+        FillSquare(layer, new SKRectI(90, 90, 150, 150), SKColors.Red);
+        var outline = LayerEffect.Create(new ObjectOutlineEffect { Width = 8, Color = SKColors.Black });
+        Restack(outline);
+        LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+
+        Restack(outline, LayerEffect.Create(new ObjectGlowEffect()));
+        var transform = session.BeginTransform()!;
+        transform.BeginGesturePreview(live: true);
+        transform.EndGesture();
+        Assert.True(layer.EffectsRendered, "按一下把手，舊的效果就閃掉了");
+        Restack(outline);
+        Assert.True(layer.FxCache.UpToDate);
+
+        void Restack(params LayerEffect[] effects)
+        {
+            lock (session.Document.SyncRoot) layer.SetEffects(effects);
+        }
+    }
+
     private static ToolPointerEvent At(float x, float y, ToolModifiers m = ToolModifiers.None) => new(new SKPoint(x, y), 1f, m);
 
     /// <summary>照畫面上的操作走：移動工具抓角亂拉、拖著走，不落地直接 Ctrl+Z；背景合成器照常在跑。</summary>
