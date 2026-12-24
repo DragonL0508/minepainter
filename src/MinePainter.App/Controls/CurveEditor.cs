@@ -24,10 +24,13 @@ public sealed class CurveEditor : Control
 
     public long[]? Histogram { get; set; }
 
-    /// <summary>目前的控制點（每通道一組）。</summary>
+    /// <summary>
+    /// 目前的控制點（每通道一組）。給出去的是複本：調整參數是不可變的，這裡拖點卻是就地改 ——
+    /// 給原件的話，拿到的人手上那份也跟著變，新舊一比永遠「一樣」，畫面就不更新。
+    /// </summary>
     public IReadOnlyList<IReadOnlyList<(float X, float Y)>> Curves
     {
-        get => _curves;
+        get => _curves.Select(c => c.ToArray()).ToArray();
         set
         {
             _curves = value.Select(c => c.OrderBy(p => p.X).ToList()).ToList();

@@ -43,7 +43,7 @@ public sealed class GroupLayer : LayerNode, IDisposable
         child.Parent = this;
         child.AttachToDocument(Document);
         Cache.MarkAllDirty();
-        child.InvalidateAll();
+        child.InvalidateAppearance(); // 換了位置，內容沒變（新圖層的效果快取本來就是髒的）
     }
 
     public void Add(LayerNode child) => Insert(_children.Count, child);
@@ -59,7 +59,7 @@ public sealed class GroupLayer : LayerNode, IDisposable
     {
         var child = _children[index];
         Cache.MarkAllDirty();
-        child.InvalidateAll();   // 先失效（此時還在樹上，祖先快取會被標髒）
+        child.InvalidateAppearance(); // 先失效（此時還在樹上，祖先快取會被標髒）
         _children.RemoveAt(index);
         child.Parent = null;
         child.AttachToDocument(null);

@@ -337,7 +337,7 @@ public sealed class LayerPropertiesWindow : Window
             {
                 _node.Opacity = (float)(value / 100);
             }
-            _node.InvalidateAll();
+            _node.InvalidateAppearance();
         };
         _opacityBar.DragCompleted += value =>
         {
@@ -350,8 +350,8 @@ public sealed class LayerPropertiesWindow : Window
 
             var node = _node;
             _session.History.Push(new ActionHistoryEntry("圖層不透明度", _session.Document.Bounds,
-                undo: _ => { node.Opacity = start; node.InvalidateAll(); },
-                redo: _ => { node.Opacity = final; node.InvalidateAll(); }));
+                undo: _ => { node.Opacity = start; node.InvalidateAppearance(); },
+                redo: _ => { node.Opacity = final; node.InvalidateAppearance(); }));
             StateChanged?.Invoke();
         };
     }
@@ -387,10 +387,10 @@ public sealed class LayerPropertiesWindow : Window
         if (EqualityComparer<T>.Default.Equals(before, after)) return;
         var doc = _session.Document;
         var node = _node;
-        lock (doc.SyncRoot) { apply(after); node.InvalidateAll(); }
+        lock (doc.SyncRoot) { apply(after); node.InvalidateAppearance(); }
         _session.History.Push(new ActionHistoryEntry(label, doc.Bounds,
-            undo: _ => { apply(before); node.InvalidateAll(); },
-            redo: _ => { apply(after); node.InvalidateAll(); }));
+            undo: _ => { apply(before); node.InvalidateAppearance(); },
+            redo: _ => { apply(after); node.InvalidateAppearance(); }));
         StateChanged?.Invoke();
     }
 
@@ -410,7 +410,7 @@ public sealed class LayerPropertiesWindow : Window
         lock (_session.Document.SyncRoot)
         {
             _node.Mask = update(_node.Mask);
-            _node.InvalidateAll();
+            _node.InvalidateAppearance();
         }
     }
 

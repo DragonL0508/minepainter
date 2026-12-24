@@ -302,11 +302,11 @@ public static partial class LayerCommands
         {
             node.Opacity = value;
         }
-        node.InvalidateAll();
+        node.InvalidateAppearance();
 
         history.Push(new ActionHistoryEntry("圖層不透明度", doc.Bounds,
-            undo: _ => { node.Opacity = old; node.InvalidateAll(); },
-            redo: _ => { node.Opacity = value; node.InvalidateAll(); }));
+            undo: _ => { node.Opacity = old; node.InvalidateAppearance(); },
+            redo: _ => { node.Opacity = value; node.InvalidateAppearance(); }));
     }
 
     public static void SetVisible(Document doc, HistoryManager history, LayerNode node, bool value)
@@ -317,11 +317,11 @@ public static partial class LayerCommands
         {
             node.IsVisible = value;
         }
-        node.InvalidateAll();
+        node.InvalidateAppearance();
 
         history.Push(new ActionHistoryEntry(value ? "顯示圖層" : "隱藏圖層", doc.Bounds,
-            undo: _ => { node.IsVisible = !value; node.InvalidateAll(); },
-            redo: _ => { node.IsVisible = value; node.InvalidateAll(); }));
+            undo: _ => { node.IsVisible = !value; node.InvalidateAppearance(); },
+            redo: _ => { node.IsVisible = value; node.InvalidateAppearance(); }));
     }
 
     public static void SetBlendMode(Document doc, HistoryManager history, LayerNode node, BlendMode value)
@@ -333,11 +333,11 @@ public static partial class LayerCommands
         {
             node.BlendMode = value;
         }
-        node.InvalidateAll();
+        node.InvalidateAppearance();
 
         history.Push(new ActionHistoryEntry("混合模式", doc.Bounds,
-            undo: _ => { node.BlendMode = old; node.InvalidateAll(); },
-            redo: _ => { node.BlendMode = value; node.InvalidateAll(); }));
+            undo: _ => { node.BlendMode = old; node.InvalidateAppearance(); },
+            redo: _ => { node.BlendMode = value; node.InvalidateAppearance(); }));
     }
 
     /// <summary>換調整圖層參數（值已由 UI 即時套用時，用 pushOnly: true 只補 entry）。</summary>

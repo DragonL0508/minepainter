@@ -61,11 +61,15 @@ public abstract class LayerNode
     /// <summary>效果快取此刻是否代表這個節點的畫面。</summary>
     public bool EffectsRendered => HasActiveEffects && FxCache.Rendered;
 
-    /// <summary>換整份效果清單（在 Document.SyncRoot 內），整個節點重算。</summary>
+    /// <summary>
+    /// 換整份效果清單（在 Document.SyncRoot 內），整個節點重算。參數跟原本一模一樣就不重算：
+    /// 拉滑桿時同一個值會來好幾次，預覽收尾時還會再設一次，每次都把算到一半的作廢就永遠算不完。
+    /// </summary>
     public void SetEffects(IReadOnlyList<LayerEffect> effects)
     {
+        var same = _effects.SequenceEqual(effects);
         _effects = effects;
-        InvalidateEffects();
+        if (!same) InvalidateEffects();
     }
 
     /// <summary>
@@ -121,11 +125,21 @@ public abstract class LayerNode
         Document?.NotifyChanged(docRect);
     }
 
-    /// <summary>通知整個節點範圍失效（例如可見性/混合模式改變）。</summary>
+    /// <summary>整個節點的內容都變了（像素整片換過）：效果堆疊也要重算。</summary>
     public void InvalidateAll()
     {
         var doc = Document;
-        if (doc != null) Invalidate(new SKRectI(0, 0, doc.Width, doc.Height));
+        if (doc != null) Invalidate(doc.Bounds);
+    }
+
+    /// <summary>
+    /// 疊上去的方式變了（不透明度、混合模式、顯示、遮色片、換位置），自己的內容沒變：效果堆疊吃的是內容，
+    /// 不必重算。用 <see cref="InvalidateAll"/> 的話，拖一下不透明度整層外框就重算一次。
+    /// </summary>
+    public void InvalidateAppearance()
+    {
+        var doc = Document;
+        if (doc != null) InvalidateComposite(doc.Bounds);
     }
 
     internal virtual void AttachToDocument(Document? doc) => Document = doc;
