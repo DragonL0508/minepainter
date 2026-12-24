@@ -136,7 +136,7 @@ public sealed record MedianEffect : IEffect
     public void Render(EffectContext ctx)
     {
         var pct = Math.Clamp(Percentile, 0, 100);
-        LocalHistogram.Run(ctx, Math.Min(Radius, 100), (hb, hg, hr, ha, count, _) => Pack(
+        LocalHistogram.Run(ctx, Math.Min(Radius, (int)(100 * ctx.Scale)), (hb, hg, hr, ha, count, _) => Pack(
             LocalHistogram.Percentile(hb, count, pct),
             LocalHistogram.Percentile(hg, count, pct),
             LocalHistogram.Percentile(hr, count, pct),
@@ -166,7 +166,7 @@ public sealed record ReduceNoiseEffect : IEffect
     public void Render(EffectContext ctx)
     {
         var strength = Math.Clamp(Strength, 0f, 1f);
-        LocalHistogram.Run(ctx, Math.Min(Radius, 100), (hb, hg, hr, ha, count, center) =>
+        LocalHistogram.Run(ctx, Math.Min(Radius, (int)(100 * ctx.Scale)), (hb, hg, hr, ha, count, center) =>
         {
             var mb = LocalHistogram.Percentile(hb, count, 50);
             var mg = LocalHistogram.Percentile(hg, count, 50);

@@ -566,6 +566,7 @@ internal sealed class LayerEffectStackEditor
 
     private async void AddToStack(LayerNode layer, IEffect effect, bool showDialog)
     {
+        _session.CommitPendingEdits(); // 變形框還沒落地的話，它的覆疊頂著畫面，整個對話框期間都看不到預覽
         var entry = LayerEffect.CreateFor(layer, _session.Document.Bounds, effect, _session.Selection, _session.Foreground);
         if (!showDialog)
         {

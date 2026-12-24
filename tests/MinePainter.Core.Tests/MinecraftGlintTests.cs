@@ -104,7 +104,7 @@ public class MinecraftGlintTests
         var source = Enumerable.Repeat(Pack(90, 90, 90, 255), 96 * 64).ToArray();
         var full = new EffectContext(new SKRectI(-32, -16, 64, 48), new SKRectI(-32, -16, 64, 48), source, new SKSizeI(96, 64));
         effect.Render(full);
-        var part = new EffectContext(new SKRectI(-10, 5, 24, 30), full.SrcRect, source, full.DocSize);
+        var part = new EffectContext(new SKRectI(-10, 5, 24, 30), full.SrcRect, source, full.Canvas.Size);
         effect.Render(part);
         for (var y = 0; y < part.Height; y++)
         for (var x = 0; x < part.Width; x++)

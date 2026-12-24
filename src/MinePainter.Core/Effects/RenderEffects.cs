@@ -38,8 +38,8 @@ public sealed record CloudsEffect : IEffect
         var seed = (uint)(Seed * 2654435u + 3);
         var c1 = FromColor(ctx.PrimaryColor);
         var c2 = Secondary switch { 1 => FromColor(SKColors.Black), 2 => 0u, _ => FromColor(SKColors.White) };
-        var ox = ctx.Region.Left;
-        var oy = ctx.Region.Top;
+        var ox = ctx.Region.Left - ctx.PatternOrigin.X;
+        var oy = ctx.Region.Top - ctx.PatternOrigin.Y;
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)

@@ -149,9 +149,9 @@ internal sealed class SessionOverlays(EditorSession session)
             image = ImageFrom(cached ?? LayerEffectRenderer.RenderElementPreview(layer, element, out _), bounds);
         }
 
-        // 太大時（見 OverlayScale）降解析度、也不跑效果堆疊：整張當一張貼圖畫不出來，
+        // 太大時（見 OverlayScale）降解析度，效果只補上調色：整張當一張貼圖畫不出來，
         // 低解析度的預覽總比手勢中整個物件消失好。
-        image ??= RenderElementOnly(element, bounds, scale);
+        image ??= RenderElementOnly(layer, element, bounds, scale);
         if (image == null) return;
 
         _elementOverlay = new ElementDragOverlay(layer, element.Id, image, bounds);
@@ -181,8 +181,8 @@ internal sealed class SessionOverlays(EditorSession session)
         return Math.Min(1f, scale);
     }
 
-    /// <summary>只畫物件本身（不跑效果堆疊）到指定範圍；太大時縮小解析度。</summary>
-    private static SKImage? RenderElementOnly(Vectors.VectorElement element, SKRectI bounds, float scale = 1f)
+    /// <summary>只畫物件本身（效果堆疊裡只套調色）到指定範圍；太大時縮小解析度。</summary>
+    private static SKImage? RenderElementOnly(RasterLayer layer, Vectors.VectorElement element, SKRectI bounds, float scale)
     {
         var w = Math.Max(1, (int)MathF.Ceiling(bounds.Width * scale));
         var h = Math.Max(1, (int)MathF.Ceiling(bounds.Height * scale));
@@ -193,7 +193,11 @@ internal sealed class SessionOverlays(EditorSession session)
         canvas.Clear(SKColors.Transparent);
         if (scale != 1f) canvas.Scale(scale);
         canvas.Translate(-bounds.Left, -bounds.Top);
+        using var colors = LayerColors.FilterOf(layer.Effects);
+        using var paint = new SKPaint { ColorFilter = colors };
+        canvas.SaveLayer(paint);
         element.Render(canvas);
+        canvas.Restore();
         canvas.Flush();
         return surface.Snapshot();
     }

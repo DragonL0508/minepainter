@@ -33,7 +33,15 @@ public sealed class EffectContext
     /// <summary>結果寫在這裡。沒有清零（整層相片一塊 144 MB，清零就要幾十毫秒）：每個像素都要寫到，透明也要寫 0。</summary>
     public uint[] Dst { get; }
 
-    public SKSizeI DocSize { get; }
+    /// <summary>畫布的範圍，與 <see cref="Region"/> 同一套座標：圖層搬動過、裁切過的話，左上角就不是 (0,0)。</summary>
+    public SKRectI Canvas { get; init; }
+
+    /// <summary>
+    /// 雜訊圖樣從哪裡長出來，與 <see cref="Region"/> 同一套座標：釘在圖層上；整層就是一個物件時釘在物件上，
+    /// 文字搬走圖樣才會跟著走。不能從「算的那一塊」的角落長出來：只補一小塊時會跟旁邊接不起來。
+    /// </summary>
+    public SKPoint PatternOrigin { get; init; }
+
     public SKColor PrimaryColor { get; init; } = SKColors.Black;
     public CancellationToken Cancellation { get; init; }
 
@@ -86,7 +94,7 @@ public sealed class EffectContext
         SrcRect = srcRect;
         Src = src;
         Dst = ScratchArrays.Rent<uint>(Math.Max(0, region.Width * region.Height));
-        DocSize = docSize;
+        Canvas = SKRectI.Create(docSize.Width, docSize.Height);
     }
 
     /// <summary>測試／獨立使用：來源即目標（無 margin）。</summary>

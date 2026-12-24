@@ -24,6 +24,7 @@ public sealed partial class LargeImagePerf
         Scene(() => DialogSlider("對話框拖「高斯模糊」半徑", i => new GaussianBlurEffect { Radius = 3 + i % 40 }));
         Scene(() => DialogSlider("對話框拖「暈影」半徑", i => new VignetteEffect { Radius = .3f + i % 40 / 50f }));
         Scene(() => DialogSlider("對話框拖「油畫」筆刷", i => new OilPaintingEffect { BrushSize = 1 + i % 4 }));
+        Scene(() => DialogSlider("對話框拖「霧面玻璃」數量", i => new FrostedGlassEffect { Amount = 1 + i % 40 }));
         Scene(() => DialogSlider("對話框拖群組的「外框」寬度", i => new ObjectOutlineEffect { Width = 3 + i % 40 }, onGroup: true));
         Scene(DialogOpens);
         Scene(CancelDialog);

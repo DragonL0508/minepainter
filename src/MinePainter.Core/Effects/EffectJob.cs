@@ -24,9 +24,10 @@ internal sealed class EffectJob(LayerNode layer, CancellationToken ct) : IDispos
     /// <summary>快取涵蓋的範圍（內容＋效果外擴）。</summary>
     public required SKRectI Region { get; init; }
 
-    public required SKSizeI DocSize { get; init; }
+    public required SKRectI Canvas { get; init; }         // 畫布落在哪裡；縮小了算的話跟 Region 一樣縮過
     public required SKPointI Offset { get; init; }        // 領工作當時的圖層位移（遮罩座標要用）
     public required float ContentRotation { get; init; }  // 這層唯一的文字物件的角度（見 EffectContext.ContentRotation）
+    public required SKPointI PatternOrigin { get; init; } // 見 EffectContext.PatternOrigin；一律是原寸的
 
     public bool TakenAll;          // 領走的髒區；沒寫回時照這份還
     public SKRectI Taken;

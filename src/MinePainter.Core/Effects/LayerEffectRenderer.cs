@@ -240,7 +240,7 @@ public static partial class LayerEffectRenderer
                 cache.Reset();
                 continue;
             }
-            TrackPlacement(doc, layer);
+            wait = Math.Min(wait, TrackPlacement(doc, layer, now));
 
             var due = cache.DueIn(now);
             if (due == 0) due = PreviewLead(layer, priority, viewLevel, now);
@@ -275,8 +275,14 @@ public static partial class LayerEffectRenderer
         return null;
     }
 
-    /// <summary>圖層、物件、畫布的相對位置變了沒：會影響快取內容的就標髒。</summary>
-    private static void TrackPlacement(Document doc, LayerNode layer)
+    /// <summary>看畫布位置的效果，圖層停住這麼久（毫秒）才照新的位置重算。</summary>
+    private const int StillMs = 60;
+
+    /// <summary>
+    /// 圖層、物件、畫布的相對位置變了沒：會影響快取內容的就標髒。
+    /// 回傳還要幾毫秒才看得出圖層停住了沒（int.MaxValue＝不必再看）。
+    /// </summary>
+    private static int TrackPlacement(Document doc, LayerNode layer, long now)
     {
         var cache = layer.FxCache;
 
@@ -301,10 +307,20 @@ public static partial class LayerEffectRenderer
         // 上次算的範圍被裁過（或效果本身看畫布）＝這份快取與「畫布落在圖層的哪裡」有關：
         // 圖層一平移，看得到的那一塊就換人，得重算（沒裁到的話快取與畫布無關，平移不必重算）。
         var canvas = CanvasInLayer(doc, layer);
-        if (canvas != cache.LastCanvas && !cache.DirtyAll &&
-            (cache.LastClipped || layer.Effects.Any(e => e.Enabled && !e.Effect.IsPositionIndependent)))
+        if (canvas == cache.LastCanvas || cache.DirtyAll) return int.MaxValue;
+        if (layer.Effects.Any(e => e.Enabled && !e.Effect.IsPositionIndependent))
+        {
+            // 手還在搬：每一步都照新位置算的話，算好又過期，暈影一下跟著圖層走、一下彈回畫布中央。
+            // 有人當場要（long.MaxValue）就不等
+            if (now != long.MaxValue)
+            {
+                if (cache.SeenCanvas != canvas) (cache.SeenCanvas, cache.SeenAt) = (canvas, now);
+                if (now - cache.SeenAt < StillMs) return (int)(cache.SeenAt + StillMs - now);
+            }
             cache.MarkAllDirty();
-        cache.LastCanvas = canvas;
+        }
+        else if (cache.LastClipped) cache.MarkAllDirty();
+        return int.MaxValue;
     }
 
     /// <summary>畫布在圖層座標的範圍。</summary>
@@ -343,6 +359,7 @@ public static partial class LayerEffectRenderer
         var region = ResultRegion(doc, layer, effects, margin, out var content);
         var wasClipped = cache.LastClipped;
         cache.LastClipped = !content.IsEmpty && region != content;
+        cache.LastCanvas = CanvasInLayer(doc, layer);
 
         var job = new EffectJob(layer, ct)
         {
@@ -353,9 +370,10 @@ public static partial class LayerEffectRenderer
             // 關掉群組顯示再打開就變深 —— 顯示切換只標髒畫布範圍，局部重算的圓跟第一次整份算的不一樣。
             Local = effects.All(e => e.Effect.SourceMargin != EffectContext.WholeLayer && e.Effect.IsPositionIndependent),
             Region = region,
-            DocSize = new SKSizeI(doc.Width, doc.Height),
+            Canvas = cache.LastCanvas,
             Offset = layer.EffectOffset,
             ContentRotation = ContentRotationOf(layer),
+            PatternOrigin = PatternOriginOf(layer),
         };
         cache.Take(job);
         if (region.IsEmpty && cache.Surface.TileCount == 0)
@@ -493,4 +511,10 @@ public static partial class LayerEffectRenderer
         layer is RasterLayer { Elements.Count: 1 } single && single.Elements[0] is Vectors.TextElement text
             ? text.Rotation
             : 0f;
+
+    /// <summary>雜訊圖樣的原點（圖層座標）：整層就是一個物件時是它的左上角，不然是圖層的原點。</summary>
+    private static SKPointI PatternOriginOf(LayerNode layer) =>
+        layer is RasterLayer { Elements.Count: 1, Surface.TileCount: 0 } single
+            ? new SKPointI(single.Elements[0].Bounds.Left - single.Offset.X, single.Elements[0].Bounds.Top - single.Offset.Y)
+            : SKPointI.Empty;
 }

@@ -40,8 +40,8 @@ public static partial class LayerEffectRenderer
                 var started = Stopwatch.GetTimestamp();
                 var source = job.RasterSource?.Read(job.Token)
                              ?? ReadGroupSource(doc, (GroupLayer)job.Layer, job.Compute, groupReader, job.Token);
-                result = ApplyStack(job.Layer, job.Effects, source, job.Compute, job.Offset, job.DocSize,
-                    job.ContentRotation, job.Token);
+                result = ApplyStack(job.Layer, job.Effects, source, job.Compute, job.Offset, job.Canvas,
+                    job.ContentRotation, job.PatternOrigin, job.Token);
                 cache.Measured(job.Compute, 0, Stopwatch.GetElapsedTime(started));
             }
 
@@ -104,11 +104,13 @@ public static partial class LayerEffectRenderer
     /// <summary>
     /// 依序套上每一條效果。<paramref name="maskOffset"/>＝圖層座標到遮罩座標的位移
     /// （那條效果沒記 <see cref="LayerEffect.MaskAnchor"/> 時用）；null＝不看遮罩。
-    /// <paramref name="level"/>：來源與 <paramref name="rect"/> 都縮小了 2^level 倍（預覽用），長度參數由呼叫端縮好。
+    /// <paramref name="level"/>：來源、<paramref name="rect"/> 與 <paramref name="canvas"/> 都縮小了 2^level 倍（預覽用），
+    /// 長度參數由呼叫端縮好。
     /// </summary>
     private static uint[] ApplyStack(LayerNode layer, IReadOnlyList<LayerEffect> effects, uint[] current, SKRectI rect,
-        SKPointI? maskOffset, SKSizeI docSize, float contentRotation, CancellationToken ct, int level = 0)
+        SKPointI? maskOffset, SKRectI canvas, float contentRotation, SKPointI patternOrigin, CancellationToken ct, int level = 0)
     {
+        var scale = 1f / (1 << level);
         foreach (var entry in effects)
         {
             ct.ThrowIfCancellationRequested();
@@ -122,12 +124,14 @@ public static partial class LayerEffectRenderer
                 ? rect
                 : SKRectI.Intersect(rect, LayerEffectCache.Inflated(area, entry.Effect.SourceMargin));
             var source = Crop(current, rect, around);
-            var ctx = new EffectContext(around, around, source, docSize)
+            var ctx = new EffectContext(around, around, source, canvas.Size)
             {
+                Canvas = canvas,
                 PrimaryColor = entry.Color,
                 Cancellation = ct,
                 ContentRotation = contentRotation,
-                Scale = 1f / (1 << level),
+                PatternOrigin = new SKPoint(patternOrigin.X * scale, patternOrigin.Y * scale),
+                Scale = scale,
             };
             try
             {
@@ -319,12 +323,11 @@ public static partial class LayerEffectRenderer
             canvas.Flush();
         }
 
-        var doc = layer.Document;
         var onLayer = bounds;
-        onLayer.Offset(-layer.Offset.X, -layer.Offset.Y); // 雲朵、凹痕的圖樣釘在圖層上：換成文件座標算，一拖就變了樣
+        onLayer.Offset(-layer.Offset.X, -layer.Offset.Y); // 雲朵、凹痕的圖樣是照圖層座標排的：換成文件座標算，一拖就變了樣
         return ApplyStack(layer, layer.FxCache.Stack, pixels, onLayer, maskOffset: null,
-            doc == null ? new SKSizeI(bounds.Width, bounds.Height) : new SKSizeI(doc.Width, doc.Height),
-            element is Vectors.TextElement rotated ? rotated.Rotation : 0f, CancellationToken.None);
+            layer.Document is { } doc ? CanvasInLayer(doc, layer) : onLayer,
+            element is Vectors.TextElement rotated ? rotated.Rotation : 0f, PatternOriginOf(layer), CancellationToken.None);
     }
 
     /// <summary>

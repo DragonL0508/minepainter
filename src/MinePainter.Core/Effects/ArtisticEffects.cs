@@ -121,7 +121,10 @@ public sealed record PencilSketchEffect : IEffect
 
     public string Name => "鉛筆素描";
     public string Category => "藝術";
-    public int SourceMargin => GaussianMargin(PencilTipSize);
+    public int SourceMargin => GaussianMargin(Tip);
+
+    /// <summary>1 糊不開：沒有線，整張是白的。影像縮小過、縮小了算預覽時參數會縮到那麼小，留 2，寧可線粗一些。</summary>
+    private int Tip => Math.Max(PencilTipSize, 2);
 
     private static readonly ParamDef[] Params =
     [
@@ -143,9 +146,7 @@ public sealed record PencilSketchEffect : IEffect
             var gray = 255 - Intensity(b, g, r);
             inv[i] = Premul(gray, gray, gray, a);
         }
-        // 細到糊不開就沒有線、整張是白的：預覽縮小了算時留一點，寧可線粗一些
-        var tip = ctx.Scale < 1f ? Math.Max(PencilTipSize, 2) : PencilTipSize;
-        var blurred = GaussianBlur(inv, ctx.SrcWidth, ctx.SrcHeight, tip, ctx.Cancellation);
+        var blurred = GaussianBlur(inv, ctx.SrcWidth, ctx.SrcHeight, Tip, ctx.Cancellation);
         var k = 1f + Range * 0.15f;
 
         ctx.ForRows(y =>

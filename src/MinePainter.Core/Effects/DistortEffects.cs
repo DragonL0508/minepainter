@@ -179,10 +179,9 @@ public sealed record DentsEffect : IEffect
     {
         var scale = Math.Max(0.1f, Scale);
         var amp = Refraction / 2f;
-        // 圖樣釘在圖層上：從「算的那一塊」的角落長出來的話，只補一小塊時會跟旁邊接不起來。
-        // 加的那一段讓相片圖層（內容從 0 開始）的圖樣留在以前的位置
-        var ox = ctx.Region.Left + amp + 2f * ctx.Scale;
-        var oy = ctx.Region.Top + amp + 2f * ctx.Scale;
+        // 加的那一段（這個效果往外多算的）讓圖樣留在以前的位置：以前是從算的那一塊的角落長出來的
+        var ox = ctx.Region.Left - ctx.PatternOrigin.X + amp + 2f * ctx.Scale;
+        var oy = ctx.Region.Top - ctx.PatternOrigin.Y + amp + 2f * ctx.Scale;
         var octaves = 1 + Roughness / 20;      // 1..6
         var persistence = 0.3f + Roughness / 250f;
         var power = 1f + Tension / 25f;        // 1..5
@@ -227,6 +226,8 @@ public sealed record FrostedGlassEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
+        if (Amount <= 0) { ctx.CopySrcToDst(); return; } // 縮小了算預覽時會縮到 0
+
         // 縮小了算時一格抵好幾格的平均：多取幾個樣本才一樣平滑
         var n = (int)Math.Min(64f, Math.Clamp(Smoothness, 1, 20) / (ctx.Scale * ctx.Scale));
         ctx.ForRows(y =>

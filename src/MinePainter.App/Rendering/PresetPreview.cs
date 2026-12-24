@@ -64,7 +64,7 @@ public static class PresetPreview
                 // 整層來源的效果：這張小圖就是整層（來源＝目標）
                 var ctx = EffectContext.FromPixels(current, w, h,
                     margin == EffectContext.WholeLayer ? 0 : Math.Clamp(margin, 0, 96));
-                var ctx2 = new EffectContext(ctx.Region, ctx.SrcRect, ctx.Src, ctx.DocSize)
+                var ctx2 = new EffectContext(ctx.Region, ctx.SrcRect, ctx.Src, ctx.Canvas.Size)
                 {
                     PrimaryColor = SKColors.Black,
                     Cancellation = ct,

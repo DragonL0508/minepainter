@@ -174,7 +174,7 @@ public sealed unsafe partial class GpuLayerRenderer
             }
         }
         // 看的是子層本身，整組的效果還沒套上去：調色先補上，理由同 ColorsOf
-        foreach (var (id, adjustment) in ColorsIn(group))
+        foreach (var (id, adjustment) in LayerColors.Of(group.Effects))
             scene.Children.Add(new SceneAdjustment(null, adjustment, AdjustmentFilter(id, adjustment)));
     }
 
@@ -325,11 +325,14 @@ public sealed unsafe partial class GpuLayerRenderer
         mask is { Enabled: true, Inverted: false, Feather: <= 0, Density: >= 1, DefaultValue: 0 } &&
         !mask.Bounds.IntersectsWith(_visible);
 
-    /// <summary>這個調整圖層（或圖層效果）的色彩濾鏡。參數沒換就沿用 —— 曲線／色階每次都要建 256 格表。</summary>
+    /// <summary>
+    /// 這個調整圖層（或圖層效果）的色彩濾鏡。參數沒換就沿用 —— 曲線／色階每次都要建 256 格表。
+    /// 比的是內容不是實例：復原之後同一條效果會有兩份一樣的參數，同一幀先後問到，前面那道不能被當成舊的收掉。
+    /// </summary>
     private SKColorFilter? AdjustmentFilter(Guid id, IAdjustment adjustment)
     {
         if (adjustment.RequiresPixelPath) return null;
-        if (_adjustments.TryGetValue(id, out var cached) && ReferenceEquals(cached.Adjustment, adjustment))
+        if (_adjustments.TryGetValue(id, out var cached) && Equals(cached.Adjustment, adjustment))
         {
             _adjustments[id] = (cached.Adjustment, cached.Filter, _frame);
             return cached.Filter;
@@ -348,21 +351,13 @@ public sealed unsafe partial class GpuLayerRenderer
     private SKColorFilter? ColorsOf(RasterLayer raster)
     {
         SKColorFilter? all = null;
-        foreach (var (id, adjustment) in ColorsIn(raster))
+        foreach (var (id, adjustment) in LayerColors.Of(raster.Effects))
         {
             if (AdjustmentFilter(id, adjustment) is not { } filter) continue;
             if (all == null) all = filter;
             else _composed.Add(all = SKColorFilter.CreateCompose(filter, all));
         }
         return all;
-    }
-
-    /// <summary>效果堆疊裡的調色，先套的在前。只套在選取裡的不算。</summary>
-    private static IEnumerable<(Guid Id, IAdjustment Adjustment)> ColorsIn(LayerNode node)
-    {
-        foreach (var entry in node.Effects)
-            if (entry is { Enabled: true, Mask: null, Effect: AdjustmentEffect { Adjustment: var adjustment } })
-                yield return (entry.Id, adjustment);
     }
 
     /// <summary>這一幀畫完了（或出錯了）：佔住的格與影像都要還，不管走到哪一步。</summary>

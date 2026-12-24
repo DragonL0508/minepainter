@@ -313,6 +313,7 @@ public sealed partial class CanvasView : Control
     {
         base.OnPointerPressed(e);
         Focus();
+        _nudge.Finish(_session); // 方向鍵還按著：那一段先落地成一步，跟滑鼠這次分開
         _currentModifiers = e.KeyModifiers;
         _currentClickCount = e.ClickCount; // move/up 沿用，工具才能判斷單擊或雙擊
         if (_session != null)
@@ -426,7 +427,7 @@ public sealed partial class CanvasView : Control
             // 平移要完全跟手，不走插值
             SetViewportImmediate(_view.Current.PanBy(pos.X - _lastPointerView.X, pos.Y - _lastPointerView.Y));
         }
-        else if (_elementRotating || _transformRotating || _handleDragging || _toolActive)
+        else if (GestureActive)
         {
             QueueMoves(e);
         }
@@ -578,8 +579,7 @@ public sealed partial class CanvasView : Control
     private int HoveredHandle()
     {
         var session = _session;
-        if (session == null || !_pointerInside || _handleDragging || _toolActive ||
-            _elementRotating || _transformRotating) return -1;
+        if (session == null || !_pointerInside || GestureActive) return -1;
 
         var tool = session.ActiveTool;
         // 文字工具（VectorToolBase）也拉得動選著的物件的把手，游標一樣要跟著變
@@ -715,7 +715,8 @@ public sealed partial class CanvasView : Control
             (session.ActiveTool == session.Move || session.SelectedElement != null))
         {
             _nudge.Shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-            _nudge.Begin(session, e.Key, _nudge.Shift);
+            // 滑鼠正拖著就不理：放開時落地的是從按下那一刻算起的位移，會把方向鍵走的蓋掉，復原也多出一步
+            if (!GestureActive) _nudge.Begin(session, e.Key, _nudge.Shift);
             e.Handled = true;
         }
     }

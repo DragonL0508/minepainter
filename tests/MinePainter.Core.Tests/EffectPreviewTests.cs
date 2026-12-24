@@ -537,31 +537,35 @@ public class EffectPreviewTests
     }
 
     /// <summary>
-    /// 畫面可能正拿算好的那份再套一道色彩濾鏡（<see cref="LayerEffectCache.PendingAdjustment"/>）：
-    /// 新堆疊的結果要是先換好幾格，那幾格就會套到兩次。
+    /// 堆疊從 <paramref name="before"/>（萊姆綠那一道會在第二次算的時候停下來等）換成 <paramref name="after"/>，
+    /// 算到一半右邊那一格又畫了一筆。依序記下每次寫回時左右兩格的顏色。
     /// </summary>
-    [Fact]
-    public async Task 換堆疊的結果一次全換_途中像素又變了就整份重來()
+    private static async Task<List<(uint Left, uint Right)>> EditDuringRestack(
+        Func<LayerEffect, LayerEffect[]> before, Func<LayerEffect, LayerEffect[]> after, Action<RasterLayer>? onPublished = null)
     {
         using var session = Open(768, 256, SKColors.Red);
         var doc = session.Document;
         var layer = LayerOf(session);
-        Restack(layer, Paint(SKColors.Lime));
-        LayerEffectRenderer.RenderLayerNow(doc, layer);
-
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        Restack(layer, Paint(SKColors.Blue, () =>
+        var armed = false;
+        var lime = Paint(SKColors.Lime, () =>
         {
-            if (entered.IsSet) return;
+            if (!armed || entered.IsSet) return;
             entered.Set();
             release.Wait(Patience);
-        }));
+        });
+        Restack(layer, before(lime));
+        LayerEffectRenderer.RenderLayerNow(doc, layer);
+        armed = true;
+        Restack(layer, after(lime));
+
         var published = new List<(uint, uint)>();
         void Note(LayerNode node)
         {
             if (!ReferenceEquals(node, layer)) return;
             lock (doc.SyncRoot) published.Add((At(layer.FxCache.Surface, 10, 10), At(layer.FxCache.Surface, 700, 10)));
+            onPublished?.Invoke(layer);
         }
         LayerEffectRenderer.LayerRendered += Note;
         try
@@ -579,8 +583,40 @@ public class EffectPreviewTests
             release.Set();
             LayerEffectRenderer.LayerRendered -= Note;
         }
-        Assert.Equal([((uint)SKColors.Blue, (uint)SKColors.Blue)], published);
         Assert.True(layer.FxCache.UpToDate);
+        return published;
+    }
+
+    private static readonly LayerEffect Invert = LayerEffect.Create(new AdjustmentEffect(new InvertAdjustment()));
+
+    /// <summary>畫面正拿算好的那份再套一道濾鏡：先換好的那幾格會套到兩次，所以要換就一次全換。</summary>
+    [Fact]
+    public async Task 只加一道調色_結果一次全換_途中像素又變了就整份重來() =>
+        Assert.Equal([((uint)SKColors.Magenta, (uint)SKColors.Magenta)],
+            await EditDuringRestack(lime => [lime], lime => [lime, Invert]));
+
+    /// <summary>接著畫的每一筆都把整份叫停的話，手不停就一直看不到新的效果。沒畫到的地方先換上去。</summary>
+    [Fact]
+    public async Task 換參數之後接著畫_沒畫到的地方先換成新的() =>
+        Assert.Equal([((uint)SKColors.Lime, (uint)SKColors.Blue), ((uint)SKColors.Lime, (uint)SKColors.Lime)],
+            await EditDuringRestack(_ => [Paint(SKColors.Blue)], lime => [lime]));
+
+    /// <summary>拿掉調色只換到一半，又把調色加回來：還沒換到的那幾格本來就調過，畫面不能再套一次。</summary>
+    [Fact]
+    public async Task 堆疊只換到一半_畫面不拿它來套濾鏡()
+    {
+        var seen = new List<bool>();
+        await EditDuringRestack(lime => [lime, Invert], lime => [lime], layer =>
+        {
+            lock (layer.Document!.SyncRoot)
+            {
+                var now = layer.Effects;
+                layer.SetEffects([.. now, Invert]);
+                seen.Add(layer.FxCache.PendingAdjustment != null);
+                layer.SetEffects(now);
+            }
+        });
+        Assert.Equal([false, true], seen); // 全部換好之後就可以了
     }
 
     // ---- 只差一道色彩調整 ----

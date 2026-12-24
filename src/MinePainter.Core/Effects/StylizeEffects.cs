@@ -169,7 +169,7 @@ public sealed record OutlineEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var r = Math.Clamp(Thickness, 1, 50);
+        var r = Math.Clamp(Thickness, 1, Math.Max(1, (int)(50 * ctx.Scale))); // 上限也是像素，縮小了算時一起縮
         var step = Math.Max(1, (int)Math.Ceiling(r / 8.0));
         var k = Intensity / 50f;
         ctx.ForRows(y =>

@@ -35,6 +35,9 @@ public sealed record ObjectFeatherEffect : IEffect
     public int SourceMargin => Math.Clamp(Radius, 0, 100) + Math.Clamp(Softness, 0, 50) + 2;
     public int OutputMargin => 0;
 
+    /// <summary>畫布的邊也要削的話，圖層一搬，削掉的地方就跟著換。</summary>
+    public bool IsPositionIndependent => !FeatherCanvasEdge;
+
     private static readonly ParamDef[] Params =
     [
         // 鍵 "radius" 沿用（舊檔的寬度就是現在的削去），"soft" 是新鍵，舊檔沒有就用預設

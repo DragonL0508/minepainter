@@ -262,13 +262,6 @@ public sealed record RadialBlurEffect : IEffect
         var maxSamples = 8 + 12 * quality;       // 20..68
         var cap = Math.Clamp((int)MathF.Round(maxR * half * 2f / step) + 1, 2, maxSamples);
 
-        // 取樣點夾在「畫布內的來源」裡：來源緩衝是整片 tile，畫布外那一圈是透明的，
-        // 直接讓弧線掃出去會在邊角掃出一片透明（角度愈大愈明顯）。
-        var loX = Math.Max(ctx.SrcRect.Left, 0) - ctx.Region.Left + 0.5f;
-        var hiX = Math.Min(ctx.SrcRect.Right, ctx.DocSize.Width) - ctx.Region.Left - 0.5f;
-        var loY = Math.Max(ctx.SrcRect.Top, 0) - ctx.Region.Top + 0.5f;
-        var hiY = Math.Min(ctx.SrcRect.Bottom, ctx.DocSize.Height) - ctx.Region.Top - 0.5f;
-
         ctx.ForRows(y =>
         {
             for (var x = 0; x < ctx.Width; x++)
@@ -285,9 +278,7 @@ public sealed record RadialBlurEffect : IEffect
                 for (var i = 0; i < n; i++)
                 {
                     var a = baseAngle - half + 2f * half * i / (n - 1);
-                    var p = ctx.SrcBilinearClamp(
-                        Math.Clamp(cx + MathF.Cos(a) * d, loX, MathF.Max(loX, hiX)),
-                        Math.Clamp(cy + MathF.Sin(a) * d, loY, MathF.Max(loY, hiY)));
+                    var p = ctx.SrcBilinearClamp(cx + MathF.Cos(a) * d, cy + MathF.Sin(a) * d); // 來源就是畫布那一塊，掃出去的沿用最外圈
                     sb += B(p); sg += G(p); sr += R(p); sa += A(p);
                 }
                 ctx.Dst[y * ctx.Width + x] = Pack((int)(sb / n), (int)(sg / n), (int)(sr / n), (int)(sa / n));

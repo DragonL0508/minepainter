@@ -65,6 +65,8 @@ public sealed class LayerEffectCache : IDisposable
     internal SKRectI LastRegion = SKRectI.Empty; // 快取裡現在這份涵蓋的範圍（圖層座標）
     internal bool LastClipped;                   // 上次的範圍被畫布裁掉過（＝這份快取與畫布位置有關）
     internal SKRectI LastCanvas = SKRectI.Empty; // 上次計算時畫布在圖層座標的範圍（只有「位置相關」效果在乎）
+    internal SKRectI SeenCanvas;                 // 上次來看時畫布在哪裡、從什麼時候起沒再動過：圖層停住了才照新位置算
+    internal long SeenAt;
     internal SKPointI LastOffset;                // 上次計算時的圖層 Offset（物件是 doc 座標，Offset 變了物件在圖層座標就動了）
     internal bool HasLastOffset;
 
@@ -77,6 +79,7 @@ public sealed class LayerEffectCache : IDisposable
     private EffectJob? _sharpening; // 正在補清楚的那張代理
     private bool _local = true;   // 之後的髒區能不能只補波及到的那幾格
     private bool _idle;           // 已經清乾淨、沒有效果要算；每次掃描都會再問一次，別每次都重清
+    private bool _mixed;          // 換堆疊只換到一半：畫到一半又髒了的那幾格還是照舊的堆疊算的
     private int _edits;           // 像素變過幾次（也拿來當時戳，見 Mark）
     private int _proxySince;      // 比這個時戳舊的代理都不能看
     private long _due;            // 幾點可以開工（Environment.TickCount64）
@@ -228,7 +231,7 @@ public sealed class LayerEffectCache : IDisposable
             if (IsGroup || !IsBehind || Stack is not [.., { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } } last])
                 return null;
             if (Stack.Count == 1) return (last, true);
-            return Rendered && Same(RenderedStack, Stack.Take(Stack.Count - 1)) ? (last, false) : null;
+            return Rendered && !_mixed && Same(RenderedStack, Stack.Take(Stack.Count - 1)) ? (last, false) : null;
         }
     }
 
@@ -295,18 +298,20 @@ public sealed class LayerEffectCache : IDisposable
 
     /// <summary>
     /// 有東西剛從這一層提走、或剛放回去，畫面正在看的那幾份還是之前的樣子：照遮罩先補上，正確的算好就換掉。
+    /// 顏色照那一份套過的調色先調好。
     /// </summary>
     /// <param name="mark">提走、放回去那一刻的時戳。之後畫的代理已經是對的；之前就在畫的那張不要了。</param>
     /// <param name="mask">null＝<paramref name="clip"/> 整塊。</param>
     /// <param name="clip">只動這個範圍（跟遮罩一樣是文件座標）。</param>
     internal void Patch(int mark, SKPointI offset, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend)
     {
-        if (Rendered) MaskPainter.Paint(Surface, offset, mask, clip, color, blend);
+        if (Rendered) MaskPainter.Paint(Surface, offset, mask, clip, LayerColors.Recolor(RenderedStack ?? [], color), blend);
         _proxySince = Math.Max(_proxySince, mark);
         if (Proxy is not { } proxy || proxy.Edits >= mark) return;
         var window = proxy.Window;
         window.Offset(offset.X, offset.Y);
-        MaskPainter.Paint(proxy.Surface, offset, mask, SKRectI.Intersect(clip, window), color, blend, proxy.Level);
+        MaskPainter.Paint(proxy.Surface, offset, mask, SKRectI.Intersect(clip, window),
+            LayerColors.Recolor(proxy.Stack, color), blend, proxy.Level);
     }
 
     /// <summary>
@@ -351,8 +356,9 @@ public sealed class LayerEffectCache : IDisposable
         {
             (job.TakenAll, job.Taken) = (DirtyAll, Dirty);
             job.Restacked = !Same(RenderedStack, job.Effects);
-            // 畫面可能正拿快取那份再套一道濾鏡（PendingAdjustment）：先換好的那幾格就會套到兩次
-            job.Whole = !job.Local || (job.Restacked && Rendered && job.Layer is RasterLayer);
+            // 畫面正拿快取那份再套一道濾鏡：先換好的那幾格就會套到兩次。其他時候換堆疊也是一格一格換 ——
+            // 接著畫的每一筆都把整份叫停的話，手不停就一直看不到新的效果，還每一筆都從頭算一次整層
+            job.Whole = !job.Local || PendingAdjustment is { OnBase: false };
             DirtyAll = false;
             Dirty = SKRectI.Empty;
             _running = job;
@@ -391,6 +397,7 @@ public sealed class LayerEffectCache : IDisposable
         {
             if (_running == job) _running = null;
             _local = job.Local;
+            _mixed = !complete && (_mixed || job.Restacked);
             RenderedStack = job.Effects;
         }
         if (!complete) return;

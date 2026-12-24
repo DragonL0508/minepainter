@@ -1,3 +1,4 @@
+using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -68,6 +69,27 @@ public class EffectDragSnapshotTests
             Assert.InRange(rect.Height, initial.Height - .001f, initial.Height + .001f);
             drag.End(session);
         }
+    }
+
+    /// <summary>大到要縮小了畫的快照跑不動整串效果，但調色要在：顏色一拖就跳回原本的很醒目。</summary>
+    [Fact]
+    public void 太大的物件拖曳中只有快照_顏色還是調過的()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(6000, 100, SKColors.Transparent));
+        session.Compositor.StopRendering();
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        using var path = new SKPath();
+        path.AddRect(new SKRect(20, 20, 5900, 80));
+        var bar = new PathElement { Color = SKColors.Red, Contours = PathElement.ContoursFrom(path, p => p) };
+        lock (session.Document.SyncRoot)
+        {
+            layer.AddElement(bar);
+            layer.SetEffects([LayerEffect.Create(new AdjustmentEffect(new InvertAdjustment()))]);
+            session.BeginElementOverlayLocked(layer, bar);
+        }
+        using var bitmap = SKBitmap.FromImage(session.ElementOverlay!.Image!);
+        Assert.True(bitmap.Width < 5000, "前提：大到要縮小");
+        Assert.Equal(SKColors.Cyan, bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2));
     }
 
     [Fact]

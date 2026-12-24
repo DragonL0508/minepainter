@@ -334,11 +334,14 @@ public sealed class EffectHandoverTests : IDisposable
     }
 
     /// <summary>只點一下的照舊等整組算好，外框才不會閃一下；按著不放的追不上，跟拖曳一樣逐層畫。</summary>
-    [Fact]
-    public void 在有效果的群組裡按住方向鍵_東西跟著走()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 在有效果的群組裡按住方向鍵_東西跟著走(bool box)
     {
         using var session = Open(onGroup: true, covered: false);
         var layer = (RasterLayer)session.Document.ActiveLayer!;
+        if (box) Assert.NotNull(session.BeginTransform());
         var before = Frame(session);
         var nudge = new CanvasNudgeController();
         nudge.Begin(session, Key.Right, shift: false);
@@ -360,6 +363,48 @@ public sealed class EffectHandoverTests : IDisposable
         Settles(session, Moved());
 
         SKRectI Moved() => SKRectI.Create(Home.Left + layer.Offset.X, Home.Top, Home.Width, Home.Height);
+    }
+
+    /// <summary>選中的文字就是整層：按住方向鍵是搬整層，外框原封不動地跟著走，不必每一步重算。</summary>
+    [Fact]
+    public void 按住方向鍵搬有外框的物件_外框不重算()
+    {
+        using var session = Open(onGroup: false, covered: false, element: true);
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        session.SelectedElement = (layer.Id, layer.Elements[0].Id);
+        var nudge = new CanvasNudgeController();
+        nudge.Begin(session, Key.Right, shift: false);
+        nudge.Step(session, .4, () => { });
+        Assert.True(layer.Offset.X > 10, "前提：滑行了一段");
+        Assert.True(layer.FxCache.UpToDate, "外框又要重算");
+        nudge.End(Key.Right);
+        nudge.Step(session, .016, () => { });
+        Settles(session, SKRectI.Create(Home.Left + layer.Offset.X, Home.Top, Home.Width, Home.Height));
+        Assert.Single(session.History.UndoStack);
+        session.Undo();
+        Settles(session, Home);
+    }
+
+    /// <summary>
+    /// 復原之後同一條調色會有兩份一樣的參數（效果快取裡的、圖層上的），畫筆劃的那一幀兩份都會問到：
+    /// 後問的那次不能把前面已經交給畫面的濾鏡收掉。
+    /// </summary>
+    [Fact]
+    public void 同一條調色有兩份一樣的參數_畫一筆別的地方不變色()
+    {
+        using var session = Open(onGroup: false, covered: false);
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        var hue = LayerEffect.Create(new AdjustmentEffect(new HueSaturationAdjustment(Hue: 100)));
+        lock (session.Document.SyncRoot)
+        {
+            layer.SetEffects([.. layer.Effects, hue]);
+            layer.SetEffects([layer.Effects[0], hue with { Effect = new AdjustmentEffect(new HueSaturationAdjustment(Hue: 100)) }]);
+        }
+        Assert.NotNull(layer.FxCache.PendingAdjustment);
+        var before = Frame(session);
+        Draw(session, session.Brush, 400);
+        FrameStage.Same(before, Frame(session), 1, i => Math.Abs(i / FrameStage.Width - 400) > 20);
+        Lift(session, session.Brush, 400);
     }
 
     /// <summary>外框、模糊可以等放下再說；調過的顏色一拖就跳回原本的、放下又變回來，就很醒目。</summary>
@@ -559,6 +604,30 @@ public sealed class EffectHandoverTests : IDisposable
 
         Draw(session, session.Brush, 400); // 第二筆在別的地方
         Assert.False(layer.FxCache.HasCurrentProxy, "前提：預覽還沒跟上第一筆");
+        FrameStage.Same(landed, Frame(session), 3, i => Math.Abs(i / FrameStage.Width - 400) > 20);
+        Lift(session, session.Brush, 400);
+    }
+
+    /// <summary>
+    /// 調過色的圖層接連畫兩筆：上一筆先補進算好的那份裡，補的要是調過的顏色。剛加完調色（<paramref name="pending"/>）
+    /// 那份還沒調過、由畫面套濾鏡，這時補的就不能先調，不然調兩次。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 調過色的圖層接連畫兩筆_上一筆的顏色不變(bool pending)
+    {
+        using var session = Open(onGroup: false, covered: false);
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        lock (session.Document.SyncRoot)
+            layer.SetEffects([.. layer.Effects, LayerEffect.Create(new AdjustmentEffect(new HueSaturationAdjustment(Hue: 100)))]);
+        if (!pending) LayerEffectRenderer.RenderAllNow(session.Document);
+        session.Foreground = SKColors.Red;
+        Draw(session, session.Brush, 220, opacity: 1);
+        Lift(session, session.Brush, 220);
+        var landed = Frame(session);
+        Assert.True(FrameStage.Difference(landed[220 * FrameStage.Width + 150], (uint)SKColors.Red) > 100, "前提：調過色的看得出來");
+        Draw(session, session.Brush, 400);
         FrameStage.Same(landed, Frame(session), 3, i => Math.Abs(i / FrameStage.Width - 400) > 20);
         Lift(session, session.Brush, 400);
     }

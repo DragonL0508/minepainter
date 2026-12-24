@@ -366,15 +366,28 @@ public sealed class MagicWandTool : ITool
         if (SelectionCommands.RefusePixelSelection(session)) return;
         if (session.Document.ActiveLayer is not RasterLayer layer) return;
 
-        // 選的是畫面上看到的樣子（含效果堆疊的變形／去色…），不是基底像素
-        if (layer.HasActiveEffects) Effects.LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+        var incoming = new SelectionMask();
+        // 選的是畫面上看到的樣子（含效果堆疊的變形／去色…），不是基底像素。那一份還沒算好的話，大圖要等上半秒以上
+        if (layer.HasActiveEffects && !layer.FxCache.UpToDate) session.RunInBackground("魔術棒選取", Find, Finish);
+        else
+        {
+            Find(default);
+            Finish(true);
+        }
 
-        var incoming = FloodFiller.Fill(layer, new SKPointI((int)e.DocPosition.X, (int)e.DocPosition.Y),
-            session.Tolerance, session.Document.Bounds, rendered: true);
-        if (incoming.IsEmpty) return;
+        void Find(CancellationToken ct)
+        {
+            if (layer.HasActiveEffects) Effects.LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+            incoming = FloodFiller.Fill(layer, new SKPointI((int)e.DocPosition.X, (int)e.DocPosition.Y),
+                session.Tolerance, session.Document.Bounds, rendered: true);
+        }
 
-        var combined = SelectionMask.Combine(session.Selection, incoming, SelectionCommands.ModeFrom(e.Modifiers));
-        SelectionCommands.SetSelection(session, combined is { IsEmpty: true } ? null : combined, "魔術棒選取");
+        void Finish(bool succeeded)
+        {
+            if (!succeeded || incoming.IsEmpty) return;
+            var combined = SelectionMask.Combine(session.Selection, incoming, SelectionCommands.ModeFrom(e.Modifiers));
+            SelectionCommands.SetSelection(session, combined is { IsEmpty: true } ? null : combined, "魔術棒選取");
+        }
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session)

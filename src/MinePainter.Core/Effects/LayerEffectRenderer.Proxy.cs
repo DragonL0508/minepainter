@@ -162,7 +162,8 @@ public static partial class LayerEffectRenderer
                 if (job.Layer is GroupLayer group) proxy = proxy with { Source = SourceOf(doc, group, job, proxy, groupReader) };
                 var started = Stopwatch.GetTimestamp();
                 var source = proxy.Source?.Read(job.Compute) ?? job.RasterSource!.Read(job.Token, proxy.Level);
-                result = ApplyStack(job.Layer, job.Effects, source, job.Compute, job.Offset, job.DocSize, job.ContentRotation, job.Token, proxy.Level);
+                result = ApplyStack(job.Layer, job.Effects, source, job.Compute, job.Offset, job.Canvas,
+                    job.ContentRotation, job.PatternOrigin, job.Token, proxy.Level);
                 target.Measured(job.Compute, proxy.Level, Stopwatch.GetElapsedTime(started));
             }
             BuildTiles(job, result, cells, built);
@@ -230,14 +231,15 @@ public static partial class LayerEffectRenderer
         var effects = level == 0 ? cache.Stack : cache.Stack.Select(e => e with { Effect = Shrunk(e.Effect, level) }).ToList();
         var margin = effects.Sum(e => EffectMargin(e.Effect));
         var window = SnapOutToTiles(TileMip.Shrink(part, level));
+        // 畫布除不盡的那一排混了外面的透明，會被夾住邊緣取樣的效果一路拖進畫面裡：往內取整，不要它
+        var full = CanvasInLayer(doc, layer);
+        var canvas = new SKRectI(-(-full.Left >> level), -(-full.Top >> level), full.Right >> level, full.Bottom >> level);
         SKRectI region, write, compute;
         if (NeedsWhole(cache))
         {
             // 圓心、半徑、邊界都照範圍定：跟正式的拿同一塊，整塊一起算，只留看得到的
             region = ResultRegion(doc, layer, cache.Stack, TotalMargin(layer), out _);
-            region = region != CanvasInLayer(doc, layer) ? TileMip.Shrink(region, level)
-                // 畫布除不盡的那一排混了外面的透明，會被夾住邊緣取樣的效果一路拖進畫面裡：往內取整，不要它
-                : new SKRectI(-(-region.Left >> level), -(-region.Top >> level), region.Right >> level, region.Bottom >> level);
+            region = region == full ? canvas : TileMip.Shrink(region, level);
             write = SKRectI.Intersect(window, region);
             compute = region;
         }
@@ -265,9 +267,10 @@ public static partial class LayerEffectRenderer
             Margin = margin,
             Local = true,
             Region = region,
-            DocSize = new SKSizeI(doc.Width >> level, doc.Height >> level), // 除不盡的那一排混了畫布外的透明，不算畫布裡
+            Canvas = canvas,
             Offset = layer.EffectOffset,
             ContentRotation = ContentRotationOf(layer),
+            PatternOrigin = PatternOriginOf(layer),
             Full = true,
             Write = write,
             Compute = compute,

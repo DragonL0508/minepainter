@@ -99,7 +99,7 @@ internal static class DistanceTransform
             {
                 var dx = docLeft + x;
                 var dy = docTop + y;
-                var outside = dx < 0 || dy < 0 || dx >= ctx.DocSize.Width || dy >= ctx.DocSize.Height;
+                var outside = !ctx.Canvas.Contains(dx, dy);
                 var p = outside
                     ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
                     : ctx.SrcOrTransparent(x - pad, y - pad);
@@ -127,7 +127,7 @@ internal static class DistanceTransform
             {
                 var dx = docLeft + x;
                 var dy = docTop + y;
-                var outside = dx < 0 || dy < 0 || dx >= ctx.DocSize.Width || dy >= ctx.DocSize.Height;
+                var outside = !ctx.Canvas.Contains(dx, dy);
                 buf[y * w + x] = outside
                     ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
                     : ctx.SrcOrTransparent(x - pad, y - pad);

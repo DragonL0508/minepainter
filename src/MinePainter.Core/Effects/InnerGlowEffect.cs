@@ -36,6 +36,9 @@ public sealed record InnerGlowEffect : IEffect
     public string Category => "物件";
     public int SourceMargin => Pad;
 
+    /// <summary>畫布的邊也要亮的話，圖層一搬，亮的地方就跟著換。</summary>
+    public bool IsPositionIndependent => !GlowCanvasEdge;
+
     private int Pad => Math.Min(Size, 100) + Math.Min(Spread, 30) + 2;
 
     private static readonly ParamDef ModeParam =
@@ -129,7 +132,7 @@ public sealed record InnerGlowEffect : IEffect
             var dx = ctx.Region.Left + sx;
             var dy = ctx.Region.Top + sy;
             int a;
-            if (dx < 0 || dy < 0 || dx >= ctx.DocSize.Width || dy >= ctx.DocSize.Height)
+            if (!ctx.Canvas.Contains(dx, dy))
             {
                 if (!GlowCanvasEdge) return reach;
                 a = 0;

@@ -8,6 +8,7 @@ using MinePainter.App.Rendering;
 using MinePainter.App.Views;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
+using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
 using MinePainter.Core.Tools;
 using MinePainter.Core.Vectors;
@@ -90,6 +91,57 @@ public class CanvasPointerTests
         Assert.Equal(text.Position, Assert.IsType<TextElement>(Assert.Single(layer.Elements)).Position);
         canvas.ClearSession();
         window.Close();
+    }
+
+    /// <summary>拖著的時候按方向鍵：以前兩邊各走各的，放開時滑鼠的位移蓋掉方向鍵走的，還多出一步復原。</summary>
+    [AvaloniaFact]
+    public async Task 滑鼠拖著時按方向鍵_不理()
+    {
+        using var session = NewSession();
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        session.ActiveTool = session.Move;
+        var (canvas, window) = Show(session);
+        var frames = 0;
+        canvas.FrameTick += () => frames++;
+
+        window.MouseDown(new Point(100, 100), MouseButton.Left);
+        window.MouseMove(new Point(120, 110), RawInputModifiers.LeftMouseButton);
+        window.KeyPressQwerty(PhysicalKey.ArrowRight, RawInputModifiers.None);
+        await Until(() => frames > 3);
+        window.MouseMove(new Point(140, 120), RawInputModifiers.LeftMouseButton);
+        window.MouseUp(new Point(140, 120), MouseButton.Left);
+        window.KeyReleaseQwerty(PhysicalKey.ArrowRight, RawInputModifiers.None);
+        canvas.ClearSession();
+        window.Close();
+
+        Assert.Equal(new SKPointI(40, 20), layer.Offset);
+        Assert.Single(session.History.UndoStack);
+    }
+
+    /// <summary>方向鍵還按著就用滑鼠去拖：前一段先收成一步，兩個動作各自復原。</summary>
+    [AvaloniaFact]
+    public async Task 方向鍵按著時按下滑鼠_微移先收成一步()
+    {
+        using var session = NewSession();
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        session.ActiveTool = session.Move;
+        var (canvas, window) = Show(session);
+
+        canvas.Focus();
+        window.KeyPressQwerty(PhysicalKey.ArrowRight, RawInputModifiers.None);
+        await Until(() => layer.Offset.X > 8);
+        Assert.True(layer.Offset.X > 8, "前提：滑行了一段");
+        window.MouseDown(new Point(100, 100), MouseButton.Left);
+        Assert.Single(session.History.UndoStack);
+        window.MouseMove(new Point(130, 100), RawInputModifiers.LeftMouseButton);
+        window.MouseUp(new Point(130, 100), MouseButton.Left);
+        canvas.ClearSession();
+        window.Close();
+
+        Assert.Equal(2, session.History.UndoStack.Count);
+        session.Undo();
+        session.Undo();
+        Assert.Equal(SKPointI.Empty, layer.Offset);
     }
 
     private sealed class BrokenTool : ITool
