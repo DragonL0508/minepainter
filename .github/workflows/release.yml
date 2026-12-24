@@ -39,6 +39,10 @@ jobs:
           "tag=v$v" >> $env:GITHUB_OUTPUT
 
       - name: 跑測試（Core＋App headless）
+        # xunit 讓測試本身就跑在執行緒池上，這台機器只有四核：四項測試剛好都在等背景工作時，池子裡沒有人去做那些
+        # 工作，機器又忙的話池子十幾秒都不肯加人，測試就以為背景沒開工。一開始就給足（十六進位，＝32 條）。
+        env:
+          DOTNET_ThreadPool_ForceMinWorkerThreads: "20"
         run: dotnet test MinePainter.sln -c Release --nologo
 
       # 沿用本機那支 publish.bat：發佈參數只有一份，CI 產出的 exe 與本機一模一樣

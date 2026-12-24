@@ -41,6 +41,10 @@ jobs:
         run: dotnet build MinePainter.sln -c Release --no-restore --nologo
 
       - name: 測試（Core ＋ App headless）
+        # xunit 讓測試本身就跑在執行緒池上，這台機器只有四核：四項測試剛好都在等背景工作時，池子裡沒有人去做那些
+        # 工作，機器又忙的話池子十幾秒都不肯加人，測試就以為背景沒開工。一開始就給足（十六進位，＝32 條）。
+        env:
+          DOTNET_ThreadPool_ForceMinWorkerThreads: "20"
         run: dotnet test MinePainter.sln -c Release --no-build --nologo --logger "trx;LogFileName=results.trx" --results-directory TestResults
 
       # 上面的測試全是 CPU 畫布；真正的畫面走 GPU。這裡沒有顯示卡，Windows 用軟體模擬的 D3D11 跑同一條路，
