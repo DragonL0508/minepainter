@@ -17,12 +17,12 @@ namespace MinePainter.App.Rendering;
 /// </summary>
 public sealed unsafe partial class GpuLayerRenderer
 {
-    private abstract class SceneNode(LayerNode node)
+    private abstract class SceneNode(LayerNode? node)
     {
-        public readonly float Opacity = node.Opacity;
-        public readonly BlendMode BlendMode = node.BlendMode;
-        public readonly int RestrictedChannels = node.RestrictedChannels;
-        public readonly LayerMask? Mask = node.Mask;
+        public readonly float Opacity = node?.Opacity ?? 1f;
+        public readonly BlendMode BlendMode = node?.BlendMode ?? BlendMode.Normal;
+        public readonly int RestrictedChannels = node?.RestrictedChannels ?? 0;
+        public readonly LayerMask? Mask = node?.Mask;
     }
 
     private sealed class SceneGroup(GroupLayer group) : SceneNode(group)
@@ -44,9 +44,10 @@ public sealed unsafe partial class GpuLayerRenderer
         public readonly List<SceneNode> Children = new();
     }
 
-    private sealed class SceneAdjustment(AdjustmentLayer layer, SKColorFilter? filter) : SceneNode(layer)
+    /// <param name="layer">null＝群組自己的調色效果，暫時當成疊在它最上面的調整圖層（見 <see cref="ShootChildren"/>）。</param>
+    private sealed class SceneAdjustment(AdjustmentLayer? layer, IAdjustment adjustment, SKColorFilter? filter) : SceneNode(layer)
     {
-        public readonly IAdjustment Adjustment = layer.Adjustment; // 不可變，鎖外也讀得
+        public readonly IAdjustment Adjustment = adjustment; // 不可變，鎖外也讀得
 
         /// <summary>null＝濾鏡表達不了（3D LUT），畫的時候逐像素算。</summary>
         public readonly SKColorFilter? Filter = filter;
@@ -68,7 +69,7 @@ public sealed unsafe partial class GpuLayerRenderer
         public bool IsTransforming;
     }
 
-    private sealed record SceneStroke((SKColor Color, SKBlendMode Blend) Ink, List<(SKImage Image, SKRectI At)> Tiles)
+    private sealed record SceneStroke((SKColor Color, SKBlendMode Blend) Ink, List<(SKImage Image, SKRectI At)> Tiles, SKColorFilter? Colors)
     {
         public bool IsEraser => Ink.Blend == SKBlendMode.DstOut;
     }
@@ -92,6 +93,7 @@ public sealed unsafe partial class GpuLayerRenderer
     private readonly Dictionary<long, (SKImage Image, long Used)> _strokeTiles = new();
 
     private readonly Dictionary<Guid, (IAdjustment Adjustment, SKColorFilter Filter, long Used)> _adjustments = new();
+    private readonly List<SKColorFilter> _composed = new(); // 只活一幀
 
     private readonly HashSet<GroupLayer> _open = new(); // 見 OpenGroups
 
@@ -157,7 +159,7 @@ public sealed unsafe partial class GpuLayerRenderer
             switch (child)
             {
                 case AdjustmentLayer adjustment:
-                    scene.Children.Add(new SceneAdjustment(adjustment, AdjustmentFilter(adjustment.Id, adjustment.Adjustment)));
+                    scene.Children.Add(new SceneAdjustment(adjustment, adjustment.Adjustment, AdjustmentFilter(adjustment.Id, adjustment.Adjustment)));
                     break;
                 case RasterLayer raster:
                     scene.Children.Add(ShootLayer(raster, session, gesture));
@@ -170,6 +172,9 @@ public sealed unsafe partial class GpuLayerRenderer
                     break;
             }
         }
+        // 看的是子層本身，整組的效果還沒套上去：調色先補上，理由同 ColorsOf
+        foreach (var (id, adjustment) in ColorsIn(group))
+            scene.Children.Add(new SceneAdjustment(null, adjustment, AdjustmentFilter(id, adjustment)));
     }
 
     /// <summary>
@@ -216,7 +221,7 @@ public sealed unsafe partial class GpuLayerRenderer
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
             // 放開之後也一直頂到新像素換進圖層、它的效果有預覽可看（或算好）為止，中間不會露出舊的樣子
-            scene.Cover = Place(PlacedImage.Of(moving, gesture!.Warp));
+            scene.Cover = Place(PlacedImage.Of(moving, gesture!.Warp), moving.IsElements ? null : ColorsOf(raster));
             hasElements = raster.EffectsRendered || moving.IsElements;
         }
         else
@@ -225,7 +230,7 @@ public sealed unsafe partial class GpuLayerRenderer
             // 剛放回來的內容：效果重算好之前，那一份裡還沒有它，先墊上殘影
             if (session.Ghost is { } ghost && ReferenceEquals(ghost.Layer, raster) && raster.HasActiveEffects && !cache.UpToDate)
             {
-                scene.Cover = Place(PlacedImage.Of(ghost));
+                scene.Cover = Place(PlacedImage.Of(ghost), ghost.ElementId == null ? ColorsOf(raster) : null);
                 scene.CoverOn = MissingFrom(scene, ghost.IsInProxy);
             }
         }
@@ -233,11 +238,11 @@ public sealed unsafe partial class GpuLayerRenderer
         // 含烙進去之後的餘暉（見 StrokeBuffer.IsLingering）
         if (session.StrokeBuffer.ShouldOverlay(raster))
         {
-            scene.Stroke = new SceneStroke(session.StrokeBuffer.Ink, ShootMask(session.StrokeBuffer.Mask));
+            scene.Stroke = new SceneStroke(session.StrokeBuffer.Ink, ShootMask(session.StrokeBuffer.Mask), ColorsOf(raster));
             if (session.StrokeBuffer.IsLingering) scene.StrokeOn = MissingFrom(scene, session.StrokeBuffer.IsInProxy(raster));
         }
         if (session.Floating is { } floating && floating.LayerId == raster.Id)
-            scene.Images.Add(Place(PlacedImage.Of(floating)));
+            scene.Images.Add(Place(PlacedImage.Of(floating), ColorsOf(raster)));
         // 手勢中的物件（「物件＋效果」的快照）照層序畫在它自己那一層的位置，上面有東西也不會被蓋錯
         if (session.ElementOverlay is { Image: not null } drag && ReferenceEquals(drag.Layer, raster))
             scene.Images.Add(Place(PlacedImage.Of(drag)));
@@ -274,12 +279,16 @@ public sealed unsafe partial class GpuLayerRenderer
             scene.Filter = AdjustmentFilter(pending.Entry.Id, ((AdjustmentEffect)pending.Entry.Effect).Adjustment);
             scene.FromCache &= !pending.OnBase;
         }
-        else if (cache.Proxy is { } proxy)
+        else
         {
-            scene.Proxy = Want(proxy.Surface, raster.Offset, proxy.Level);
-            scene.Window = proxy.Window;
-            scene.Window.Offset(raster.Offset.X, raster.Offset.Y);
-            if (scene.Window.Contains(_visible)) return true;
+            if (!scene.FromCache) scene.Filter = ColorsOf(raster);
+            if (cache.Proxy is { } proxy)
+            {
+                scene.Proxy = Want(proxy.Surface, raster.Offset, proxy.Level);
+                scene.Window = proxy.Window;
+                scene.Window.Offset(raster.Offset.X, raster.Offset.Y);
+                if (scene.Window.Contains(_visible)) return true;
+            }
         }
         scene.Pixels = Want(scene.FromCache ? cache.Surface : raster.Surface, raster.Offset);
         return scene.FromCache;
@@ -329,12 +338,39 @@ public sealed unsafe partial class GpuLayerRenderer
         return filter;
     }
 
+    /// <summary>
+    /// 這一層的調色效果合成一道濾鏡。畫的是還沒套過效果的原始像素時（變形中的整層、提起的選取、畫到一半的筆劃，
+    /// 或效果一份都還沒算好）先補上：外框、模糊可以晚點來，顏色一拖就跳回原本的卻很醒目。
+    /// 濾鏡表達不了的（3D LUT）不算。
+    /// </summary>
+    private SKColorFilter? ColorsOf(RasterLayer raster)
+    {
+        SKColorFilter? all = null;
+        foreach (var (id, adjustment) in ColorsIn(raster))
+        {
+            if (AdjustmentFilter(id, adjustment) is not { } filter) continue;
+            if (all == null) all = filter;
+            else _composed.Add(all = SKColorFilter.CreateCompose(filter, all));
+        }
+        return all;
+    }
+
+    /// <summary>效果堆疊裡的調色，先套的在前。只套在選取裡的不算。</summary>
+    private static IEnumerable<(Guid Id, IAdjustment Adjustment)> ColorsIn(LayerNode node)
+    {
+        foreach (var entry in node.Effects)
+            if (entry is { Enabled: true, Mask: null, Effect: AdjustmentEffect { Adjustment: var adjustment } })
+                yield return (entry.Id, adjustment);
+    }
+
     /// <summary>這一幀畫完了（或出錯了）：佔住的格與影像都要還，不管走到哪一步。</summary>
     private void EndScene()
     {
         ReleaseJobs();
         foreach (var image in _images) image.Dispose();
         _images.Clear();
+        foreach (var filter in _composed) filter.Dispose();
+        _composed.Clear();
         _sets.Clear();
     }
 }

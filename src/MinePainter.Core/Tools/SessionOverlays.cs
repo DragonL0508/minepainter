@@ -367,6 +367,9 @@ internal sealed class SessionOverlays(EditorSession session)
     /// <summary>整層拖曳中的那些層。GPU 路徑要知道：它們所在的群組，整組套過效果的那一份追不上手勢。</summary>
     public RasterLayer[] DraggedLayers => _dragged;
 
+    /// <summary>方向鍵按著不放，這些層（或裡面的物件）一步一步在搬：跟拖曳是同一回事，用 <see cref="EndLayerDrag"/> 收尾。</summary>
+    public void GlideLayers(RasterLayer[] layers) => _dragged = layers;
+
     /// <summary>
     /// 開始拖曳整個圖層（群組＝它的每一層）。只有一層的話把它從合成結果裡拆下來，改由畫面覆疊。
     ///

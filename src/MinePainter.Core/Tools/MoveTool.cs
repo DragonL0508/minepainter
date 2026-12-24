@@ -602,7 +602,8 @@ public sealed class MoveTool : ITool
         session.Selection is { IsEmpty: false } &&
         session.Document.ActiveLayer is RasterLayer { IsTextLayer: false };
 
-    public static bool Nudge(EditorSession session, int dx, int dy)
+    /// <param name="gliding">按著不放、一直在滑行：畫面照拖曳的方式畫。滑行結束要叫 <see cref="EditorSession.EndLayerDrag"/>。</param>
+    public static bool Nudge(EditorSession session, int dx, int dy, bool gliding = false)
     {
         if (dx == 0 && dy == 0) return false;
         var doc = session.Document;
@@ -645,6 +646,7 @@ public sealed class MoveTool : ITool
             }
             if (layer != null && element != null)
             {
+                if (gliding) session.GlideLayers(layer);
                 VectorCommands.ReplaceElement(doc, session.History, layer, element, element.Translated(dx, dy), "微調物件");
                 session.RefreshSelectionHandles();
                 return true;
@@ -659,6 +661,7 @@ public sealed class MoveTool : ITool
             case GroupLayer group: layers.AddRange(History.DocumentCommands.RasterLayers(group)); break;
         }
         if (layers.Count == 0) return false;
+        if (gliding) session.GlideLayers([.. layers]);
 
         var oldOffsets = layers.Select(l => l.Offset).ToArray();
         var newOffsets = oldOffsets.Select(o => new SKPointI(o.X + dx, o.Y + dy)).ToArray();

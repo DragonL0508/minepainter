@@ -360,6 +360,7 @@ public sealed partial class EditorSession : IDisposable
 
     /// <summary>render thread 讀取：整層拖曳中的那些層（群組＝它的每一層）。</summary>
     public RasterLayer[] DraggedLayers => _overlays.DraggedLayers;
+    internal void GlideLayers(params RasterLayer[] layers) => _overlays.GlideLayers(layers);
 
     /// <summary>開始拖曳整層（群組＝它的每一層）；回傳有沒有走覆疊快路徑。</summary>
     public bool BeginLayerDrag(params RasterLayer[] layers) => _overlays.BeginLayerDrag(layers);

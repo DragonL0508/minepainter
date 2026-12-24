@@ -1,4 +1,7 @@
+using Avalonia.Input;
 using MinePainter.App.Rendering;
+using MinePainter.App.Views;
+using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -328,11 +331,102 @@ public sealed class EffectHandoverTests : IDisposable
         uint Edge() => Frame(session)[Home.MidY * FrameStage.Width + edge];
     }
 
+    /// <summary>只點一下的照舊等整組算好，外框才不會閃一下；按著不放的追不上，跟拖曳一樣逐層畫。</summary>
+    [Fact]
+    public void 在有效果的群組裡按住方向鍵_東西跟著走()
+    {
+        using var session = Open(onGroup: true, covered: false);
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        var before = Frame(session);
+        var nudge = new CanvasNudgeController();
+        nudge.Begin(session, Key.Right, shift: false);
+        nudge.Step(session, .016, () => { });
+        Assert.Equal(1, layer.Offset.X);
+        FrameStage.Same(before, Frame(session));
+
+        nudge.Step(session, .4, () => { });
+        Assert.True(layer.Offset.X > 10, "前提：滑行了一段");
+        Shows(session, "滑行中", Moved());
+        CatchUp(session, Background.算好了);
+        Shows(session, "滑行中，剛好算好", Moved());
+        nudge.Step(session, .1, () => { });
+        Shows(session, "繼續滑行", Moved());
+        nudge.End(Key.Right);
+        nudge.Step(session, .016, () => { });
+        Assert.Empty(session.DraggedLayers);
+        Shows(session, "剛放開", Moved());
+        Settles(session, Moved());
+
+        SKRectI Moved() => SKRectI.Create(Home.Left + layer.Offset.X, Home.Top, Home.Width, Home.Height);
+    }
+
+    /// <summary>外框、模糊可以等放下再說；調過的顏色一拖就跳回原本的、放下又變回來，就很醒目。</summary>
+    [Theory]
+    [InlineData("變形", false)]
+    [InlineData("變形", true)]
+    [InlineData("搬動選取", false)]
+    [InlineData("搬動選取", true)]
+    [InlineData("筆刷", false)]
+    [InlineData("筆刷", true)]
+    public void 調過色的圖層與群組_手勢中與剛放開都是調過的顏色(string what, bool onGroup)
+    {
+        using var session = Open(onGroup, covered: false);
+        var layer = session.Document.ActiveLayer!;
+        lock (session.Document.SyncRoot)
+            (onGroup ? layer.Parent! : layer).SetEffects(
+            [
+                LayerEffect.Create(new AdjustmentEffect(new InvertAdjustment())),
+                LayerEffect.Create(new ObjectOutlineEffect { Width = 6 }),
+                LayerEffect.Create(new AdjustmentEffect(new HueSaturationAdjustment(Hue: 100))),
+            ]);
+        LayerEffectRenderer.RenderAllNow(session.Document);
+        var color = At(Center(Home));
+        Assert.True(FrameStage.Difference(color, (uint)SKColors.Red) > 100, "前提：調過色的看得出來");
+
+        var spot = Center(Away);
+        switch (what)
+        {
+            case "變形":
+                var transform = session.BeginTransform()!;
+                transform.BeginGesturePreview(session.LiveElementRendering);
+                transform.TargetRect = new SKRect(Away.Left, Away.Top, Away.Right + 30, Away.Bottom + 30);
+                transform.Apply(preview: true);
+                Stays("拖曳中");
+                transform.EndGesture();
+                Stays("剛放開");
+                session.CommitTransform();
+                break;
+            case "搬動選取":
+                Select(session, Home);
+                Assert.NotNull(session.LiftSelection());
+                session.Floating!.TargetRect = Away;
+                Stays("搬動中");
+                session.CommitFloating();
+                break;
+            case "筆刷":
+                spot = new SKPoint(150, Away.MidY);
+                session.Foreground = SKColors.Red;
+                Draw(session, session.Brush, spot.Y, opacity: 1);
+                Stays("畫到一半");
+                Lift(session, session.Brush, spot.Y);
+                break;
+        }
+        Stays("落地");
+        CatchUp(session, Background.預覽到了);
+        Stays("預覽到了");
+        CatchUp(session, Background.算好了);
+        Stays("算好了");
+
+        uint At(SKPoint point) => Frame(session)[(int)point.Y * FrameStage.Width + (int)point.X];
+        void Stays(string when) =>
+            Assert.True(FrameStage.Difference(color, At(spot)) <= 3, $"{when}：該是 {color:X8}，實際 {At(spot):X8}");
+    }
+
     /// <summary>沿著 y 畫半透明的一劃，畫到一半就停。</summary>
-    private static void Draw(EditorSession session, BrushTool brush, float y)
+    private static void Draw(EditorSession session, BrushTool brush, float y, float opacity = .5f)
     {
         brush.Settings.Radius = 12;
-        brush.Settings.Opacity = .5f;
+        brush.Settings.Opacity = opacity;
         brush.OnPointerDown(new ToolPointerEvent(new SKPoint(60, y), 1f), session);
         for (var x = 80; x <= 240; x += 20) brush.OnPointerMove(new ToolPointerEvent(new SKPoint(x, y), 1f), session);
     }

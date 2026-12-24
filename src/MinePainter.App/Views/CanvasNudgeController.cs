@@ -71,6 +71,7 @@ internal sealed class CanvasNudgeController
             var added = count - _nudgeUndoBase;
             if (added > 1 && count == _nudgeUndoTop) session.History.CollapseLast(added);
             session.EndFloatingGesture();
+            session.EndLayerDrag();
         }
         _nudgeUndoBase = -1;
         _glide.Reset();
@@ -95,7 +96,7 @@ internal sealed class CanvasNudgeController
         var (dx, dy) = _glide.Step(dt);
         if (session.History.UndoStack.Count != _nudgeUndoTop && _nudgeUndoBase >= 0)
             _nudgeUndoBase = session.History.UndoStack.Count; // 別人動過堆疊：從這裡重新算起
-        if ((dx != 0 || dy != 0) && Core.Tools.MoveTool.Nudge(session, dx, dy)) changed();
+        if ((dx != 0 || dy != 0) && Core.Tools.MoveTool.Nudge(session, dx, dy, _glide.IsGliding)) changed();
         _nudgeUndoTop = session.History.UndoStack.Count;
 
         // 都放開、殘餘也送完了 → 收尾（把這一段的歷史併回一步）

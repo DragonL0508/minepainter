@@ -28,6 +28,9 @@ public sealed unsafe partial class GpuLayerRenderer
         public readonly SKPixmap? Pixels;
         public readonly BlockSet? Blocks;
 
+        /// <summary>這張是還沒套過效果的原始像素，畫的時候補上那一層的調色（見 <see cref="ColorsOf"/>）。</summary>
+        public SKColorFilter? Colors;
+
         public SceneImage(PlacedImage placed)
         {
             Placed = placed;
@@ -83,9 +86,9 @@ public sealed unsafe partial class GpuLayerRenderer
     private long _overlayUsedMs; // 0＝沒有東西要收
 
     /// <summary>這一幀要疊上這張影像（鎖內）；大張的貼哪幾塊等整棵樹走完再一起決定。</summary>
-    private SceneImage Place(PlacedImage placed)
+    private SceneImage Place(PlacedImage placed, SKColorFilter? colors = null)
     {
-        var image = new SceneImage(placed);
+        var image = new SceneImage(placed) { Colors = colors };
         _images.Add(image);
         if (image.Blocks is { } blocks)
         {
@@ -148,6 +151,18 @@ public sealed unsafe partial class GpuLayerRenderer
     }
 
     private void DrawPlaced(SKCanvas canvas, SceneImage image)
+    {
+        if (image.Colors is { } colors)
+        {
+            using var paint = new SKPaint { ColorFilter = colors };
+            canvas.SaveLayer(paint);
+            DrawOriginal(canvas, image);
+            canvas.Restore();
+        }
+        else DrawOriginal(canvas, image);
+    }
+
+    private void DrawOriginal(SKCanvas canvas, SceneImage image)
     {
         if (image.Blocks is not { } blocks)
         {

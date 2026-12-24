@@ -50,6 +50,9 @@ public sealed class NudgeGlide
     /// <summary>有沒有按著方向鍵。</summary>
     public bool AnyHeld => _held.Count > 0;
 
+    /// <summary>按得夠久，已經在滑行了；只是點一下的不算。</summary>
+    public bool IsGliding => _held.Count > 0 && _heldSeconds > HoldDelay;
+
     /// <summary>
     /// 方向鍵按下。<paramref name="step"/> 是這一下要走的格數（一般 1、Shift 10）。
     /// 回傳 false＝這是 OS 的按鍵重複（已經在滑行了），呼叫端不必再做別的事。
