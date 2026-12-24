@@ -976,11 +976,11 @@ public sealed class TransformSession : IDisposable
             if (touchedPixels || OffsetDelta != SKPointI.Empty)
             {
                 var display = OffsetRect(item.LastStamp, OffsetDelta);
-                var dirty = display.IsEmpty ? item.SrcBounds
-                    : item.SrcBounds.IsEmpty ? display : SKRectI.Union(display, item.SrcBounds);
+                var dirty = display.IsEmpty ? item.StartBounds
+                    : item.StartBounds.IsEmpty ? display : SKRectI.Union(display, item.StartBounds);
                 if (!dirty.IsEmpty) item.Layer.Invalidate(dirty);
             }
-            item.LastStamp = item.SrcBounds;
+            item.LastStamp = item.StartBounds;
         }
         ResetStampStateToOriginal();
     }
@@ -1023,9 +1023,9 @@ public sealed class TransformSession : IDisposable
                 TileDeltaEntry? pixelEntry;
                 lock (_doc.SyncRoot)
                 {
-                    var affected = item.SrcBounds.IsEmpty ? item.LastStamp
-                        : item.LastStamp.IsEmpty ? item.SrcBounds
-                        : SKRectI.Union(item.SrcBounds, item.LastStamp);
+                    var affected = item.StartBounds.IsEmpty ? item.LastStamp
+                        : item.LastStamp.IsEmpty ? item.StartBounds
+                        : SKRectI.Union(item.StartBounds, item.LastStamp);
                     var layerRect = new SKRectI(
                         affected.Left - item.BaseOffset.X, affected.Top - item.BaseOffset.Y,
                         affected.Right - item.BaseOffset.X, affected.Bottom - item.BaseOffset.Y);

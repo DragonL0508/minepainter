@@ -11,6 +11,7 @@ internal sealed class TransformItem
     public required RasterLayer Layer;
     public required SKImage? Pixels;         // null = 該層沒有像素（可能只有文字）
     public required SKRectI SrcBounds;       // 像素內容的 doc 範圍（Pixels 的位置；Offset=Base 時）
+    public required SKRectI StartBounds;     // 開始時圖層裡實際有內容的 doc 範圍；續接時不是 SrcBounds（那是原圖最初的位置）
     public required SKPointI BaseOffset;     // 開始時的圖層 Offset（平移位移疊在它之上）
     public required TileSnapshot Before;
     public required VectorElement[] StartElements;

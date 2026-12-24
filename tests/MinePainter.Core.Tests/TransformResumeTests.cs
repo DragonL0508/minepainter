@@ -89,6 +89,34 @@ public class TransformResumeTests
     }
 
     [Fact]
+    public void 續接的變形復原後_上一輪的內容要回得來()
+    {
+        // 上一輪縮小並搬遠；這一輪從原始高清續接再搬一次。復原要記的是「這一輪開始時內容在哪」，
+        // 不是原圖最初的位置 —— 以前記成後者，復原之後那一層就空了
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(2000, 2000, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        lock (session.Document.SyncRoot) layer.Surface.Fill(new SKRectI(10, 10, 110, 110), SKColors.Red);
+        session.ActiveTool = session.Move;
+
+        var first = session.BeginTransform()!;
+        first.TargetRect = SKRect.Create(1500, 1500, 50, 50);
+        first.Apply(preview: false);
+        session.CommitTransform();
+        Assert.Equal(SKColors.Red, Px(layer, 1525, 1525));
+
+        var second = session.BeginTransform()!;
+        Assert.True(second.IsResumed);
+        second.TargetRect = SKRect.Create(800, 100, 80, 80);
+        second.Apply(preview: false);
+        session.CommitTransform();
+        Assert.Equal(SKColors.Red, Px(layer, 840, 140));
+
+        Assert.True(session.Undo());
+        Assert.Equal(SKColors.Red, Px(layer, 1525, 1525));
+        Assert.Equal(0, Px(layer, 840, 140).Alpha);
+    }
+
+    [Fact]
     public void Transform_ResumeSurvivesUnrelatedEdits_ButDropsWhenPixelsAreEdited()
     {
         using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));

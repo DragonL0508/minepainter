@@ -89,6 +89,7 @@ internal static class TransformSourceCapture
                     Before = layer.Surface.Snapshot(),
                     StartElements = elements,
                     LastStamp = docRect,
+                    StartBounds = docRect,
                 });
             }
         }
@@ -139,6 +140,7 @@ internal static class TransformSourceCapture
                     Before = layer.Surface.Snapshot(),
                     StartElements = layer.HasElements ? layer.Elements.ToArray() : Array.Empty<VectorElement>(),
                     LastStamp = current,
+                    StartBounds = current,
                     OwnsPixels = false, // 像素是圖層 LayerPixelSource 那份，session 只是借用
                     PreMatrix = pre,
                     Borrowed = source,
