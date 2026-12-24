@@ -191,8 +191,9 @@ public sealed partial class Compositor : IDisposable
 
         lock (_dirtyGate)
         {
-            // 平常模式的髒格本來就在排隊，只有被淘汰掉的要補；OnDemand 的髒格要有人開口才算
-            var ask = _dirty.TryGetValue(idx, out var since) ? _onDemand && since != 0 : !found;
+            // 走到這裡的，不是手上沒有圖可以先給，就是 OnDemand（髒格要有人開口才算）：要了就馬上做。
+            // 沒有圖還等冷卻的話，畫面上那一格就一直是棋盤格
+            var ask = _dirty.TryGetValue(idx, out var since) ? since != 0 : !found;
             if (ask && !_inFlight.Contains(idx))
             {
                 _dirty[idx] = 0;
@@ -262,6 +263,9 @@ public sealed partial class Compositor : IDisposable
         lock (_effectGate) _effectCts = new CancellationTokenSource();
         IsSuspended = false;
         MarkDirty(_document.Bounds); // 整張失效，效果執行緒也會被叫醒
+        // 收起來之後才標髒的格（遲到的一幀來要、剛好算完的效果）不算新的，MarkDirty 不會為它們叫 worker；
+        // 而 worker 那時看過一眼就睡下了，這裡不叫，切回來的分頁會一直是棋盤格
+        lock (_dirtyGate) Monitor.PulseAll(_dirtyGate);
     }
 
     private void WorkerLoop()
@@ -322,7 +326,7 @@ public sealed partial class Compositor : IDisposable
         into.Clear();
         lock (_dirtyGate)
         {
-            if (_dirty.Count == 0) return;
+            if (_dirty.Count == 0 || IsSuspended) return; // 收起來的分頁不留合成結果，髒格等切回來再做
 
             var ready = _onDemand ? 0 : Environment.TickCount64 - DirtyCoolDownMs; // OnDemand：有人開口的（0）才做
             var visible = _visibleTiles;

@@ -103,6 +103,62 @@ public class CompositorOnDemandTests
         });
     }
 
+    /// <summary>
+    /// 打開 3D LUT 的眼睛就會切回平常模式，手上一張圖都沒有：這時還照「停手才合成」的規矩等，使用者看到的就是棋盤格。
+    /// </summary>
+    [Fact]
+    public void 手上沒有圖的格_有人要就馬上合成_不等停手()
+    {
+        var (doc, layer, compositor) = Settled();
+        using var ownedDoc = doc;
+        using var owned = compositor;
+        compositor.OnDemand = true; // 快取還給系統
+        compositor.OnDemand = false;
+        var idx = new TileIndex(2, 1);
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            layer.InvalidateAppearance(); // 每一輪都又改一次：冷卻一直重新計時，照等的話永遠輪不到
+            if (compositor.TryGetTile(idx, out _)) return true;
+            Thread.Sleep(10);
+            return false;
+        }, Patience), "要了卻一直在等停手");
+    }
+
+    /// <summary>
+    /// 切走分頁之後還會有遲到的一幀來要格子、剛好算完的效果來標髒。那些格在切回來時都不算新的，
+    /// 而合成執行緒看過一眼就睡下了：沒有人叫它，看合成結果的分頁（例如有 3D LUT 的）就一直是棋盤格。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void 切走分頁之後又有格標髒_背景不合成_切回來照樣補齊(bool lateFrame)
+    {
+        var (doc, layer, compositor) = Settled();
+        using var ownedDoc = doc;
+        using var owned = compositor;
+        var rendered = compositor.TilesRendered;
+
+        compositor.Suspend();
+        if (lateFrame)
+            Assert.All(TileIndex.CoveringRect(doc.Bounds), idx => Assert.False(compositor.TryGetTile(idx, out _)));
+        else
+            Paint(doc, layer, doc.Bounds, SKColors.Blue);
+        Thread.Sleep(Compositor.DirtyCoolDownMs * 2); // 讓合成執行緒看過一眼、睡下去
+        Assert.Equal(rendered, compositor.TilesRendered);
+        Assert.Equal(0, compositor.CachedTileCount);
+
+        compositor.Resume();
+
+        // 補齊之前不能用 TryGetTile 看：要不到圖的那一問自己就會叫醒它
+        Assert.True(SpinWait.SpinUntil(() => compositor.DirtyCount == 0, Patience), "切回來之後沒有人合成");
+        Assert.All(TileIndex.CoveringRect(doc.Bounds), idx =>
+        {
+            Assert.True(compositor.TryGetTile(idx, out var image));
+            Assert.Equal(lateFrame ? SKColors.Red : SKColors.Blue, Center(image));
+        });
+    }
+
     /// <summary>一格要 5 ms 的調整圖層：每條執行緒做完一格就超過一批的時間了。</summary>
     private sealed record SlowAdjustment : IAdjustment
     {
