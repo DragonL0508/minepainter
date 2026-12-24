@@ -46,4 +46,12 @@ public class FontDropdownRefillTests
         Assert.Equal("Font 200", combo.SelectedItem);
         window.Close();
     }
+
+    [AvaloniaFact]
+    public void 字型預熱整個在背景做_不必介面執行緒幫忙()
+    {
+        // 這裡就是介面執行緒：卡著等，預熱有任何一步要回來做的話就永遠等不到
+        Assert.True(FontCatalog.WarmUp().Wait(TimeSpan.FromSeconds(60)));
+        Assert.Equal("Arial", FontCatalog.SafeFontFamily("Arial").Name); // 建不出來會默默換成預設字型
+    }
 }

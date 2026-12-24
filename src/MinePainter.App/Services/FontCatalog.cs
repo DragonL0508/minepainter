@@ -61,14 +61,14 @@ public static class FontCatalog
         foreach (var family in Core.Vectors.ExtraFonts.Families)
         {
             StyleCache.TryRemove(family, out _);
-            FamilyCache.Remove(family);
+            FamilyCache.TryRemove(family, out _);
         }
         Changed?.Invoke();
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, FontStyleOption[]> StyleCache = new();
-    private static readonly Dictionary<string, FontFamily> FamilyCache = new();
-    private static bool _warmed;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, FontFamily> FamilyCache = new();
+    private static Task? _warmUp;
 
     /// <summary>
     /// 家族可用的直立字重（斜體交給 I 鈕），依字重排序；列不出來時退回單一 Regular 400。
@@ -106,42 +106,28 @@ public static class FontCatalog
     }
 
     /// <summary>
-    /// 啟動後預熱：字重列舉丟到背景執行緒（純 Skia，與 UI 無關），GlyphTypeface 探測在 UI 執行緒
-    /// 閒置時分批做（Avalonia 的字型物件要在 UI 執行緒建）。之後切字型就只剩查表。
+    /// 啟動後預熱，之後切字型就只剩查表。整個在背景做（Avalonia 的字型快取可以跨執行緒用）：
+    /// 一兩百個家族就要一秒，放在介面執行緒的話，剛打開程式那段時間會一路卡頓。
     /// </summary>
-    public static void WarmUp()
+    public static Task WarmUp()
     {
-        if (_warmed) return;
-        _warmed = true;
         var families = Families;
-        Task.Run(() =>
+        return _warmUp ??= Task.Run(() =>
         {
-            foreach (var f in families) StylesFor(f);
+            foreach (var family in families)
+            {
+                StylesFor(family);
+                SafeFontFamily(family);
+            }
         });
-
-        var index = 0;
-        void Step()
-        {
-            var end = Math.Min(index + 8, families.Length);
-            for (; index < end; index++) SafeFontFamily(families[index]);
-            if (index < families.Length)
-                Avalonia.Threading.Dispatcher.UIThread.Post(Step, Avalonia.Threading.DispatcherPriority.Background);
-        }
-        Avalonia.Threading.Dispatcher.UIThread.Post(Step, Avalonia.Threading.DispatcherPriority.Background);
     }
 
     /// <summary>
     /// 某些字型 Avalonia 建不出 GlyphTypeface（變數字型集合、名稱含 # 等），直接指定
     /// FontFamily 會在排版時 crash —— 先探測，失敗就退回預設字面（Skia 渲染端自己會 fallback）。
     /// </summary>
-    public static FontFamily SafeFontFamily(string name)
-    {
-        if (string.IsNullOrEmpty(name)) return FontFamily.Default;
-        if (FamilyCache.TryGetValue(name, out var cached)) return cached;
-        var resolved = ProbeFontFamily(name);
-        FamilyCache[name] = resolved;
-        return resolved;
-    }
+    public static FontFamily SafeFontFamily(string name) =>
+        string.IsNullOrEmpty(name) ? FontFamily.Default : FamilyCache.GetOrAdd(name, ProbeFontFamily);
 
     private static FontFamily ProbeFontFamily(string name)
     {

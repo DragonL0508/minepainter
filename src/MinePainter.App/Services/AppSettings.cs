@@ -122,7 +122,8 @@ public sealed class AppSettings
         {
             if (File.Exists(FilePath))
             {
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath))
+                // 讀寫用同一份選項：型別資訊跟著選項快取，各用各的話第一次存檔又要重建（開檔記最近檔案時卡 40 ms）
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOptions)
                     ?? new AppSettings();
             }
         }

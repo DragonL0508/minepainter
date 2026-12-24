@@ -193,8 +193,8 @@ public partial class MainWindow : Window
             StartPerfLabelTimer();
             StartFramePerfLog();
             Canvas.Focus();
-            // 字型下拉的字重列舉／GlyphTypeface 探測預熱（一秒後、閒置時做），切字型才不會第一次碰到就卡
-            Avalonia.Threading.DispatcherTimer.RunOnce(Services.FontCatalog.WarmUp, TimeSpan.FromSeconds(1));
+            // 字型下拉的字重列舉／GlyphTypeface 探測預熱（一秒後在背景做），切字型才不會第一次碰到就卡
+            Avalonia.Threading.DispatcherTimer.RunOnce(() => Services.FontCatalog.WarmUp(), TimeSpan.FromSeconds(1));
 
             // 開發驗證用（GUI 驗證不得注入輸入，這是看到那些畫面的正規途徑）：
             // MINEPAINTER_DEBUG_TEXTFX=1 啟動即開進階文字設定；
