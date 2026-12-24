@@ -208,6 +208,12 @@ public static class EffectMath
         return sizes;
     }
 
+    /// <summary>
+    /// 長度參數（px）的保險，只擋壞檔案裡離譜的數字。要比滑桿拉到底、快速模式再放大到最大的輸出還長
+    /// （60 px，360p 放大到 16384 寬），不然匯出的外框會比畫布上看到的細。
+    /// </summary>
+    public const int MaxLength = 2000;
+
     /// <summary>來源 margin 建議：高斯模糊需要約 3σ ≈ 1.5 × radius 的外圍。</summary>
     public static int GaussianMargin(float radius) => (int)MathF.Ceiling(radius * 1.5f) + 2;
 

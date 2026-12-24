@@ -455,6 +455,33 @@ public class FastModeOutputTests
         Assert.True(pixel[2] > 250 && pixel[0] < 5, $"複本變成 BGRA（{string.Join(", ", pixel)}），跟著原文件變色了");
     }
 
+    /// <summary>
+    /// 1080p 上拉到底的長度，輸出 8K 要照四倍畫。以前效果自己有寫死的上限（外框 100 px、內陰影 50 px……），
+    /// 撞到之後不管原本拉多少都一樣，匯出的外框就比畫布上看到的細。
+    /// </summary>
+    [Fact]
+    public void 拉到底的長度再放大四倍_還是照著變長()
+    {
+        const int side = 1000;
+        var source = new uint[side * side];
+        for (var y = 250; y < 750; y++)
+        for (var x = 250; x < 750; x++)
+            source[y * side + x] = PixelProbe.Pattern(x, y) | 0xFF000000;
+
+        uint[] Render(SliderParam slider, object effect, double value)
+        {
+            var ctx = EffectContext.FromPixels(source, side, side);
+            ((IEffect)slider.With(effect, value)).Render(ctx);
+            return ctx.Dst.AsSpan(0, source.Length).ToArray();
+        }
+
+        var effects = EffectRegistry.InCategory("物件").Select(e => e.Create()).Concat([new SurfaceBlurEffect(), new FocusEffect()]);
+        foreach (var effect in effects)
+        foreach (var slider in effect.Parameters.OfType<SliderParam>().Where(p => p.Geometric))
+            Assert.False(Render(slider, effect, slider.Max * 4).AsSpan().SequenceEqual(Render(slider, effect, slider.Max * 3)),
+                $"{effect.Name}的「{slider.Label}」放大之後被卡在上限");
+    }
+
     /// <summary>效果的選取遮罩是 doc 座標的，放大時要跟著重取樣，不然遮罩只蓋到左上角。</summary>
     [Fact]
     public void 效果的遮罩會跟著放大()

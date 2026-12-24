@@ -39,8 +39,8 @@ public sealed record BevelEmbossEffect : IEffect
     public string Name => "斜角和浮雕";
     public string Category => "物件";
 
-    private int ClampedSize => Math.Clamp(Size, 1, 50);
-    private int ClampedSoften => Math.Clamp(Soften, 0, 16);
+    private int ClampedSize => Math.Clamp(Size, 1, MaxLength);
+    private int ClampedSoften => Math.Clamp(Soften, 0, MaxLength);
     private bool PaintsOutside => Style is 1 or 2 or 3;
 
     public int SourceMargin => ClampedSize + ClampedSoften * 2 + 2;

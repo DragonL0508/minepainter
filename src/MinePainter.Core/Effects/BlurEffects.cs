@@ -366,7 +366,7 @@ public sealed record SurfaceBlurEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var r = Math.Clamp(Radius, 0, 100); // 滑桿最少 1；縮小了算預覽時會縮到 0
+        var r = Math.Clamp(Radius, 0, MaxLength); // 滑桿最少 1；縮小了算預覽時會縮到 0
         var step = Math.Max(1, (int)Math.Ceiling(r / 12.0)); // 大半徑時抽樣，保持可互動
         var thr = Threshold * 2.55f;
         var r2 = r * r;

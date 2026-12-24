@@ -40,7 +40,7 @@ public sealed record InnerGlowEffect : IEffect
     public bool IsPositionIndependent => !GlowCanvasEdge;
     public bool SparesCanvasEdge => !GlowCanvasEdge;
 
-    private int Pad => Math.Min(Size, 100) + Math.Min(Spread, 30) + 2;
+    private int Pad => Math.Min(Size, MaxLength) + Math.Min(Spread, MaxLength) + 2;
 
     private static readonly ParamDef ModeParam =
         new ChoiceParam("mode", "模式", ["均勻", "指定角度"], o => ((InnerGlowEffect)o).Directional ? 1 : 0,
@@ -72,8 +72,8 @@ public sealed record InnerGlowEffect : IEffect
 
     public void Render(EffectContext ctx)
     {
-        var size = Math.Min(Size, 100);
-        var spread = Math.Min(Spread, 30);
+        var size = Math.Min(Size, MaxLength);
+        var spread = Math.Min(Spread, MaxLength);
         var opacity = Math.Clamp(Opacity, 0, 100) / 100f;
         if (opacity <= 0f) { ctx.CopySrcToDst(); return; }
 

@@ -252,7 +252,7 @@ internal sealed class PsdStyleWriter
 
     private static PsdDescriptorBuilder Bevel(BevelEmbossEffect b, bool enabled)
     {
-        var size = Math.Clamp(b.Size, 1, 50);
+        var size = Math.Clamp(b.Size, 1, 250); // Photoshop 最大就到這裡
         return new PsdDescriptorBuilder("ebbl")
             .Add("enab", enabled)
             .Add("present", true)

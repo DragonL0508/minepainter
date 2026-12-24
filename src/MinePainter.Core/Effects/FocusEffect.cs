@@ -39,7 +39,7 @@ public sealed record FocusEffect : IEffect
     /// <summary>以範圍中心為準 —— 換了範圍結果就不同，不能只重算髒區。</summary>
     public bool IsPositionIndependent => false;
 
-    public int SourceMargin => Mode == ModeDepth ? GaussianMargin(Math.Clamp(BlurRadius, 1, 100)) : 0;
+    public int SourceMargin => Mode == ModeDepth ? GaussianMargin(Math.Clamp(BlurRadius, 1, MaxLength)) : 0;
 
     private static readonly ParamDef ModeDef =
         new ChoiceParam("mode", "模式", ["景深", "對比", "飽和度", "亮度"], o => ((FocusEffect)o).Mode,
@@ -148,7 +148,7 @@ public sealed record FocusEffect : IEffect
 
     private void RenderDepth(EffectContext ctx, float[] weight)
     {
-        var maxRadius = Math.Clamp(BlurRadius, 0, 100); // 0＝預覽縮沒了
+        var maxRadius = Math.Clamp(BlurRadius, 0, MaxLength); // 0＝預覽縮沒了
         // 第 0 層是原圖，第 i 層模糊半徑 = maxRadius × i / BlurLevels
         var levels = new uint[BlurLevels + 1][];
         levels[0] = ctx.Src;

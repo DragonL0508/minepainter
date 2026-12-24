@@ -49,8 +49,8 @@ public sealed record ObjectOutlineEffect : IEffect
     public string Name => "外框";
     public string Category => "物件";
 
-    private int ClampedWidth => Math.Min(Width, 100);
-    private int ClampedSmooth => Math.Clamp(Smooth, 0, 20);
+    private int ClampedWidth => Math.Min(Width, MaxLength);
+    private int ClampedSmooth => Math.Clamp(Smooth, 0, MaxLength);
 
     /// <summary>往外長的那一部分寬度（外側＝全部、中央＝一半、內側＝0）。</summary>
     private int OuterWidth => Position switch { 1 => (ClampedWidth + 1) / 2, 2 => 0, _ => ClampedWidth };

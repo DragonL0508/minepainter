@@ -28,10 +28,12 @@ public sealed record InnerShadowEffect : IEffect
     public string Category => "物件";
 
     /// <summary>位移＋模糊都會用到鄰近的來源；輸出不會長到內容外（乘回自己的 alpha）。</summary>
-    public int SourceMargin => Math.Clamp(Distance, 0, 50) + ChokePixels + GaussianMargin(Math.Clamp(Size, 0, 50));
+    public int SourceMargin => ClampedDistance + ChokePixels + GaussianMargin(ClampedSize);
     public int OutputMargin => 0;
 
-    private int ChokePixels => (int)MathF.Round(Math.Clamp(Size, 0, 50) * Math.Clamp(Choke, 0, 100) / 100f);
+    private int ClampedDistance => Math.Clamp(Distance, 0, MaxLength);
+    private int ClampedSize => Math.Clamp(Size, 0, MaxLength);
+    private int ChokePixels => (int)MathF.Round(ClampedSize * Math.Clamp(Choke, 0, 100) / 100f);
 
     private static readonly ParamDef[] Params =
     [
@@ -56,10 +58,9 @@ public sealed record InnerShadowEffect : IEffect
     {
         var w = ctx.SrcWidth;
         var h = ctx.SrcHeight;
-        var distance = Math.Clamp(Distance, 0, 50);
-        var size = Math.Clamp(Size, 0, 50);
+        var distance = ClampedDistance;
         var choke = ChokePixels;
-        var blur = Math.Max(0, size - choke);
+        var blur = Math.Max(0, ClampedSize - choke);
 
         // 光從 angle 來 → 陰影往對面：數學座標的 (−cos, sin) 換到螢幕（y 往下）是 (−cos, +sin)
         var lightCcw = ctx.FollowedAngleCcw(Angle, RelativeToObject) * MathF.PI / 180f;
