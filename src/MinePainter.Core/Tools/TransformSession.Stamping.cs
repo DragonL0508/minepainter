@@ -90,7 +90,7 @@ public sealed partial class TransformSession
                     var m = matrix;
                     canvas.Concat(ref m);
                     canvas.DrawImage(pixels, item.SrcBounds.Left, item.SrcBounds.Top, paint);
-                }, cancel: cancel);
+                }, budgetBytes: AI.SystemMemory.SafeRequestBytes, cancel: cancel);
             }
             return stamps;
         }
@@ -105,7 +105,8 @@ public sealed partial class TransformSession
     private void LandStamp(StampPlan plan, TileStamp?[] stamps)
     {
         // 遮罩已在本 session 起點的文件座標；續接像素的前段矩陣不可重套。
-        var masks = _startMasks.Select(s => (s.Layer, Mask: s.Mask.Transformed(plan.Matrix, plan.Warp))).ToArray();
+        SKRect? frame = plan.Quad is { } quad ? QuadGeometry.Bounds(quad) : null;
+        var masks = _startMasks.Select(s => (s.Layer, Mask: s.Mask.Transformed(plan.Matrix, plan.Warp, frame))).ToArray();
         lock (_doc.SyncRoot)
         {
             foreach (var (node, mask) in masks)

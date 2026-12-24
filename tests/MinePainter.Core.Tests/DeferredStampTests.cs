@@ -347,6 +347,31 @@ public class DeferredStampTests
     }
 
     [Fact]
+    public void 縮放過一次再放大到算不出來_方向鍵還能動_取消回到最初()
+    {
+        // 第一次的結果已經換進圖層：這時把變形弄丟，那份像素就留在畫面上、又沒有步驟可以復原
+        var (session, layer) = NewSession();
+        using (session)
+        {
+            var before = Pixels(session, layer);
+            var t = Drag(session, 1.5f, 0f);
+            t.EndGesture(session.DeferStamping);
+            t.FinishStamp();
+
+            Drag(session, 60_000f, 0f).EndGesture(session.DeferStamping);
+            // 方向鍵是在每幀的迴圈裡跑：第一下講出來就好，之後不能每一步都再算一次、再丟一次
+            Assert.Throws<InsufficientMemoryException>(() => MoveTool.Nudge(session, 1, 0));
+            var x = t.Overlay!.Items[0].Matrix.TransX;
+            MoveTool.Nudge(session, 50, 0);
+            Assert.InRange(t.Overlay!.Items[0].Matrix.TransX - x, 45f, 55f);
+
+            session.CancelTransform();
+            AssertSame(before, Pixels(session, layer), "取消之後");
+            Assert.Empty(session.History.UndoStack);
+        }
+    }
+
+    [Fact]
     public void 變形開著就換工具_先落地才換()
     {
         // 切分頁時換工具也走這裡：以前漏掉，之後畫的筆畫在存檔時會被變形的原圖蓋掉

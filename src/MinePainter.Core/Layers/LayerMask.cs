@@ -57,12 +57,17 @@ public sealed record LayerMask(SKRectI Bounds, byte[] Alpha, byte DefaultValue)
         return this with { Bounds = bounds };
     }
 
-    public unsafe LayerMask Transformed(SKMatrix matrix, Tools.WarpMesh? warp = null)
+    /// <param name="frame">
+    /// 透視／扭曲時內容落在哪個範圍。遮色片可以比內容大很多，框外那圈一拉斜就伸進消失線，
+    /// 映射出來是十幾億格：那種時候只算框內的，框外沒有內容，用預設值就好。
+    /// </param>
+    public unsafe LayerMask Transformed(SKMatrix matrix, Tools.WarpMesh? warp = null, SKRect? frame = null)
     {
         if (matrix.IsIdentity && warp == null) return this;
         if (Bounds.IsEmpty) return this;
         var mapped = matrix.MapRect(Bounds);
         var target = warp?.MapBounds(mapped) ?? mapped;
+        if (frame is { } inside && !Tools.QuadGeometry.IsFarFromHorizon(matrix, Bounds)) target.Intersect(inside);
         var bounds = new SKRectI((int)MathF.Floor(target.Left), (int)MathF.Floor(target.Top),
             (int)MathF.Ceiling(target.Right), (int)MathF.Ceiling(target.Bottom));
         if (bounds.IsEmpty) return this with { Bounds = SKRectI.Empty, Alpha = [] };

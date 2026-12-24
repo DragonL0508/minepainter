@@ -1,6 +1,7 @@
 using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Tools;
 using SkiaSharp;
 using Xunit;
 
@@ -8,6 +9,24 @@ namespace MinePainter.Core.Tests;
 
 public class LayerMaskRenderingTests
 {
+    [Fact]
+    public void 遮色片比內容大_透視拉斜不會算到消失線外()
+    {
+        // 滿版遮色片配中間一個人物（PSD 很常見）：人物拉斜沒問題，遮色片的兩側卻跨過消失線，算出來是好幾 GB
+        var mask = new LayerMask(new SKRectI(0, 0, 960, 540), Enumerable.Repeat((byte)200, 960 * 540).ToArray(), 255);
+        var content = new SKRect(330, 20, 630, 520);
+        var quad = QuadGeometry.PerspectiveDrag(QuadGeometry.Corners(content), 1, new SKPoint(0, 125));
+        var matrix = QuadGeometry.RectToQuad(content, quad);
+        Assert.False(QuadGeometry.IsFarFromHorizon(matrix, mask.Bounds));
+
+        var frame = QuadGeometry.Bounds(quad);
+        var moved = mask.Transformed(matrix, frame: frame);
+
+        Assert.True(frame.Contains(moved.Bounds), $"算到框外去了：{moved.Bounds}");
+        Assert.InRange(moved.At(400, 270), 198, 202);
+        Assert.InRange(moved.At(620, 270), 198, 202);
+    }
+
     [Fact]
     public void ReplacingMaskSourceDoesNotReuseDerivedCoverage()
     {

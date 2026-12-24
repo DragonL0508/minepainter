@@ -205,6 +205,10 @@ public static class QuadGeometry
         return min > 0.1f * max;
     }
 
+    /// <summary>來源裡映射後會落進四邊形的那一塊（外接矩形）；反推不回去就是空的。</summary>
+    public static SKRect SourceOf(ReadOnlySpan<SKPoint> quad, SKMatrix m) =>
+        m.TryInvert(out var inverse) ? Bounds(inverse.MapPoints(quad.ToArray())) : SKRect.Empty;
+
     /// <summary>矩形 → 四邊形。</summary>
     public static SKMatrix RectToQuad(SKRect src, ReadOnlySpan<SKPoint> quad) => QuadToQuad(Corners(src), quad);
 

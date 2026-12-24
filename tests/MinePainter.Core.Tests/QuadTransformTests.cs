@@ -168,6 +168,7 @@ public class QuadTransformTests
         Assert.InRange(layer.Surface.TileCount, 1, 12);
         Assert.Equal(255, LayerPx(layer, 400, 270).Alpha); // 內容還在
         Assert.Equal(0, LayerPx(layer, 620, 60).Alpha);    // 右上角拉下來了
+        Assert.InRange(layer.ValidPixelSource!.Bounds.Width, 300, 330); // 原圖還留著（之後放大才清晰），只裁掉透明的那圈
 
         var path = Path.Combine(Path.GetTempPath(), $"minepainter-{Guid.NewGuid():N}.mpp");
         try

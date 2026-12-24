@@ -43,8 +43,12 @@ internal sealed class TileStamp : IDisposable
     /// <param name="source">要取樣的圖（這裡只用它的大小決定快取要多大）。</param>
     /// <param name="draw">畫一格；canvas 已平移成圖層座標，多條執行緒會同時呼叫。</param>
     /// <param name="under">疊在哪些內容上面（浮動內容落地）；省略＝從透明開始。</param>
+    /// <param name="budgetBytes">
+    /// 算出來的格子最多佔多少，超過就丟 <see cref="InsufficientMemoryException"/>。手拉的大小沒有上限，一定要給；
+    /// 開檔重建存好的內容不給 —— 記憶體吃緊頂多慢，不能讓整份檔案打不開。
+    /// </param>
     public static TileStamp Render(SKImage source, SKRectI rect, Action<SKCanvas> draw,
-        TileSnapshot? under = null, CancellationToken cancel = default)
+        TileSnapshot? under = null, long budgetBytes = long.MaxValue, CancellationToken cancel = default)
     {
         // 上限只增不減（圖釋放時它的 mip 會跟著走）；多要的 16 MB 給字形遮罩、漸層這些本來就住在裡面的東西
         var need = (long)source.Width * source.Height * 4 / 3 + (16L << 20);
@@ -63,7 +67,7 @@ internal sealed class TileStamp : IDisposable
                 MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2),
             };
             // 真的有東西的格子才佔記憶體。裝不下就停手：硬做的話整台電腦會一起慢到不能用，最後多半還是失敗
-            var budget = AI.SystemMemory.SafeRequestBytes / Tile.BytesPerTile;
+            var budget = budgetBytes / Tile.BytesPerTile;
             long kept = 0;
             Parallel.For(0, stamp._tiles.Length, options, (cell, loop) =>
             {

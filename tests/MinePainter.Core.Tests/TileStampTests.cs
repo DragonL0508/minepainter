@@ -115,6 +115,21 @@ public class TileStampTests
             }, cancel: cancel.Token));
     }
 
+    [Fact]
+    public void 給了記憶體上限_裝不下就停手_沒給就照算()
+    {
+        // 拖著把手放大沒有上限，要擋；開檔重建存好的內容不能擋，不然換一台記憶體少的電腦整份檔案都打不開
+        using var source = Pattern(64, 64);
+        var rect = new SKRectI(0, 0, 2048, 2048);
+        static void Draw(SKCanvas canvas) => canvas.Clear(SKColors.Red);
+
+        Assert.Throws<InsufficientMemoryException>(() =>
+            TileStamp.Render(source, rect, Draw, budgetBytes: 10L * Tile.BytesPerTile));
+        using var surface = new TileSurface();
+        TileStamp.Render(source, rect, Draw).LandOn(surface);
+        Assert.Equal(64, surface.TileCount);
+    }
+
     private static SKColor PixelAt(TileSurface surface, int x, int y)
     {
         var idx = TileIndex.FromPixel(x, y);

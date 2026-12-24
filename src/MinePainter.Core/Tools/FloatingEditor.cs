@@ -502,7 +502,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             {
                 canvas.Translate(-offset.X, -offset.Y);
                 floating.DrawInto(canvas);
-            }, under);
+            }, under, AI.SystemMemory.SafeRequestBytes);
         }
     }
 
