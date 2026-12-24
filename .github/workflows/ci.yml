@@ -43,6 +43,11 @@ jobs:
       - name: 測試（Core ＋ App headless）
         run: dotnet test MinePainter.sln -c Release --no-build --nologo --logger "trx;LogFileName=results.trx" --results-directory TestResults
 
+      # 上面的測試全是 CPU 畫布；真正的畫面走 GPU。這裡沒有顯示卡，Windows 用軟體模擬的 D3D11 跑同一條路，
+      # 像素跟 CPU 合成器對照（工具自己建離螢幕環境，不開視窗）。
+      - name: GPU 繪製路徑
+        run: dotnet run --project tools/PerfBench -c Release -- --gpu
+
       - name: 保留測試報告
         if: always()
         uses: actions/upload-artifact@v4
