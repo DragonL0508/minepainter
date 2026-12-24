@@ -25,7 +25,7 @@ public partial class MainWindow
 
     /// <summary>
     /// 把「上次備份之後又變過」的文件各存一份。只存已落地的狀態 —— 不去動使用者進行中的編輯。
-    /// 寫檔在背景執行緒（與一般存檔同一條路：鎖內拍快照、鎖外編碼），不擋介面。
+    /// 寫檔在背景執行緒（與一般存檔同一條路：鎖內拍快照、鎖外編碼），只借少數核心，不擋介面。
     /// </summary>
     private async Task BackupDirtyTabsAsync()
     {
@@ -47,7 +47,7 @@ public partial class MainWindow
             var doc = document.Session.Document;
             try
             {
-                await Task.Run(() => MppFormat.Save(doc, path));
+                await Task.Run(() => MppFormat.Save(doc, path, background: true));
                 tab.BackupStateId = stateId;
             }
             catch (Exception ex)

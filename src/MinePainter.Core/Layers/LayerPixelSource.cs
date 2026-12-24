@@ -312,10 +312,51 @@ public sealed class LayerPixelSource : IDisposable
         return (uint)b | ((uint)g << 8) | ((uint)r << 16) | ((uint)a << 24);
     }
 
+    private static readonly object HoldGate = new();
+    private static readonly List<SKImage> Released = [];
+    private static int _holds;
+
+    /// <summary>
+    /// 鎖外要用一陣子原始像素的人（存檔、匯出）先拿這個，**再**進文件鎖抓來源：在它 Dispose 之前，
+    /// 被丟掉的來源（使用者又變形了一次、刪了那層、關了分頁）先留著，等沒有人用了才真的釋放。
+    /// SKImage 釋放後再讀是原生層直接當掉，攔不到；而複製一份原圖就是一百多 MB。
+    /// </summary>
+    internal static IDisposable HoldPixels()
+    {
+        lock (HoldGate) _holds++;
+        return new PixelHold();
+    }
+
+    private sealed class PixelHold : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            SKImage[] images;
+            lock (HoldGate)
+            {
+                if (--_holds > 0) return;
+                images = [.. Released];
+                Released.Clear();
+            }
+            foreach (var image in images) image.Dispose();
+        }
+    }
+
     public void Dispose()
     {
         if (_detached) return;
         _detached = true;
+        lock (HoldGate)
+        {
+            if (_holds > 0)
+            {
+                Released.Add(Pixels);
+                return;
+            }
+        }
         Pixels.Dispose();
     }
 

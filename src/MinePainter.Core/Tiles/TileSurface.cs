@@ -214,30 +214,40 @@ public sealed class TileSurface : IDisposable
         }
     });
 
-    /// <summary>從 SKPixmap 匯入像素（來源須為 BGRA8888 premul），寫到 destPos 起。</summary>
+    /// <summary>
+    /// 從 SKPixmap 匯入像素，寫到 destPos 起（BGRA、RGBA 都收，非 premul 的順便轉）。
+    /// 來源整塊透明的格子不留 tile：稀疏圖層存檔再打開、匯入透明底的大圖，都不該多佔記憶體。
+    /// </summary>
     public void CopyFrom(SKPixmap src, SKPointI destPos)
     {
-        if (src.ColorType != SKColorType.Bgra8888)
-            throw new ArgumentException($"來源必須是 Bgra8888，實際為 {src.ColorType}");
+        if (src.ColorType is not (SKColorType.Bgra8888 or SKColorType.Rgba8888))
+            throw new ArgumentException($"來源必須是 Bgra8888 或 Rgba8888，實際為 {src.ColorType}");
 
         var destRect = SKRectI.Create(destPos.X, destPos.Y, src.Width, src.Height);
-        var srcPixels = src.GetPixels();
-        var srcRowBytes = src.RowBytes;
         ForEachCell(destRect, idx =>
         {
             var tileRect = idx.ToPixelRect();
             var inter = SKRectI.Intersect(tileRect, destRect);
-            var tile = inter == tileRect ? GetTileForOverwrite(idx) : GetTileForWrite(idx);
-            unsafe
+            var from = new SKPointI(inter.Left - destPos.X, inter.Top - destPos.Y);
+            if ((inter == tileRect || !_tiles.ContainsKey(idx)) && IsBlank(src, from, inter.Size))
             {
-                for (var y = inter.Top; y < inter.Bottom; y++)
-                {
-                    var srcRow = (byte*)srcPixels + (long)(y - destPos.Y) * srcRowBytes + (inter.Left - destPos.X) * 4;
-                    var dstRow = (byte*)tile.Pixels + (y - tileRect.Top) * Tile.RowBytes + (inter.Left - tileRect.Left) * 4;
-                    Buffer.MemoryCopy(srcRow, dstRow, inter.Width * 4, inter.Width * 4);
-                }
+                RemoveTile(idx);
+                return;
             }
+
+            var tile = inter == tileRect ? GetTileForOverwrite(idx) : GetTileForWrite(idx);
+            var to = tile.Pixels + (inter.Top - tileRect.Top) * Tile.RowBytes + (inter.Left - tileRect.Left) * 4;
+            if (!src.ReadPixels(Tile.Info.WithSize(inter.Size), to, Tile.RowBytes, from.X, from.Y))
+                throw new InvalidOperationException("像素格式轉換失敗");
         });
+    }
+
+    private static unsafe bool IsBlank(SKPixmap src, SKPointI from, SKSizeI size)
+    {
+        var first = (byte*)src.GetPixels() + from.X * 4L;
+        for (var y = from.Y; y < from.Y + size.Height; y++)
+            if (new ReadOnlySpan<uint>(first + (long)y * src.RowBytes, size.Width).ContainsAnyExcept(0u)) return false;
+        return true;
     }
 
     /// <summary>以純色填滿矩形（premul 寫入）。整格填滿的那些共用同一個 tile：3600 萬像素的底色只佔 256 KB，畫到哪格才分家。</summary>

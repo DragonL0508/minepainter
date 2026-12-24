@@ -17,7 +17,7 @@ namespace MinePainter.Core.IO;
 /// .mpp 專案格式：ZIP 容器 + manifest.json + layers/{guid}.png（按 ContentBounds 裁切）+ thumbnail.png。
 /// 向量與調整圖層只存參數（非破壞性的自然結果），開檔重建。
 /// </summary>
-public static class MppFormat
+public static partial class MppFormat
 {
     /// <summary>寫檔預設版本。</summary>
     public const int FormatVersion = 1;
@@ -220,13 +220,15 @@ public static class MppFormat
     /// 可在背景執行緒呼叫：快照階段在鎖內完成（AddRef 零拷貝），之後只讀不可變資料。
     /// <paramref name="progress"/> 回報 0..1（PNG 編碼是大頭，按圖層數均分）。
     /// </summary>
-    public static void Save(Document doc, string path, IProgress<double>? progress = null)
+    /// <param name="background">
+    /// 自動備份：使用者正在畫，只借少數核心，也不附縮圖 —— 縮圖要把整張合成一遍，期間一直在搶文件鎖，
+    /// 而備份檔沒有人會去看它的縮圖。
+    /// </param>
+    public static void Save(Document doc, string path, IProgress<double>? progress = null, bool background = false)
     {
-        // 在鎖內建 DTO 樹並抓 raster 快照（AddRef 零拷貝）；離鎖後寫檔
-        var rasters = new List<(string Entry, TileSnapshot Snapshot, SKRectI Bounds)>();
-        var masks = new List<(string Entry, byte[] Alpha, SKRectI Bounds)>();
-        // 原始高清來源：SKImage 本身 immutable，AddRef 不需要，離鎖後直接編碼
-        var sources = new List<(string Entry, SKImage Image)>();
+        // 在鎖內建 DTO 樹、登記要寫的圖（tile 只加引用）；離鎖後編碼、寫檔
+        using var hold = LayerPixelSource.HoldPixels();
+        using var images = new PendingImages();
         Manifest manifest;
         lock (doc.SyncRoot)
         {
@@ -240,86 +242,44 @@ public static class MppFormat
                 Print = doc.Print is { } print
                     ? new PrintDto { BleedMm = print.BleedMm, SafeMm = print.SafeMm }
                     : null,
-                Root = BuildNode(doc.Root, rasters, masks, sources),
+                Root = BuildNode(doc.Root, images),
             };
             // 只有真的寫了原始高清來源才升版本，一般檔案照舊是 v1（舊版程式仍讀得到）
-            if (sources.Count > 0) manifest.FormatVersion = PixelSourceFormatVersion;
+            if (images.HasSources) manifest.FormatVersion = PixelSourceFormatVersion;
             if (doc.Descendants().Any(n => n is RasterLayer r && r.Elements.Any(e => e is PathElement)))
                 manifest.FormatVersion = PathFormatVersion;
         }
 
-        var total = rasters.Count + sources.Count + 2; // 縮圖合成 + 縮圖寫入各算一步
+        var total = images.Items.Count + 2; // 縮圖合成 + 縮圖寫入各算一步
         var done = 0;
         void Step() => progress?.Report(++done / (double)total);
 
-        try
-        {
-            using var thumbnailSource = Compositor.RenderComposite(doc);
-            Step();
+        using var composite = background ? null : Compositor.RenderComposite(doc);
+        Step();
 
-            AtomicFile.Write(path, file =>
+        AtomicFile.Write(path, file =>
+        {
+            using var zip = new ZipArchive(file, ZipArchiveMode.Create);
+
+            using (var manifestStream = zip.CreateEntry("manifest.json").Open())
             {
-                using var zip = new ZipArchive(file, ZipArchiveMode.Create);
+                JsonSerializer.Serialize(manifestStream, manifest, JsonOptions);
+            }
 
-                using (var manifestStream = zip.CreateEntry("manifest.json").Open())
-                {
-                    JsonSerializer.Serialize(manifestStream, manifest, JsonOptions);
-                }
-
-                // PNG 編碼是存檔的大頭，各層互不相干（快照與 SKImage 都不可變）：一批一批平行編，
-                // 編好的照原順序寫進 ZIP —— 檔案內容與逐層編完全一樣。
-                var jobs = new List<(string Entry, long Bytes, Func<SKData> Encode)>(rasters.Count + sources.Count);
-                foreach (var (entry, snapshot, bounds) in rasters)
-                    jobs.Add((entry, (long)bounds.Width * bounds.Height * 4, () => EncodeSnapshotPng(snapshot, bounds)));
-                foreach (var (entry, image) in sources)
-                    jobs.Add((entry, (long)image.Width * image.Height * 4, () => image.Encode(SKEncodedImageFormat.Png, 100)));
-
-                // 一批幾層：核心數的一半（自動備份會在使用者作畫時跑），且同時攤開的點陣圖不超過約 1 GB
-                var largest = jobs.Count == 0 ? 1 : Math.Max(1, jobs.Max(j => j.Bytes));
-                var batchSize = (int)Math.Clamp((1L << 30) / largest, 1, Math.Max(1, Environment.ProcessorCount / 2));
-                for (var first = 0; first < jobs.Count; first += batchSize)
-                {
-                    var start = first;
-                    var batch = new SKData[Math.Min(batchSize, jobs.Count - start)];
-                    try
-                    {
-                        Parallel.For(0, batch.Length, i => batch[i] = jobs[start + i].Encode());
-                    }
-                    catch (AggregateException ex) when (ex.InnerException != null)
-                    {
-                        // 呼叫端（存檔失敗的訊息）看到的仍是原本的例外
-                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                    }
-                    for (var i = 0; i < batch.Length; i++)
-                    {
-                        // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
-                        using (var data = batch[i])
-                        using (var stream = zip.CreateEntry(jobs[start + i].Entry, CompressionLevel.NoCompression).Open())
-                        {
-                            data.SaveTo(stream);
-                        }
-                        Step();
-                    }
-                }
-
-                foreach (var (entry, alpha, bounds) in masks)
-                {
-                    using var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open();
-                    EncodeMaskPng(alpha, bounds, stream);
-                }
-
-                WriteThumbnail(zip, thumbnailSource);
+            foreach (var (entry, write) in images.Items)
+            {
+                // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
+                using var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open();
+                write(stream, background);
                 Step();
-            });
-        }
-        finally
-        {
-            foreach (var (_, snapshot, _) in rasters) snapshot.Dispose();
-        }
+            }
+
+            if (composite != null) WriteThumbnail(zip, composite);
+            Step();
+        });
     }
 
-    private static Node BuildNode(LayerNode layer, List<(string, TileSnapshot, SKRectI)> rasters,
-        List<(string, byte[], SKRectI)> masks, List<(string Entry, SKImage Image)> sources)
+    private static Node BuildNode(LayerNode layer, PendingImages images)
     {
         var node = new Node
         {
@@ -343,7 +303,7 @@ public static class MppFormat
             if (!maskBounds.IsEmpty)
             {
                 node.GroupMaskEntry = $"layers/{layer.Id:N}.mask.png";
-                masks.Add((node.GroupMaskEntry, mask.Alpha, maskBounds));
+                images.AddMask(node.GroupMaskEntry, () => mask.Alpha, maskBounds);
             }
         }
 
@@ -352,7 +312,7 @@ public static class MppFormat
             case GroupLayer group:
                 node.Type = "group";
                 node.IsPassThrough = group.IsPassThrough;
-                node.Children = group.Children.Select(c => BuildNode(c, rasters, masks, sources)).ToList();
+                node.Children = group.Children.Select(c => BuildNode(c, images)).ToList();
                 break;
 
             case RasterLayer raster:
@@ -377,7 +337,7 @@ public static class MppFormat
                         [src.TargetRect.Left, src.TargetRect.Top, src.TargetRect.Right, src.TargetRect.Bottom];
                     node.SourceRotation = src.RotationDeg;
                     node.SourceOriginalSize = [src.OriginalSize.Width, src.OriginalSize.Height];
-                    sources.Add((srcEntry, src.Pixels));
+                    images.AddSource(srcEntry, src.Pixels);
                     if (raster.HasElements)
                         node.Elements = raster.Elements.Select(BuildElement).ToList();
                     break;
@@ -388,7 +348,7 @@ public static class MppFormat
                     var entry = $"layers/{raster.Id:N}.png";
                     node.PixelBounds = [bounds.Left, bounds.Top, bounds.Right, bounds.Bottom];
                     node.PixelsEntry = entry;
-                    rasters.Add((entry, raster.Surface.Snapshot(), bounds));
+                    images.AddTiles(entry, raster.Surface.Snapshot(), bounds);
                 }
                 if (raster.HasElements)
                     node.Elements = raster.Elements.Select(BuildElement).ToList();
@@ -406,12 +366,11 @@ public static class MppFormat
         }
 
         // 效果堆疊掛在 LayerNode：一般圖層與群組（整組一起吃）都寫得出來
-        if (layer.HasEffects) node.Effects = BuildEffectDtos(layer, masks);
+        if (layer.HasEffects) node.Effects = BuildEffectDtos(layer, images);
         return node;
     }
 
-    private static List<EffectDto> BuildEffectDtos(
-        LayerNode layer, List<(string Entry, byte[] Alpha, SKRectI Bounds)> masks)
+    private static List<EffectDto> BuildEffectDtos(LayerNode layer, PendingImages images)
     {
         var list = new List<EffectDto>();
         foreach (var fx in layer.Effects)
@@ -428,7 +387,7 @@ public static class MppFormat
             {
                 var mb = mask.Bounds;
                 var entry = $"masks/{fx.Id:N}.png";
-                masks.Add((entry, ReadMaskAlpha(mask, mb), mb));
+                images.AddMask(entry, () => ReadMaskAlpha(mask, mb), mb); // 效果的遮罩建好就不再改，離鎖再攤平
                 dto.MaskEntry = entry;
                 dto.MaskBounds = [mb.Left, mb.Top, mb.Right, mb.Bottom];
                 var anchor = fx.MaskAnchor ?? layer.EffectOffset;
@@ -526,46 +485,6 @@ public static class MppFormat
         _ => throw new NotSupportedException($"未知向量元素：{el.GetType().Name}"),
     };
 
-    private static SKData EncodeSnapshotPng(TileSnapshot snapshot, SKRectI bounds)
-    {
-        var info = new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var bitmap = new SKBitmap(info);
-        using (var canvas = new SKCanvas(bitmap))
-        {
-            canvas.Clear(SKColors.Transparent);
-            foreach (var (idx, tile) in snapshot.Tiles)
-            {
-                var tileRect = idx.ToPixelRect();
-                if (!tileRect.IntersectsWith(bounds)) continue;
-                using var pixmap = tile.AsPixmap();
-                using var img = SKImage.FromPixels(pixmap);
-                canvas.DrawImage(img, tileRect.Left - bounds.Left, tileRect.Top - bounds.Top);
-            }
-        }
-        return bitmap.Encode(SKEncodedImageFormat.Png, 100)
-            ?? throw new InvalidOperationException("PNG 編碼失敗。");
-    }
-
-    private static void WriteThumbnail(ZipArchive zip, SKImage composite)
-    {
-        const int maxSide = 256;
-        var scale = Math.Min(1f, maxSide / (float)Math.Max(composite.Width, composite.Height));
-        var w = Math.Max(1, (int)(composite.Width * scale));
-        var h = Math.Max(1, (int)(composite.Height * scale));
-
-        var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        surface.Canvas.Clear(SKColors.White);
-        using (var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium })
-        {
-            surface.Canvas.DrawImage(composite, SKRect.Create(w, h), paint);
-        }
-        using var img = surface.Snapshot();
-        using var encoded = img.Encode(SKEncodedImageFormat.Png, 90);
-        using var stream = zip.CreateEntry("thumbnail.png", CompressionLevel.NoCompression).Open();
-        encoded.SaveTo(stream);
-    }
-
     // ---- Load ----
 
     public static Document Load(string path)
@@ -588,17 +507,16 @@ public static class MppFormat
         doc.SetOutputSize(manifest.OutputWidth, manifest.OutputHeight);
         if (manifest.Dpi is { } dpi) doc.Dpi = dpi;
         if (manifest.Print is { } print) doc.Print = new Documents.PrintSpec(print.BleedMm, print.SafeMm);
-        lock (doc.SyncRoot)
+        foreach (var childNode in manifest.Root.Children ?? [])
         {
-            foreach (var childNode in manifest.Root.Children ?? [])
+            var built = BuildLayer(childNode, zip); // 還沒掛進文件：平行解碼不必、也不能握著文件鎖做
+            lock (doc.SyncRoot)
             {
-                var built = BuildLayer(childNode, zip);
                 doc.Root.Add(built);
                 if (built is RasterLayer raster) MigrateTextLayers(doc.Root, raster);
             }
-
-            doc.ActiveLayer = doc.Root.Children.LastOrDefault();
         }
+        lock (doc.SyncRoot) doc.ActiveLayer = doc.Root.Children.LastOrDefault();
         return doc;
     }
 
@@ -636,8 +554,7 @@ public static class MppFormat
             {
                 var entry = node.GroupMaskEntry == null ? null : zip.GetEntry(node.GroupMaskEntry);
                 if (entry == null) throw new InvalidDataException("Missing layer mask.");
-                using var stream = entry.Open();
-                using var bitmap = SKBitmap.Decode(stream);
+                using var bitmap = DecodePng(ReadEntry(entry));
                 if (bitmap == null || bitmap.Width != bounds.Width || bitmap.Height != bounds.Height)
                     throw new InvalidDataException("Invalid layer mask dimensions.");
                 for (var y = 0; y < bounds.Height; y++)
@@ -754,16 +671,15 @@ public static class MppFormat
         {
             var entry = zip.GetEntry(node.PixelsEntry)
                 ?? throw new InvalidDataException($"缺少像素資料：{node.PixelsEntry}");
-            using var stream = entry.Open();
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            ms.Position = 0;
-
-            using var decoded = SKBitmap.Decode(ms)
-                ?? throw new InvalidDataException($"像素資料解碼失敗：{node.PixelsEntry}");
-            using var converted = ConvertIfNotBgraPremul(decoded);
-            using var pixmap = (converted ?? decoded).PeekPixels();
-            layer.Surface.CopyFrom(pixmap, new SKPointI(l, t));
+            var png = ReadEntry(entry);
+            var origin = new SKPointI(l, t);
+            if (!ParallelPng.TryDecode(png, layer.Surface, origin))
+            {
+                using var decoded = DecodeWithSkia(png)
+                    ?? throw new InvalidDataException($"像素資料解碼失敗：{node.PixelsEntry}");
+                using var pixmap = decoded.PeekPixels();
+                layer.Surface.CopyFrom(pixmap, origin);
+            }
         }
         else if (BuildPixelSource(node, zip) is { } source)
         {
@@ -794,14 +710,10 @@ public static class MppFormat
 
         var entry = zip.GetEntry(name);
         if (entry == null) return null;
-        using var stream = entry.Open();
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        ms.Position = 0;
-        using var decoded = SKBitmap.Decode(ms);
+        using var decoded = DecodePng(ReadEntry(entry));
         if (decoded == null) return null;
-        using var converted = ConvertIfNotBgraPremul(decoded);
-        var image = SKImage.FromBitmap(converted ?? decoded);
+        decoded.SetImmutable(); // 不會再改的點陣圖，SKImage 直接共用那塊像素，不再複製一份
+        var image = SKImage.FromBitmap(decoded);
         if (image == null) return null;
 
         var matrix = new SKMatrix(a, b, c, d, e, f, g, h, i);
@@ -830,12 +742,8 @@ public static class MppFormat
                 if (dto.MaskEntry != null && dto.MaskBounds is [var ml, var mt, var mr, var mb] &&
                     zip.GetEntry(dto.MaskEntry) is { } maskEntry)
                 {
-                    using var stream = maskEntry.Open();
-                    using var ms = new MemoryStream();
-                    stream.CopyTo(ms);
-                    ms.Position = 0;
-                    using var decoded = SKBitmap.Decode(ms);
-                    if (decoded != null) mask = DecodeMask(decoded, new SKRectI(ml, mt, mr, mb));
+                    using var decoded = DecodePng(ReadEntry(maskEntry));
+                    if (decoded != null) mask = ReadMask(decoded, new SKRectI(ml, mt, mr, mb));
                 }
                 list.Add(new LayerEffect(dto.Id == Guid.Empty ? Guid.NewGuid() : dto.Id, effect, dto.Enabled, mask)
                 {
@@ -846,80 +754,6 @@ public static class MppFormat
             }
         }
         return list;
-    }
-
-    // ---- 效果遮罩 PNG（BGRA，值放 alpha） ----
-
-    private static byte[] ReadMaskAlpha(MaskSurface mask, SKRectI bounds)
-    {
-        var alpha = new byte[bounds.Width * bounds.Height];
-        foreach (var (idx, tile) in mask.Tiles)
-        {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, bounds);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                Array.Copy(tile.Alpha, (y - tileRect.Top) * MaskTile.Size + (inter.Left - tileRect.Left),
-                    alpha, (y - bounds.Top) * bounds.Width + (inter.Left - bounds.Left), inter.Width);
-            }
-        }
-        return alpha;
-    }
-
-    private static void EncodeMaskPng(byte[] alpha, SKRectI bounds, Stream stream)
-    {
-        using var bitmap = new SKBitmap(new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul));
-        var span = bitmap.GetPixelSpan();
-        unsafe
-        {
-            fixed (byte* p = span)
-            {
-                var px = (uint*)p;
-                for (var i = 0; i < alpha.Length; i++) px[i] = (uint)alpha[i] << 24 | 0x00FFFFFF;
-            }
-        }
-        using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        data.SaveTo(stream);
-    }
-
-    private static MaskSurface DecodeMask(SKBitmap decoded, SKRectI bounds)
-    {
-        var mask = new MaskSurface();
-        var w = Math.Min(decoded.Width, bounds.Width);
-        var h = Math.Min(decoded.Height, bounds.Height);
-        var row = new byte[Math.Max(0, w)];
-        for (var y = 0; y < h; y++)
-        {
-            var docY = bounds.Top + y;
-            ReadAlphaRow(decoded, y, row);
-            for (var x = 0; x < w; x++)
-            {
-                var a = row[x];
-                if (a == 0) continue;
-                var docX = bounds.Left + x;
-                var idx = TileIndex.FromPixel(docX, docY);
-                var tileRect = idx.ToPixelRect();
-                mask.GetForWrite(idx).Alpha[(docY - tileRect.Top) * MaskTile.Size + (docX - tileRect.Left)] = a;
-            }
-        }
-        mask.ExtendBounds(bounds);
-        return mask;
-    }
-
-    /// <summary>解碼後點陣圖第 y 列的 alpha。8888 直接抄第 4 個位元組；其他色彩型別（灰階 PNG…）才逐像素問 Skia。</summary>
-    private static void ReadAlphaRow(SKBitmap bitmap, int y, Span<byte> into)
-    {
-        if (bitmap.ColorType is SKColorType.Bgra8888 or SKColorType.Rgba8888)
-        {
-            var row = bitmap.GetPixelSpan().Slice(y * bitmap.RowBytes, into.Length * 4);
-            for (var x = 0; x < into.Length; x++) into[x] = row[x * 4 + 3];
-        }
-        else
-        {
-            for (var x = 0; x < into.Length; x++) into[x] = bitmap.GetPixel(x, y).Alpha;
-        }
     }
 
     private static float[] MatrixToArray(SKMatrix m) =>
@@ -1050,20 +884,6 @@ public static class MppFormat
             }
             : null;
 
-    /// <summary>不是 BGRA premul 才轉一份新的（呼叫端 Dispose）；已經是就回 null、直接用原本那張，不多複製整層。</summary>
-    private static SKBitmap? ConvertIfNotBgraPremul(SKBitmap source)
-    {
-        if (source.ColorType == SKColorType.Bgra8888 && source.AlphaType == SKAlphaType.Premul)
-            return null;
-
-        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        var converted = new SKBitmap(info);
-        using var canvas = new SKCanvas(converted);
-        canvas.Clear(SKColors.Transparent);
-        canvas.DrawBitmap(source, 0, 0);
-        return converted;
-    }
-
     private static AdjustmentLayer BuildAdjustment(Node node)
     {
         var adjustment = AdjustmentRegistry.Load(
@@ -1090,41 +910,33 @@ public static class MppFormat
             progress == null ? null : new Progress<double>(v => progress.Report(v * 0.4)));
         progress?.Report(0.4);
 
-        SKData encoded;
-        if (isJpeg || outW != composite.Width || outH != composite.Height)
+        using var flattened = isJpeg || outW != composite.Width || outH != composite.Height
+            ? DrawOnto(isJpeg ? SKColors.White : SKColors.Transparent, composite, outW, outH)
+            : null;
+        using var pixels = (flattened ?? composite).PeekPixels() ?? throw new InvalidOperationException("影像編碼失敗");
+        AtomicFile.Write(path, file =>
         {
-            var info = new SKImageInfo(outW, outH, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var surface = SKSurface.Create(info);
-            surface.Canvas.Clear(isJpeg ? SKColors.White : SKColors.Transparent);
-            using (var paint = new SKPaint { FilterQuality = SKFilterQuality.High })
+            if (!isJpeg)
             {
-                surface.Canvas.DrawImage(composite, SKRect.Create(outW, outH), paint);
+                ParallelPng.Write(pixels, file, small: true);
+                return;
             }
-            using var flattened = surface.Snapshot();
-            if (isJpeg)
-            {
-                // 色度不次取樣（4:4:4）：預設的 4:2:0 把色度縮成四分之一，紅字、細色線的邊緣會糊成粉紅／暗紅，
-                // 縮圖上最常見的「顏色不準」就是它。檔案大一些，但縮圖本來就沒幾百 KB。
-                using var pixmap = flattened.PeekPixels()
-                    ?? throw new InvalidOperationException("影像編碼失敗");
-                encoded = pixmap.Encode(new SKJpegEncoderOptions(Math.Clamp(jpegQuality, 1, 100),
-                    SKJpegEncoderDownsample.Downsample444, SKJpegEncoderAlphaOption.Ignore))
-                    ?? throw new InvalidOperationException("影像編碼失敗");
-            }
-            else
-            {
-                encoded = flattened.Encode(SKEncodedImageFormat.Png, 100)
-                    ?? throw new InvalidOperationException("影像編碼失敗");
-            }
-        }
-        else
-        {
-            encoded = composite.Encode(SKEncodedImageFormat.Png, 100)
+            // 色度不次取樣（4:4:4）：預設的 4:2:0 把色度縮成四分之一，紅字、細色線的邊緣會糊成粉紅／暗紅，
+            // 縮圖上最常見的「顏色不準」就是它。檔案大一些，但縮圖本來就沒幾百 KB。
+            using var encoded = pixels.Encode(new SKJpegEncoderOptions(Math.Clamp(jpegQuality, 1, 100),
+                SKJpegEncoderDownsample.Downsample444, SKJpegEncoderAlphaOption.Ignore))
                 ?? throw new InvalidOperationException("影像編碼失敗");
-        }
-        progress?.Report(0.9);
-
-        using (encoded) AtomicFile.Write(path, encoded.SaveTo);
+            encoded.SaveTo(file);
+        });
         progress?.Report(1);
+    }
+
+    private static SKImage DrawOnto(SKColor background, SKImage image, int width, int height)
+    {
+        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        surface.Canvas.Clear(background);
+        using var paint = new SKPaint { FilterQuality = SKFilterQuality.High };
+        surface.Canvas.DrawImage(image, SKRect.Create(width, height), paint);
+        return surface.Snapshot();
     }
 }

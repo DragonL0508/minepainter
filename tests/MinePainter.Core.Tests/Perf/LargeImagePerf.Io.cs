@@ -58,7 +58,7 @@ public sealed partial class LargeImagePerf
                 ((RasterLayer)doc.ActiveLayer!).Surface.Fill(SKRectI.Create(_w / 4, _h / 4, 300, 200), SKColors.Red);
             }
             Measure(s, "再存一次 .mpp（只改了幾格）", () => MppFormat.Save(doc, mpp));
-            MeasureInBackground(s, "自動備份", () => MppFormat.Save(doc, Path.Combine(folder, "backup.mpp")));
+            MeasureInBackground(s, "自動備份", () => MppFormat.Save(doc, Path.Combine(folder, "backup.mpp"), background: true));
 
             Measure(s, "整張合成（存檔縮圖與匯出共用）", () => Compositor.RenderComposite(doc).Dispose());
             if (MeasureInBackground(s, "匯出 PNG", () => MppFormat.Export(doc, png))) Note($"photo.png {FileSize(png)}");

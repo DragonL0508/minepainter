@@ -93,6 +93,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
    調整預設是 Skia 色彩濾鏡；濾鏡表達不了的（3D LUT）標 `RequiresPixelPath = true` 並實作 `ApplyPixels`，合成器與破壞性套用走像素路徑、GPU 路徑整份退回合成器（SkiaSharp 2.88 的 runtime shader 在 CPU raster 會直接崩，不能用）。參數之外的大塊資料走 `SaveData`（.mpp 的 `AdjustmentData`、效果堆疊的 `data`）。
 10. **`.psd` 匯出以「Photoshop 裡還能改」為準。** `PsdFormat.Save` 是 `Load` 的反向：文字寫 `TySh`、效果寫 `lfx2`、調整寫參數區塊，鍵與單位照讀取端；對不上的效果整層烙成像素並回報 warnings，不准悄悄少一條效果。守門：`PsdSaveTests`（寫出再讀回）。`.pdn` 匯出只寫單一圖層（paint.net 沒有群組／文字／效果，逐層搬只會得到烙死的像素），物件圖照 paint.net 5.1 真檔逐欄位寫，改欄位前先用真檔傾印對照；守門：`PdnSaveTests`。
 11. **`.mpp` 向後相容。** 加欄位要 bump `MppFormat.FormatVersion`、舊檔照讀、新檔在舊版開得起來或明確拒絕。每次改格式都要有 `MppFormatTests`。
+    圖層像素、原始來源、遮罩與匯出的 PNG 都由 `IO/ParallelPng` 寫：影像橫切成條、各條自己壓，接起來仍是標準 PNG，所以不必升版本、舊版照樣打得開。切法記在私有的輔助塊 `mpTS`，開檔照著平行解；檔案有任何一點對不上就整張交給 Skia 解，寫的時候接不起來也整張退回 Skia 編。守門：`ParallelPngTests`（來回一趟逐位元相同、匯出的檔不比 Skia 預設參數大超過 2%）、`MppPixelsTests`。
 13. **漸層與兩色之間的過渡在 OKLab 內插（`Adjustments/OkLab`），alpha 線性。** `GradientStops.ColorAt`、文字漸層都走它；Skia 的著色器只會在 sRGB 內插，要餵它一串 OKLab 取好的中間色（`OkLab.Ramp`）。像素合成（不透明度、圖層混合）仍是 premul sRGB，不要改。刻意不做的：`.psd` 匯出的漸層節點照寫，Photoshop 端會用它自己的內插，中段會略有差異。守門：`OkLabGradientTests`。
 14. **像素圖放大走 `ResampleMode.PixelArt`（`Documents/PixelArtScale`，Scale2x／3x）**：只用輸入裡有的顏色、把樓梯削成斜線；先疊 2×／3× 到不小於目標，整數倍時直接搬、不再重取樣。有原始高清來源的圖層不走它（從原圖重畫更準）。守門：`PixelArtScaleTests`。
 15. **色彩：進出都對齊 sRGB，中間不做色彩管理。** 匯入時解碼目標指定 `SKColorSpace.CreateSrgb()`，帶 ICC 的檔案（P3 截圖、Adobe RGB 相片）由 codec 轉成 sRGB，不指定會照數值搬、整張偏淡；JPEG 匯出用 4:4:4（`SKJpegEncoderDownsample.Downsample444`），預設 4:2:0 會把紅字邊緣糊成粉紅。刻意不做的：合成與效果在 sRGB gamma 空間算（與 paint.net、Photoshop 預設一致，改成線性會讓所有既有文件變色）；顯示端不做螢幕設定檔管理（paint.net 也沒有）。Skia 不認得的格式走 Windows 的解碼器（`IO/WicCodec`，再不行試 `TgaCodec`），那條路不套 ICC、不看 EXIF 方向；新增影像副檔名只改 `ImageCodec.Extensions`（守門：`ExtraImageFormatTests`）。`.psd` 的內嵌 ICC（影像資源 1039）也要套（Adobe RGB／P3 的檔案不轉會整張偏淡）；解析不了的設定檔當成沒有，不能讓匯入炸掉。16 位元 `.psd` 降成 8 位元走有序抖色（Bayer 8×8，同 Photoshop 轉 8 位元的預設），直接四捨五入會讓平滑漸層出色帶。守門：`ColorAccuracyTests`、`PsdColorTests`。
@@ -105,7 +106,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 21. **選取（`SelectionMask`）建好就不再改。** 要改就算一份新的（寫它的遮罩會丟例外）：沒變的格在新舊兩份、復原紀錄、效果遮罩之間共用，而且任何執行緒不取鎖就在讀。搬選取、拉把手的途中只發布 `EditorSession.SelectionPreview`（手勢開始那份＋矩陣），放開才一次變形到位、記一步 undo —— 每一步都重算的話，相片上的魔術棒選取一步要 0.4 秒。守門：`SelectionMaskTests`、`SelectionGestureTests`、`FloodFillReferenceTests`。
     **選取在畫面上的樣子（螞蟻線、淡藍底、形狀預覽的裁切）只走 `Rendering/SelectionOverlay`**：以螢幕解析度算成一張影像，視埠或選取變了才重算。不要把選取描成路徑，零碎的選取有幾十萬個轉角，留在畫面上每一幀光重描就要 60 ms 以上。條紋是斜的，往「/」走的邊跟它平行、會整段同色一起閃，那幾格換成反方向的條紋（`SelectionRaster.SlashCells`）；矩形的邊永遠不換。守門：`SelectionRasterTests`、`SelectionOverlayTests`、`PerfBench --gpu`。
     **算很久的事走 `EditorSession.RunInBackground`**（App 接上進度視窗；沒接就當場做完）：鎖內只借走 tile，算完才回介面執行緒換上結果。還沒落地就復原＝取消它（工作要收 `CancellationToken`）；重做與歷史跳轉在它落地前一律不做，不然退回去的步驟會跟著重做一起被清掉、再也回不來。物件選取是第一個，守門：`GrabCutTests`、`BackgroundJobInputTests`。
-12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。
+12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。離開鎖之後還要讀原始像素的（存檔、匯出）先 `LayerPixelSource.HoldPixels()` 再進鎖抓來源：期間被丟掉的來源延後到沒人用了才釋放。守門：`MppPixelsTests`。
 
 ### UI 一致性
 
@@ -117,7 +118,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **文字精簡繁中**：選單、toast、對話框都是一句話講完，技術詞（PNG、GPU）保留原文。
 - **每個會改文件的入口先落地進行中的編輯**：選單走 `MainWindow.RunCommand`／`CommitPending`，圖層面板走 `LayersPanel.CommitPending`（做完才收的話，浮動內容落地時圖層已經不在了）。畫布上拖到一半的手勢在 undo／redo 前先 `EndActiveGesture`。離開移動工具的落地守在 `EditorSession.ActiveTool`（切回分頁時換工具也會走到，不能只看按了哪個按鈕）；關檔前問 `OpenDocument.HasUnsavedChanges()` 而不是 `IsDirty`（還沒落地的變形不在歷史裡）。守門：`LayersPanelPendingEditTests`、`DeferredStampTests`、`OpenDocumentTests`。
 - **背景作業期間擋輸入看 `ProgressDialog.IsRunning`**：進度視窗 150ms 後才出來，這段空檔鍵盤、畫布按下、指令、存檔都要先看它；出來之後也只擋主視窗，會改文件的浮動面板（歷史記錄）自己也要看。守門：`BackgroundJobInputTests`。
-- **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。
+- **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。存的時候使用者正在畫：`MppFormat.Save(background: true)` 只借四分之一的核心，也不合成縮圖。
 - **使用者設定都在 `Services/AppSettings`**，改完 `Save()`；不要各自存檔。
 - **回饋用 toast（`Toasts.Show`）**，不用 MessageBox；會擋住流程的才開對話框。
 - **快速模式要「能做就做」**：使用者在代理畫布上的每個操作，輸出時都應該拿到原始解析度的結果（見鐵律 5）；做不到的操作要在 UI 上講清楚（`WarnIfPixelToolInFastMode`）。

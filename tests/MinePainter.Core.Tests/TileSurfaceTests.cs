@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 using Xunit;
@@ -215,6 +216,21 @@ public class TileSurfaceTests
             if (read[y * rect.Width + x] != expected)
                 Assert.Fail($"({sx},{sy}) 應為 {expected:X8}，讀到 {read[y * rect.Width + x]:X8}");
         }
+    }
+
+    [Fact]
+    public void 匯入全透明的像素_蓋掉舊內容但不留下空格子()
+    {
+        using var surface = new TileSurface();
+        surface.Fill(new SKRectI(256, 0, 768, 256), SKColors.Red); // 第 1、2 格有內容
+        using var blank = new SKBitmap(new SKImageInfo(610, 300, SKColorType.Bgra8888, SKAlphaType.Premul));
+        blank.Erase(SKColors.Transparent);
+        using (var pixmap = blank.PeekPixels()) surface.CopyFrom(pixmap, SKPointI.Empty);
+
+        // 第 1 格整格被蓋掉，不留空殼；第 2 格只蓋到左邊 98 px，右邊原本的要留著；本來就沒內容的格子不建
+        Assert.Equal(new TileIndex(2, 0), Assert.Single(surface.Tiles.Keys));
+        var row = MemoryMarshal.Cast<byte, uint>(surface.GetTileForRead(new TileIndex(2, 0))!.PixelSpan);
+        Assert.Equal((0u, 0xFFFF0000u), (row[97], row[98]));
     }
 
     [Fact]
