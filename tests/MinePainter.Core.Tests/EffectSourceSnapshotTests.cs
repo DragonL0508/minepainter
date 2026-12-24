@@ -1,3 +1,4 @@
+using MinePainter.Core.Documents;
 using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -33,7 +34,7 @@ public class EffectSourceSnapshotTests
                 stalePublished |= LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, doc.Bounds).Any(p => p != 0);
         }
         LayerEffectRenderer.LayerRendered += Published;
-        var work = Task.Run(() => LayerEffectRenderer.RenderLayerNow(doc, layer));
+        var work = RenderOnOwnThread(doc, layer);
         try
         {
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
@@ -48,6 +49,10 @@ public class EffectSourceSnapshotTests
         Assert.False(stalePublished, "已藏起文字的過期工作被發布，會在拖曳中重新閃現");
         Assert.True(layer.FxCache.UpToDate);
     }
+
+    /// <summary>不用 Task.Run：測試本身就佔著執行緒集區，CI 只有 4 條，曾經等了 5 秒還排不到。</summary>
+    private static Task RenderOnOwnThread(Document doc, RasterLayer layer) =>
+        Task.Factory.StartNew(() => LayerEffectRenderer.RenderLayerNow(doc, layer), TaskCreationOptions.LongRunning);
 
     private sealed record ProbeElement(Action<SKCanvas> Draw) : VectorElement
     {
@@ -72,7 +77,7 @@ public class EffectSourceSnapshotTests
             canvas.DrawRect(new SKRect(0, 0, 64, 64), paint);
         }));
         layer.SetEffects([LayerEffect.Create(new GaussianBlurEffect { Radius = 0 })]);
-        var work = Task.Run(() => LayerEffectRenderer.RenderLayerNow(doc, layer));
+        var work = RenderOnOwnThread(doc, layer);
         try
         {
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "來源點陣化未開始");
