@@ -111,20 +111,51 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
     private void DrawNestedGroup(SKCanvas canvas, SceneGroup group)
     {
-        if (group.Rendered is { } rendered)
+        if (group.Rendered is { } rendered && group.Strokes.Count == 0)
         {
             DrawSurface(canvas, rendered, group.Opacity, group.BlendMode);
             return;
         }
 
-        var isolate = !group.IsPassThrough || group.Opacity < 1f || group.BlendMode != BlendMode.Normal;
+        var isolate = group.Rendered != null || !group.IsPassThrough || group.Opacity < 1f || group.BlendMode != BlendMode.Normal;
         if (isolate)
         {
             using var paint = LayerPaint(group);
             canvas.SaveLayer(paint);
         }
-        DrawGroup(canvas, group);
+        if (group.Rendered is { } behind)
+        {
+            DrawSurface(canvas, behind);
+            DrawTouched(canvas, group.Strokes, SKBlendMode.DstOut);
+            canvas.SaveLayer();
+            DrawGroup(canvas, group);
+            KeepTouched(canvas, group.Strokes);
+            canvas.Restore();
+        }
+        else DrawGroup(canvas, group);
         if (isolate) canvas.Restore();
+    }
+
+    /// <summary>筆跡蓋到就算，不管多淡。</summary>
+    private static readonly SKColorFilter Touched = SKColorFilter.CreateColorMatrix(
+        [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 255, 0]);
+
+    /// <summary>
+    /// 筆跡蓋到的每一點都當成滿的：筆尖再淡的邊也要整個換成子層的樣子，照覆蓋度混的話新舊會疊成兩份。
+    /// </summary>
+    private static void DrawTouched(SKCanvas canvas, List<(SKImage Image, SKRectI At)> strokes, SKBlendMode blend)
+    {
+        using var paint = new SKPaint { Color = SKColors.White, ColorFilter = Touched, BlendMode = blend };
+        foreach (var (image, at) in strokes) canvas.DrawImage(image, at.Left, at.Top, paint);
+    }
+
+    /// <summary>canvas 這一層只留筆跡蓋到的地方。</summary>
+    private static void KeepTouched(SKCanvas canvas, List<(SKImage Image, SKRectI At)> strokes)
+    {
+        using var keep = new SKPaint { BlendMode = SKBlendMode.DstIn };
+        canvas.SaveLayer(keep);
+        DrawTouched(canvas, strokes, SKBlendMode.SrcOver);
+        canvas.Restore();
     }
 
     /// <param name="plain">畫成「不透明度 1、一般混合」的隔離內容（自訂混合模式的來源；疊上去的那一步另外做）。</param>

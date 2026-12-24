@@ -27,6 +27,9 @@ public sealed class StrokeBuffer
     private int _lingerRevision;
     private readonly object _overlayGate = new();
 
+    // 已經烙進圖層、群組套過效果的那一份裡卻還沒有的筆跡（連續快畫幾筆，效果還沒算到第一筆）
+    private readonly List<(Layers.RasterLayer Layer, MaskSurface Mask)> _landed = [];
+
     public Guid TargetLayerId { get; private set; }
     public SKColor Color { get; private set; }
     public float Opacity { get; private set; } = 1f;
@@ -59,6 +62,47 @@ public sealed class StrokeBuffer
         if (!IsActive) return;
         IsLingering = true;
         _lingerRevision = surfaceRevision;
+    }
+
+    /// <summary>
+    /// 筆劃烙進 <paramref name="layer"/> 了：它的群組有效果的話把筆跡留著，整組重算好之前
+    /// 畫面靠它知道哪裡要改看子層（見 <see cref="MissingFrom"/>）。在 Document.SyncRoot 內、收掉緩衝之前呼叫。
+    /// </summary>
+    internal void KeepForGroups(Layers.RasterLayer layer)
+    {
+        DropCaughtUp();
+        if (!EffectGroupsOf(layer).Any()) return;
+        var mask = _landed.Find(kept => kept.Layer == layer).Mask;
+        if (mask == null) _landed.Add((layer, mask = new MaskSurface { Recycled = true }));
+        mask.Merge(Mask);
+    }
+
+    /// <summary>
+    /// 這一組套過效果的那一份還少了哪些筆跡（在 Document.SyncRoot 內）。整組的效果在背景重算，追不上手：
+    /// 畫面在這些地方改看子層現在的樣子，別的地方照舊看那一份。
+    /// </summary>
+    public IEnumerable<MaskSurface> MissingFrom(Layers.GroupLayer group)
+    {
+        DropCaughtUp();
+        // 還在畫的一路都算少：每一步都重算、算好又過期，有時看這份、有時看子層的話，會調色的效果就一明一暗地閃
+        if (IsActive && !IsLingering && group.Document?.FindLayer(TargetLayerId) is { } target &&
+            Effects.LayerEffectRenderer.IsDescendantOf(target, group))
+            yield return Mask;
+        foreach (var (layer, mask) in _landed)
+            if (Effects.LayerEffectRenderer.IsDescendantOf(layer, group)) yield return mask;
+    }
+
+    private void DropCaughtUp() => _landed.RemoveAll(kept =>
+    {
+        if (EffectGroupsOf(kept.Layer).Any(group => !group.FxCache.UpToDate)) return false;
+        kept.Mask.Clear(); // 陣列還給池子
+        return true;
+    });
+
+    private static IEnumerable<Layers.GroupLayer> EffectGroupsOf(Layers.LayerNode node)
+    {
+        for (var group = node.Parent; group != null; group = group.Parent)
+            if (group.HasActiveEffects) yield return group;
     }
 
     /// <summary>

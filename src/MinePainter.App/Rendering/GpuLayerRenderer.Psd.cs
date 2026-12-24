@@ -391,11 +391,13 @@ public sealed unsafe partial class GpuLayerRenderer
         // 隔離：整組先畫到透明底，再以群組的不透明度／混合模式疊上
         var custom = CustomBlend.IsCustom(group.BlendMode);
         var backdrop = mask != null || custom ? SnapBackdrop(target) : null;
-        var isolated = AcquireScratch();
+        var isolated = AcquireLike(target);
         if (isolated == null) return false;
-        isolated.Canvas.SetMatrix(target.Canvas.TotalMatrix);
-        isolated.Canvas.ClipRect(new SKRect(_visible.Left, _visible.Top, _visible.Right, _visible.Bottom));
-        if (group.Rendered is { } rendered) DrawSurface(isolated.Canvas, rendered);
+        if (group.Rendered is { } rendered)
+        {
+            DrawSurface(isolated.Canvas, rendered);
+            if (group.Strokes.Count > 0 && !DrawPsdUnderStrokes(isolated, group)) return false;
+        }
         else if (!DrawPsdChildren(isolated, group)) return false;
 
         var content = Snap(isolated);
@@ -410,6 +412,28 @@ public sealed unsafe partial class GpuLayerRenderer
         }
         ReleaseScratch(isolated);
         return mask == null || ApplyPsdMask(target, backdrop!, mask, 1, 0);
+    }
+
+    /// <summary>筆跡蓋到的地方換成子層現在的樣子（同 <see cref="DrawNestedGroup"/>，見 <see cref="ShootUnderStrokes"/>）。</summary>
+    private bool DrawPsdUnderStrokes(SKSurface target, SceneGroup group)
+    {
+        var live = AcquireLike(target);
+        if (live == null || !DrawPsdChildren(live, group)) return false;
+        KeepTouched(live.Canvas, group.Strokes);
+        DrawTouched(target.Canvas, group.Strokes, SKBlendMode.DstOut);
+        using var paint = new SKPaint();
+        DrawPsdDeviceImage(target.Canvas, Snap(live), paint);
+        ReleaseScratch(live);
+        return true;
+    }
+
+    /// <summary>借一張空白的離屏，座標與裁切跟 <paramref name="target"/> 一樣。</summary>
+    private SKSurface? AcquireLike(SKSurface target)
+    {
+        var surface = AcquireScratch();
+        surface?.Canvas.SetMatrix(target.Canvas.TotalMatrix);
+        surface?.Canvas.ClipRect(new SKRect(_visible.Left, _visible.Top, _visible.Right, _visible.Bottom));
+        return surface;
     }
 
     /// <summary>

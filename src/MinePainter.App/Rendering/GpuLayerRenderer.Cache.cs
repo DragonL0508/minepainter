@@ -36,7 +36,7 @@ public sealed unsafe partial class GpuLayerRenderer
         _gpuContext = context;
     }
 
-    /// <summary>內容畫完之後收拾沒在用的。沒畫到內容的幀不能呼叫：進行中的筆劃會被當成已經結束。</summary>
+    /// <summary>內容畫完之後收拾沒在用的。沒畫到內容的幀不能呼叫：進行中的筆劃會被當成沒有人在用。</summary>
     private void SweepCaches()
     {
         SweepMaskTextures(); // 不只 PSD 路徑：切到一般文件後遮色片貼圖也要放掉（一張可到數十 MB）
@@ -46,16 +46,14 @@ public sealed unsafe partial class GpuLayerRenderer
             entry.Filter.Dispose();
             _adjustments.Remove(id);
         }
-        if (!_strokeDrawn) ReleaseStroke();
-        _strokeDrawn = false;
+        foreach (var (version, tile) in _strokeTiles)
+        {
+            if (tile.Used == _frame) continue; // 每一步都換版本，舊的留著也不會再用到
+            tile.Image.Dispose();
+            _strokeTiles.Remove(version);
+        }
         SweepOverlays();
         while (CachedImageBytes > ImageCacheBudgetBytes && _recent.First is { } oldest) RemoveBlock(oldest);
-    }
-
-    private void ReleaseStroke()
-    {
-        foreach (var (_, image) in _strokeTiles.Values) image.Dispose();
-        _strokeTiles.Clear();
     }
 
     private void ReleaseTextures()
@@ -63,7 +61,8 @@ public sealed unsafe partial class GpuLayerRenderer
         foreach (var (_, image) in _recent) image.Dispose();
         _recent.Clear();
         _blocks.Clear();
-        ReleaseStroke();
+        foreach (var (image, _) in _strokeTiles.Values) image.Dispose();
+        _strokeTiles.Clear();
         ReleaseOverlays();
         _painted = null;
         _frameSurface?.Dispose();

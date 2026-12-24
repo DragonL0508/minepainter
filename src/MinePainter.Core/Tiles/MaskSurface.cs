@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
@@ -79,6 +81,19 @@ public sealed class MaskSurface
         }
         tile.BumpVersion();
         return tile;
+    }
+
+    /// <summary>把另一面的覆蓋度併進來：每個像素取大的。</summary>
+    internal void Merge(MaskSurface other)
+    {
+        const int size = MaskTile.Size * MaskTile.Size;
+        foreach (var (idx, tile) in other._tiles)
+        {
+            var mine = MemoryMarshal.Cast<byte, Vector<byte>>(GetForWrite(idx).Alpha.AsSpan(0, size));
+            var theirs = MemoryMarshal.Cast<byte, Vector<byte>>(tile.Alpha.AsSpan(0, size));
+            for (var i = 0; i < mine.Length; i++) mine[i] = Vector.Max(mine[i], theirs[i]);
+        }
+        ExtendBounds(other._bounds);
     }
 
     public IReadOnlyDictionary<TileIndex, MaskTile> Tiles => _tiles;

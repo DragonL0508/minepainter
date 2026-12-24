@@ -46,6 +46,7 @@ public sealed unsafe partial class GpuLayerRenderer
     {
         public readonly BlockSource Source = source;
         public readonly SKPointI Offset = offset; // 表面在文件裡的位移
+        public SKRectI Visible;                   // 表面：看得到哪一段（文件座標）
         public int Level;                         // 該用第幾階
         public SKRectI Part;                      // 影像：看得到哪一段（那一階的貼圖像素）
         public readonly List<(BlockKey Key, int X, int Y)> Wanted = new(); // 看得到、有內容的塊
@@ -134,7 +135,7 @@ public sealed unsafe partial class GpuLayerRenderer
     /// <summary>這一幀要貼這張表面；貼哪幾塊等整棵樹走完再一起決定。</summary>
     private BlockSet Want(TileSurface surface, SKPointI offset)
     {
-        var set = new BlockSet(new BlockSource(surface), offset);
+        var set = new BlockSet(new BlockSource(surface), offset) { Visible = _visible };
         _sets.Add(set);
         return set;
     }
@@ -161,8 +162,8 @@ public sealed unsafe partial class GpuLayerRenderer
                 {
                     set.Level = level;
                     blocks = BlocksIn(new SKRectI(
-                        _visible.Left - set.Offset.X, _visible.Top - set.Offset.Y,
-                        _visible.Right - set.Offset.X, _visible.Bottom - set.Offset.Y), TileShift + level);
+                        set.Visible.Left - set.Offset.X, set.Visible.Top - set.Offset.Y,
+                        set.Visible.Right - set.Offset.X, set.Visible.Bottom - set.Offset.Y), TileShift + level);
                 }
                 set.Wanted.Clear();
                 set.Wanted.EnsureCapacity(blocks.Width * blocks.Height); // 每一幀都重來一次，別邊加邊搬

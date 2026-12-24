@@ -336,7 +336,7 @@ public static partial class LayerEffectRenderer
         return docRegion.IntersectsWith(priority);
     }
 
-    private static bool IsDescendantOf(LayerNode node, GroupLayer group)
+    internal static bool IsDescendantOf(LayerNode node, GroupLayer group)
     {
         for (var g = node.Parent; g != null; g = g.Parent)
         {

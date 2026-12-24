@@ -29,8 +29,11 @@ public sealed unsafe partial class GpuLayerRenderer
         public readonly bool IsPassThrough = group.IsPassThrough;
         public readonly bool HasActiveEffects = group.HasActiveEffects;
 
-        /// <summary>整組套過效果的那一份；有它就不看子層。</summary>
+        /// <summary>整組套過效果的那一份；有它就不看子層，除了 <see cref="Strokes"/> 蓋到的地方。</summary>
         public BlockSet? Rendered;
+
+        /// <summary>還沒算進 <see cref="Rendered"/> 的筆跡。</summary>
+        public readonly List<(SKImage Image, SKRectI At)> Strokes = new();
 
         /// <summary>看得見的子層，由下往上。</summary>
         public readonly List<SceneNode> Children = new();
@@ -62,9 +65,8 @@ public sealed unsafe partial class GpuLayerRenderer
         public bool IsComplete = true;
     }
 
-    // 進行中筆劃的遮罩：每一步只有筆尖那幾格換版本，其餘沿用（影像沒換，Skia 就不會重傳）
-    private readonly Dictionary<TileIndex, (long Version, SKImage Image)> _strokeTiles = new();
-    private bool _strokeDrawn;
+    // 筆劃遮罩的內容版本 → 影像與上次用到的幀：每一步只有筆尖那幾格換版本，其餘沿用（影像沒換，Skia 就不會重傳）
+    private readonly Dictionary<long, (SKImage Image, long Used)> _strokeTiles = new();
 
     private readonly Dictionary<Guid, (IAdjustment Adjustment, SKColorFilter Filter, long Used)> _adjustments = new();
 
@@ -141,12 +143,31 @@ public sealed unsafe partial class GpuLayerRenderer
                     var inner = new SceneGroup(nested);
                     // 整組套過效果的那份已經算好了就直接畫它（外框／陰影包住整組，而不是每個子層各一份）。
                     if (nested.EffectsRendered && !_open.Contains(nested))
+                    {
                         inner.Rendered = Want(nested.FxCache.Surface, SKPointI.Empty);
+                        ShootUnderStrokes(inner, nested, session, gesture);
+                    }
                     else ShootChildren(inner, nested, session, gesture);
                     scene.Children.Add(inner);
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// 組裡有人在畫：整組的效果在背景重算，追不上手。筆跡蓋到的地方改看子層現在的樣子（那一筆照層序就在裡面），
+    /// 別的地方照舊 —— 像搬動那樣整組都改看子層的話，每畫一筆外框、陰影就整個消失再出現。
+    /// </summary>
+    private void ShootUnderStrokes(SceneGroup scene, GroupLayer group, EditorSession session, TransformSession.GestureOverlay? gesture)
+    {
+        foreach (var mask in session.StrokeBuffer.MissingFrom(group)) scene.Strokes.AddRange(ShootMask(mask));
+        if (scene.Strokes.Count == 0) return;
+        var visible = _visible;
+        var area = scene.Strokes[0].At;
+        foreach (var (_, at) in scene.Strokes) area.Union(at);
+        _visible = SKRectI.Intersect(visible, area); // 只準備筆跡底下那幾塊貼圖
+        ShootChildren(scene, group, session, gesture);
+        _visible = visible;
     }
 
     private SceneLayer ShootLayer(RasterLayer raster, EditorSession session, TransformSession.GestureOverlay? gesture)
@@ -189,30 +210,31 @@ public sealed unsafe partial class GpuLayerRenderer
         return scene;
     }
 
+    private SceneStroke ShootStroke(StrokeBuffer stroke) => new(
+        stroke.IsEraser
+            ? SKColors.White.WithAlpha((byte)(stroke.Opacity * 255))
+            : stroke.Color.WithAlpha((byte)(stroke.Color.Alpha * stroke.Opacity)),
+        stroke.IsEraser, ShootMask(stroke.Mask));
+
     /// <summary>
-    /// 進行中的筆劃：遮罩本身就是一張張 Alpha8 的圖，照 doc 座標貼上去即可。只走看得到的格。
+    /// 筆劃的遮罩本身就是一張張 Alpha8 的圖，照 doc 座標貼上去即可。只走看得到的格。
     /// 遮罩會就地改寫，鎖外不能讀，所以換過版本的那幾格在這裡就複製一份。
     /// </summary>
-    private SceneStroke ShootStroke(StrokeBuffer stroke)
+    private List<(SKImage Image, SKRectI At)> ShootMask(MaskSurface mask)
     {
-        _strokeDrawn = true;
-        var scene = new SceneStroke(
-            stroke.IsEraser
-                ? SKColors.White.WithAlpha((byte)(stroke.Opacity * 255))
-                : stroke.Color.WithAlpha((byte)(stroke.Color.Alpha * stroke.Opacity)),
-            stroke.IsEraser, new());
+        var tiles = new List<(SKImage, SKRectI)>();
         var info = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-        foreach (var (idx, tile) in stroke.Mask.TilesIn(_visible))
+        foreach (var (idx, tile) in mask.TilesIn(_visible))
         {
-            if (!_strokeTiles.TryGetValue(idx, out var cached) || cached.Version != tile.Version)
+            if (!_strokeTiles.TryGetValue(tile.Version, out var cached))
             {
-                cached.Image?.Dispose();
-                _strokeTiles[idx] = cached = (tile.Version, SKImage.FromPixelCopy(info, tile.Alpha, MaskTile.Size));
+                cached.Image = SKImage.FromPixelCopy(info, tile.Alpha, MaskTile.Size);
                 LastUploads++;
             }
-            scene.Tiles.Add((cached.Image, idx.ToPixelRect()));
+            _strokeTiles[tile.Version] = (cached.Image, _frame);
+            tiles.Add((cached.Image, idx.ToPixelRect()));
         }
-        return scene;
+        return tiles;
     }
 
     /// <summary>

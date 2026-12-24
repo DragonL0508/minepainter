@@ -151,12 +151,10 @@ public class BrushTool : ITool, IBrushCursorTool
         var buffer = session.StrokeBuffer;
 
         TileDeltaEntry? entry = null;
-        SKRectI dirtyDoc;
         lock (doc.SyncRoot)
         {
             finish();
-            dirtyDoc = buffer.DirtyBounds;
-            var linger = false;
+            var dirtyDoc = buffer.DirtyBounds;
             if (target != null && target.Document == doc && !dirtyDoc.IsEmpty)
             {
                 CommitStroke(target, buffer);
@@ -167,17 +165,14 @@ public class BrushTool : ITool, IBrushCursorTool
                     dirtyDoc.Right - target.Offset.X, dirtyDoc.Bottom - target.Offset.Y);
                 entry = TileDeltaEntry.Capture(label, target, before, affected);
 
-                // 有效果堆疊的層：先在鎖內標髒（渲染端才不會在標髒前誤判快取是新的），
-                // 筆劃留成餘暉疊在舊快取上，等快取追上再收（見 StrokeBuffer.IsLingering）
-                if (target.HasActiveEffects)
-                {
-                    target.Invalidate(dirtyDoc);
-                    buffer.Linger(target.Surface.Revision);
-                    linger = true;
-                }
+                // 跟烙進去同一把鎖標髒，渲染端才不會誤判效果快取是新的。自己有效果堆疊的，筆劃留成餘暉
+                // 疊在舊快取上，等快取追上再收（見 StrokeBuffer.IsLingering）；群組有效果的，留著筆跡就好
+                buffer.KeepForGroups(target);
+                target.Invalidate(dirtyDoc);
+                if (target.HasActiveEffects) buffer.Linger(target.Surface.Revision);
             }
 
-            if (!linger) buffer.End();
+            if (!buffer.IsLingering) buffer.End();
             before.Dispose();
         }
 
@@ -187,7 +182,6 @@ public class BrushTool : ITool, IBrushCursorTool
             // 這一步是我們推的：同一輪的下一筆擦除才不會誤判「中間有人插隊」而重拍基準
             if (erasing) session.EraseBaseline.AfterStroke(target!, session.History);
         }
-        if (!dirtyDoc.IsEmpty && !buffer.IsLingering) target?.Invalidate(dirtyDoc);
     }
 
     /// <summary>把筆劃遮罩以正確語意烙進圖層（在 SyncRoot 內）。</summary>
