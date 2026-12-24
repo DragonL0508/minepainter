@@ -157,7 +157,7 @@ public class UndoOwnershipTests
         Assert.NotEqual(IntPtr.Zero, original.Handle);  // 圖層還在用
 
         session.Dispose();
-        Assert.Equal(IntPtr.Zero, original.Handle);
+        Assert.True(PixelProbe.FreedSoon(original), "圖層關掉了，原圖還沒釋放");
     }
 
     [Fact]

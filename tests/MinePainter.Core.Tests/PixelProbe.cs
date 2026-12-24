@@ -42,6 +42,13 @@ internal static class PixelProbe
         return rect;
     }
 
+    /// <summary>
+    /// 原始像素釋放了沒。同一時間別的測試也可能在存檔、對位（借用的計數是整個行程共用的），
+    /// 所以「放手就會釋放」要等得到全部放手的那一刻。
+    /// </summary>
+    public static bool FreedSoon(SKImage pixels) =>
+        SpinWait.SpinUntil(() => pixels.Handle == IntPtr.Zero, TimeSpan.FromSeconds(60));
+
     public static uint[] Composite(Document doc)
     {
         using var image = Compositor.RenderComposite(doc);

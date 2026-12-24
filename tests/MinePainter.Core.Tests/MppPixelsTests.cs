@@ -173,8 +173,7 @@ public class MppPixelsTests : IDisposable
 
     private static bool Freed(LayerPixelSource source) => source.Pixels.Handle == IntPtr.Zero;
 
-    /// <summary>同一時間別的測試也可能在存檔（佔著），所以「放手就會釋放」要等得到全部放手的那一刻。</summary>
-    private static bool FreedSoon(LayerPixelSource source) => SpinWait.SpinUntil(() => Freed(source), TimeSpan.FromSeconds(60));
+    private static bool FreedSoon(LayerPixelSource source) => PixelProbe.FreedSoon(source.Pixels);
 
     [Fact]
     public void 存檔途中原始來源被丟掉_檔案照樣完整_存完才釋放()
