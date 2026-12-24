@@ -42,6 +42,32 @@ public static class OutputRender
     }
 
     /// <summary>
+    /// 拍一份只給輸出讀的凍結複本：tile、物件與算好的效果都共用，鎖內只花幾毫秒。輸出一算就是幾百毫秒，
+    /// 握著原文件的鎖算會卡住介面；分段放鎖，浮動面板（進度視窗擋不到）又會插進來改文件，出來的圖一半新一半舊。
+    /// 複本沒有別人看得到，讀它不必上鎖。要讀原始高清來源的，先 <see cref="LayerPixelSource.HoldPixels"/> 再拍。
+    /// </summary>
+    internal static Document Freeze(Document doc)
+    {
+        lock (doc.SyncRoot)
+        {
+            var frozen = new Document(doc.Width, doc.Height) { Dpi = doc.Dpi }; // .psd 要寫進檔案
+            foreach (var child in doc.Root.Children) frozen.Root.Add(LayerCommands.CloneNode(child, frozen: true));
+
+            // 群組與物件的合成快取不帶：裡面可能有畫到一半的筆劃。效果快取要等複本都掛上去了才帶，掛的時候會標髒
+            foreach (var (live, copy) in doc.Descendants().Zip(frozen.Descendants()))
+            {
+                var (from, to) = (live.FxCache, copy.FxCache);
+                if (!from.UpToDate) continue; // 剛好又被改過：帶過去就是舊的樣子，讓複本自己重算
+                foreach (var (idx, tile) in from.Surface.Tiles) to.Surface.RestoreTile(idx, tile);
+                (to.Rendered, to.DirtyAll) = (true, false);
+                (to.LastRegion, to.LastClipped, to.LastCanvas) = (from.LastRegion, from.LastClipped, from.LastCanvas);
+                (to.LastOffset, to.HasLastOffset) = (from.LastOffset, from.HasLastOffset);
+            }
+            return frozen;
+        }
+    }
+
+    /// <summary>
     /// 複製整份文件並縮放到指定尺寸（不動原文件、不進 undo）。
     /// 「以一般模式開啟快速模式的專案」與「開檔時轉成快速模式」用的也是這個。
     /// 複本與原文件完全獨立（原始來源的像素會複製一份），原文件之後釋放也沒關係。
@@ -58,14 +84,8 @@ public static class OutputRender
         var sx = clone.Width / (float)doc.Width;
         var sy = clone.Height / (float)doc.Height;
 
-        // 每層重取樣要好幾百毫秒，不能握著原文件的鎖做：鎖內只抓一份原尺寸的凍結複本
-        // （tile 共用、原始來源借用，幾毫秒），之後都從它讀
         using var hold = LayerPixelSource.HoldPixels();
-        using var frozen = new Document(doc.Width, doc.Height);
-        lock (doc.SyncRoot)
-        {
-            foreach (var child in doc.Root.Children) frozen.Root.Add(LayerCommands.CloneNode(child, borrowSource: true));
-        }
+        using var frozen = Freeze(doc); // 每層重取樣要好幾百毫秒，之後都從複本讀
 
         var total = Math.Max(1, frozen.Descendants().Count());
         var done = 0;

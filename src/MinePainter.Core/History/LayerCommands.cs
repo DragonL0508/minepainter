@@ -400,15 +400,13 @@ public static class LayerCommands
     }
 
     /// <summary>深複製一個節點（呼叫端持有 Document.SyncRoot）。複本還沒掛到任何群組上。</summary>
-    /// <param name="borrowSource">
-    /// 原始高清來源只借用、不複製（一張就是一百多 MB）：給用完就丟的複本，期間要 <see cref="LayerPixelSource.HoldPixels"/>。
-    /// </param>
-    internal static LayerNode CloneNode(LayerNode source, bool borrowSource = false)
+    /// <param name="frozen">用完就丟的唯讀複本（見 <see cref="OutputRender.Freeze"/>）：物件、效果共用同一份，原始高清來源只借用。</param>
+    internal static LayerNode CloneNode(LayerNode source, bool frozen = false)
     {
         LayerNode copy = source switch
         {
-            RasterLayer raster => CloneRaster(raster, borrowSource),
-            GroupLayer group => CloneGroup(group, borrowSource),
+            RasterLayer raster => CloneRaster(raster, frozen),
+            GroupLayer group => CloneGroup(group, frozen),
             // 調整參數是不可變物件，共用同一份即可
             AdjustmentLayer adjustment => new AdjustmentLayer(adjustment.Adjustment),
             _ => throw new NotSupportedException($"未知圖層類型：{source.GetType().Name}"),
@@ -423,30 +421,29 @@ public static class LayerCommands
         // 非破壞性效果堆疊也跟著複製（LayerEffect 與 IEffect 都是不可變的，遮罩共用同一份即可）；
         // 群組的效果作用在整組合成結果上，一樣要帶
         if (source.HasEffects)
-            copy.SetEffects([.. source.Effects.Select(fx => fx with { Id = Guid.NewGuid() })]);
+            copy.SetEffects(frozen ? source.Effects : [.. source.Effects.Select(fx => fx with { Id = Guid.NewGuid() })]);
         return copy;
     }
 
-    private static GroupLayer CloneGroup(GroupLayer source, bool borrowSource)
+    private static GroupLayer CloneGroup(GroupLayer source, bool frozen)
     {
         var copy = new GroupLayer { IsPassThrough = source.IsPassThrough };
         foreach (var child in source.Children)
-            copy.Add(CloneNode(child, borrowSource));
+            copy.Add(CloneNode(child, frozen));
         return copy;
     }
 
-    private static RasterLayer CloneRaster(RasterLayer source, bool borrowSource)
+    private static RasterLayer CloneRaster(RasterLayer source, bool frozen)
     {
         var copy = new RasterLayer { Offset = source.Offset };
-        foreach (var (idx, tile) in source.Surface.Tiles)
-            copy.Surface.RestoreTile(idx, tile); // 共用同一份像素，誰先改哪一格才複製那一格
-        foreach (var element in source.Elements)
-            copy.AddElement(element with { Id = Guid.NewGuid() });
+        foreach (var (idx, tile) in source.Surface.Tiles) copy.Surface.RestoreTile(idx, tile); // 共用像素，誰先改哪一格才複製
+        foreach (var element in source.Elements) // 同一個實例才用得上已經量好的排版，換 Id 就得在鎖內整份重量
+            copy.AddElement(frozen ? element : element with { Id = Guid.NewGuid() });
 
         // 原始高清來源也複製一份（快速模式輸出時複本才能一樣從原圖重畫）
         if (source.ValidPixelSource is { } pixelSource)
         {
-            var own = borrowSource ? pixelSource.Borrow() : pixelSource.Copy();
+            var own = frozen ? pixelSource.Borrow() : pixelSource.Copy();
             own.Revision = copy.Surface.Revision;
             copy.SetPixelSource(own);
         }
@@ -731,11 +728,10 @@ public static class LayerCommands
     /// </summary>
     public static bool Flatten(Document doc, HistoryManager history)
     {
-        List<LayerNode> oldChildren;
+        List<LayerNode> oldChildren = [];
         lock (doc.SyncRoot)
         {
-            oldChildren = doc.Root.Children.ToList();
-            if (oldChildren.Count <= 1 && oldChildren.FirstOrDefault() is RasterLayer { HasElements: false })
+            if (doc.Root.Children.Count <= 1 && doc.Root.Children.FirstOrDefault() is RasterLayer { HasElements: false })
                 return false; // 已經是單一純點陣圖層
         }
 
@@ -753,6 +749,7 @@ public static class LayerCommands
         {
             lock (doc.SyncRoot)
             {
+                oldChildren = [.. doc.Root.Children]; // 換上去這一刻才記：合成期間從浮動面板加減的圖層，復原才對得上
                 while (doc.Root.Children.Count > 0) doc.Root.RemoveAt(doc.Root.Children.Count - 1);
                 doc.Root.Add(flattened);
                 doc.ActiveLayer = flattened;

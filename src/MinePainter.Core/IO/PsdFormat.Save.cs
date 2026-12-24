@@ -42,34 +42,24 @@ public static partial class PsdFormat
     {
         var notes = new List<string>();
         warnings = notes;
-        Document? scaled = null;
-        try
-        {
-            var source = doc;
-            if (doc.IsFastMode)
-            {
-                scaled = OutputRender.CloneScaled(doc, doc.OutputWidth, doc.OutputHeight, ResampleMode.Bicubic,
-                    progress == null ? null : new Progress<double>(v => progress.Report(v * 0.2)), clampEffects: false);
-                source = scaled;
-            }
-            if (source.Width > PsdMaxDimension || source.Height > PsdMaxDimension) psb = true;
-            progress?.Report(0.2);
+        // 一層一層寫要好幾秒，途中照樣有人改得到文件：每一層與合成圖都從同一份複本讀，才會是同一刻的樣子
+        using var source = doc.IsFastMode
+            ? OutputRender.CloneScaled(doc, doc.OutputWidth, doc.OutputHeight, ResampleMode.Bicubic,
+                progress == null ? null : new Progress<double>(v => progress.Report(v * 0.2)), clampEffects: false)
+            : OutputRender.Freeze(doc);
+        if (source.Width > PsdMaxDimension || source.Height > PsdMaxDimension) psb = true;
+        progress?.Report(0.2);
 
-            var layers = new List<OutLayer>();
-            var total = Math.Max(1, source.Descendants().Count());
-            var done = 0;
-            var context = new SaveContext(source, notes, () => progress?.Report(0.2 + 0.6 * ++done / total));
-            foreach (var child in source.Root.Children.ToList()) context.Emit(child, layers);
+        var layers = new List<OutLayer>();
+        var total = Math.Max(1, source.Descendants().Count());
+        var done = 0;
+        var context = new SaveContext(source, notes, () => progress?.Report(0.2 + 0.6 * ++done / total));
+        foreach (var child in source.Root.Children) context.Emit(child, layers);
 
-            using var composite = Compositor.RenderComposite(source);
-            progress?.Report(0.9);
-            WriteFile(stream, source, layers, composite, psb);
-            progress?.Report(1);
-        }
-        finally
-        {
-            scaled?.Dispose();
-        }
+        using var composite = Compositor.RenderComposite(source);
+        progress?.Report(0.9);
+        WriteFile(stream, source, layers, composite, psb);
+        progress?.Report(1);
     }
 
     // ---- 圖層記錄 ----

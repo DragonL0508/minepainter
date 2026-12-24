@@ -41,49 +41,39 @@ public static partial class PdnFormat
     {
         var notes = new List<string>();
         warnings = notes;
-        Document? scaled = null;
-        try
-        {
-            var source = doc;
-            if (doc.IsFastMode)
-            {
-                scaled = OutputRender.CloneScaled(doc, doc.OutputWidth, doc.OutputHeight, ResampleMode.Bicubic,
-                    progress == null ? null : new Progress<double>(v => progress.Report(v * 0.2)), clampEffects: false);
-                source = scaled;
-            }
-            progress?.Report(0.2);
+        // 每一層與合成圖都從同一份複本讀：途中有人改文件，寫出來的還是同一刻的樣子（同 .psd）
+        using var source = doc.IsFastMode
+            ? OutputRender.CloneScaled(doc, doc.OutputWidth, doc.OutputHeight, ResampleMode.Bicubic,
+                progress == null ? null : new Progress<double>(v => progress.Report(v * 0.2)), clampEffects: false)
+            : OutputRender.Freeze(doc);
+        progress?.Report(0.2);
 
-            var layers = new List<PdnLayer>();
-            var total = Math.Max(1, source.Descendants().Count());
-            var done = 0;
-            void Step() => progress?.Report(0.2 + 0.5 * ++done / total);
-            foreach (var child in source.Root.Children.ToList())
-                Emit(source, child, parentHidden: false, layers, notes, Step);
-            if (layers.Count == 0)
-                layers.Add(new PdnLayer("背景", true, 255, BlendMode.Normal, new byte[source.Width * source.Height * 4]));
+        var layers = new List<PdnLayer>();
+        var total = Math.Max(1, source.Descendants().Count());
+        var done = 0;
+        void Step() => progress?.Report(0.2 + 0.5 * ++done / total);
+        foreach (var child in source.Root.Children)
+            Emit(source, child, parentHidden: false, layers, notes, Step);
+        if (layers.Count == 0)
+            layers.Add(new PdnLayer("背景", true, 255, BlendMode.Normal, new byte[source.Width * source.Height * 4]));
 
-            using var composite = Compositing.Compositor.RenderComposite(source);
-            progress?.Report(0.75);
+        using var composite = Compositing.Compositor.RenderComposite(source);
+        progress?.Report(0.75);
 
-            var body = new MemoryStream();
-            WriteObjectGraph(body, source.Width, source.Height, layers);
-            progress?.Report(0.9);
+        var body = new MemoryStream();
+        WriteObjectGraph(body, source.Width, source.Height, layers);
+        progress?.Report(0.9);
 
-            var header = Encoding.UTF8.GetBytes(BuildXmlHeader(composite, source.Width, source.Height, layers.Count));
-            stream.Write("PDN3"u8);
-            stream.WriteByte((byte)(header.Length & 0xFF));
-            stream.WriteByte((byte)((header.Length >> 8) & 0xFF));
-            stream.WriteByte((byte)((header.Length >> 16) & 0xFF));
-            stream.Write(header);
-            stream.WriteByte(0x00);   // 指示子：其後未壓縮
-            stream.WriteByte(0x01);
-            body.WriteTo(stream);
-            progress?.Report(1);
-        }
-        finally
-        {
-            scaled?.Dispose();
-        }
+        var header = Encoding.UTF8.GetBytes(BuildXmlHeader(composite, source.Width, source.Height, layers.Count));
+        stream.Write("PDN3"u8);
+        stream.WriteByte((byte)(header.Length & 0xFF));
+        stream.WriteByte((byte)((header.Length >> 8) & 0xFF));
+        stream.WriteByte((byte)((header.Length >> 16) & 0xFF));
+        stream.Write(header);
+        stream.WriteByte(0x00);   // 指示子：其後未壓縮
+        stream.WriteByte(0x01);
+        body.WriteTo(stream);
+        progress?.Report(1);
     }
 
     // ---- 圖層 ----

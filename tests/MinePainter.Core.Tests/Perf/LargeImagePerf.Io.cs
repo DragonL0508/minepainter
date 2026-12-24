@@ -84,6 +84,13 @@ public sealed partial class LargeImagePerf
             for (var i = 1; i < StackedLayers; i++) LayerCommands.DuplicateNode(doc, s.History, doc.ActiveLayer!);
             WaitForCanvas(s);
             Measure(s, $"整張合成：{StackedLayers} 層", () => Compositor.RenderComposite(doc).Dispose());
+
+            // 群組的格子快取裡可能有畫到一半的筆劃，整張合成不拿來用，整組重合一次
+            LayerCommands.GroupNodes(doc, s.History, doc.Root.Children.ToList());
+            WaitForCanvas(s);
+            Measure(s, $"整張合成：{StackedLayers} 層收在一個群組裡", () => Compositor.RenderComposite(doc).Dispose());
+            Must(s.Undo(), "收進群組沒有進 undo");
+
             if (Measure(s, $"存 .mpp：{StackedLayers} 層", () => MppFormat.Save(doc, mpp))) Note($"layers.mpp {FileSize(mpp)}");
         }
         OpenFile($"開 .mpp：{StackedLayers} 層", () => MppFormat.Load(mpp));
