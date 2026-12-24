@@ -78,9 +78,7 @@ public sealed partial class LargeImagePerf
         Coalesced(s, "移動選取範圍（一個事件 16 點）", s.MoveSelection, P(3000, 1500), P(5000, 2500)); // 整趟都在畫布內
     }
 
-    /// <summary>
-    /// 一個事件帶著 16 個被系統合併的中間點（介面卡過一下、或高回報率滑鼠），照 App 的做法餵給工具。
-    /// </summary>
+    /// <summary>一次交給工具 16 個攢在一起的點（介面卡過一下、或高回報率滑鼠），照 App 的做法餵。</summary>
     private void Coalesced(EditorSession s, string op, ITool tool, SKPoint from, SKPoint to)
     {
         const int events = 60, points = 16;
@@ -88,9 +86,7 @@ public sealed partial class LargeImagePerf
         s.ActiveTool = tool;
         tool.OnPointerDown(At(0), s);
         MeasureSteps($"{op}：每個事件", events, i =>
-        {
-            for (var k = 1; k <= points; k++) tool.OnPointerMove(At(i * points + k), s);
-        });
+            tool.OnPointerMoves(Enumerable.Range(1, points).Select(k => At(i * points + k)).ToArray(), s));
         tool.OnPointerUp(At(events * points), s);
         s.Undo();
         WaitForCanvas(s);

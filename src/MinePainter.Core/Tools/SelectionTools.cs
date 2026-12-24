@@ -316,15 +316,21 @@ public sealed class LassoSelectTool : ITool
             session.ApplySelection(null);
     }
 
-    public void OnPointerMove(ToolPointerEvent e, EditorSession session)
+    public void OnPointerMove(ToolPointerEvent e, EditorSession session) => OnPointerMoves([e], session);
+
+    /// <summary>輪廓就是軌跡本身，中間點一個都不能少；預覽的折線整批只重建一次。</summary>
+    public void OnPointerMoves(ReadOnlySpan<ToolPointerEvent> points, EditorSession session)
     {
         if (!_dragging) return;
-        var last = _points[^1];
-        var dx = e.DocPosition.X - last.X;
-        var dy = e.DocPosition.Y - last.Y;
-        if (dx * dx + dy * dy < 4) return; // 最小取樣間距 2px
-        _points.Add(e.DocPosition);
-        session.Preview = new OverlayPreview(_points.ToArray(), Closed: false);
+        var before = _points.Count;
+        foreach (var e in points)
+        {
+            var last = _points[^1];
+            var dx = e.DocPosition.X - last.X;
+            var dy = e.DocPosition.Y - last.Y;
+            if (dx * dx + dy * dy >= 4) _points.Add(e.DocPosition); // 最小取樣間距 2px
+        }
+        if (_points.Count > before) session.Preview = new OverlayPreview(_points.ToArray(), Closed: false);
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)

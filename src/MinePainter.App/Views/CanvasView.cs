@@ -16,7 +16,7 @@ namespace MinePainter.App.Views;
 /// 其餘 pointer 事件轉交 EditorSession.ActiveTool。
 /// 仍採連續重繪（RequestAnimationFrame 迴圈）量測效能；之後改成 dirty 驅動。
 /// </summary>
-public sealed class CanvasView : Control
+public sealed partial class CanvasView : Control
 {
     private readonly FrameStats _stats = new();
     private readonly CanvasViewportController _view = new();
@@ -326,6 +326,7 @@ public sealed class CanvasView : Control
                 ? 1 / 60.0
                 : Math.Clamp((now - _lastFrameTime).TotalSeconds, 0, 0.1);
             _lastFrameTime = now;
+            if (FlushMoves()) StateChanged?.Invoke();
             _session?.CollectOverlayGhost(); // 落地後的殘影：合成器追上就收掉
             StepViewportAnimation();
             _nudge.Step(_session, dt, () => StateChanged?.Invoke());
@@ -589,32 +590,9 @@ public sealed class CanvasView : Control
             // 平移要完全跟手，不走插值
             SetViewportImmediate(_view.Current.PanBy(pos.X - _lastPointerView.X, pos.Y - _lastPointerView.Y));
         }
-        else if (_elementRotating && _session != null)
+        else if (_elementRotating || _transformRotating || _handleDragging || _toolActive)
         {
-            var doc = _view.Current.ViewToDoc(pos);
-            _elementRotate.ContinueRotate(_session,
-                new SKPoint((float)doc.X, (float)doc.Y), ToModifiers(_currentModifiers));
-            StateChanged?.Invoke();
-        }
-        else if (_transformRotating && _session != null)
-        {
-            var doc = _view.Current.ViewToDoc(pos);
-            _session.Move.ContinueRotate(_session,
-                new SKPoint((float)doc.X, (float)doc.Y), ToModifiers(_currentModifiers));
-            StateChanged?.Invoke();
-        }
-        else if (_handleDragging && _session != null)
-        {
-            var doc = _view.Current.ViewToDoc(pos);
-            _handles.Continue(_session, new SKPoint((float)doc.X, (float)doc.Y), ToModifiers(_currentModifiers));
-            StateChanged?.Invoke();
-        }
-        else if (_toolActive && _session != null)
-        {
-            // 取回被合併的高頻採樣點，確保快速移動不掉點
-            foreach (var p in e.GetIntermediatePoints(this))
-                _session.ActiveTool.OnPointerMove(ToToolEvent(p), _session);
-            StateChanged?.Invoke();
+            QueueMoves(e);
         }
 
         _lastPointerView = pos;
@@ -624,6 +602,7 @@ public sealed class CanvasView : Control
     {
         base.OnPointerReleased(e);
         _currentModifiers = e.KeyModifiers;
+        FlushMoves();
         if (_elementRotating && _session != null)
         {
             _elementRotating = false;
@@ -680,6 +659,7 @@ public sealed class CanvasView : Control
     {
         var session = _session;
         if (session == null) return;
+        FlushMoves();
 
         if (_elementRotating)
         {
