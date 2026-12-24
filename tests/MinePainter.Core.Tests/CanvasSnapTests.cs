@@ -274,6 +274,44 @@ public class CanvasSnapTests
         Assert.False(session.LayerFrameDismissed); // 拖過＝選到了，框回來
     }
 
+    /// <summary>
+    /// 縮小看大圖時，手抖兩個螢幕像素就是十個文件像素。點空白處是要收掉框，不是拖曳：以前圖層會被搬走，
+    /// 又因為算點一下而沒有復原可退；浮動內容則是歪掉才落地。
+    /// </summary>
+    [Fact]
+    public void 點空白處手抖_什麼都不動_拖過門檻才算拖曳()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(400, 300, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        layer.Surface.Fill(new SKRectI(50, 80, 90, 120), SKColors.Red);
+        session.ActiveTool = session.Move;
+        session.Move.ViewScale = 0.2;
+        ToolPointerEvent At(float x) => new(new SKPoint(x, 250), 1f);
+
+        session.Move.OnPointerDown(At(300), session);
+        session.Move.OnPointerMove(At(309), session);
+        session.Move.OnPointerUp(At(309), session);
+        Assert.Equal(SKPointI.Empty, layer.Offset);
+        Assert.False(session.History.CanUndo);
+        Assert.True(session.LayerFrameDismissed);
+
+        // 真的拖過，又拖回原處附近才放開：還是拖曳，搬了多少就要能復原多少
+        session.Move.OnPointerDown(At(300), session);
+        session.Move.OnPointerMove(At(340), session);
+        session.Move.OnPointerMove(At(305), session);
+        session.Move.OnPointerUp(At(305), session);
+        Assert.Equal(5, layer.Offset.X);
+        Assert.True(session.History.CanUndo);
+
+        using var bitmap = new SKBitmap(20, 20);
+        session.PasteImage(SKImage.FromBitmap(bitmap), new SKPointI(100, 100));
+        session.Move.OnPointerDown(At(300), session);
+        session.Move.OnPointerMove(At(309), session);
+        Assert.Equal(SKRect.Create(100, 100, 20, 20), session.Floating!.TargetRect);
+        session.Move.OnPointerUp(At(309), session);
+        Assert.Null(session.Floating); // 點框外＝落地
+    }
+
     [Fact]
     public void MoveToolLayerDrag_SnapsExactContent_ToCanvasEdge()
     {

@@ -302,11 +302,17 @@ public sealed class MoveTool : ITool
             return;
         }
 
+        // 空白處按下：過了門檻才算拖曳，之前什麼都不能動 —— 這時放開算點一下，動過的東西沒有復原可退。
+        // 過了就一直是拖曳，拖回原處放開也不再算點一下。
+        if (_pressedOutsideSelection)
+        {
+            if (SKPoint.Distance(e.DocPosition, _pressPoint) * ViewScale <= DragThreshold) return;
+            _pressedOutsideSelection = false;
+        }
+
         // 在選取範圍外按下後真的拖了 → 現在才提起，之後照浮動內容處理
         if (_mode == Mode.PendingLift)
         {
-            if (SKPoint.Distance(e.DocPosition, _pressPoint) * ViewScale <= DragThreshold) return;
-
             var lifted = e.Modifiers.HasFlag(ToolModifiers.Alt)
                 ? session.LiftSelectionAsCopy()
                 : session.LiftSelection();
@@ -446,7 +452,6 @@ public sealed class MoveTool : ITool
         {
             _pressedOutsideSelection = false;
             _mode = Mode.None;
-            session.EndLayerDrag();    // 手抖一兩個像素也算點一下，但拖曳已經開始過了
             session.CommitTransform(); // 變形框外點一下＝完成變形（paint.net 式）
             session.CommitFloating();  // 浮動中先落地（沒動過等同還原，不會多記一步歷史）
             if (session.Selection != null)
