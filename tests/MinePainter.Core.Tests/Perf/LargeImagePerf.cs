@@ -440,9 +440,10 @@ public sealed partial class LargeImagePerf
             while (true)
             {
                 ready.Reset();
+                // 從每幀的例行工作就開始計：那裡面也可能要拿文件鎖，漏算的話等待會躲在裡面看不見
+                var asked = Stopwatch.GetTimestamp();
                 Frame(s);
                 // 順序有意義：效果寫回時是在同一把文件鎖裡把格子標髒的，先問效果、再問髒格才不會漏接
-                var asked = Stopwatch.GetTimestamp();
                 var pending = LayerEffectRenderer.HasPendingWork(s.Document);
                 pending |= s.Transform?.Overlay != null; // 變形放開後還在背景重取樣，換進圖層才算完
                 worstLockWait = Math.Max(worstLockWait, Stopwatch.GetElapsedTime(asked).TotalMilliseconds);
