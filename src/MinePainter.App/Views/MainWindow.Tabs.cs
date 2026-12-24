@@ -157,7 +157,7 @@ public partial class MainWindow
     {
         // 打到一半的字先落地：不然編輯框會留在下一個分頁的畫布上，字也沒了（中鍵關分頁）
         if (ReferenceEquals(tab, _activeTab)) CommitCanvasTextEdit();
-        if (tab.Document.IsDirty)
+        if (tab.Document.HasUnsavedChanges())
         {
             ActivateTab(tab); // 讓使用者看見要存的是哪一份
             var choice = await ShowUnsavedDialog(tab.Document.Name);

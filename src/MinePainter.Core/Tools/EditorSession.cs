@@ -509,6 +509,13 @@ public sealed partial class EditorSession : IDisposable
         set
         {
             var changed = !ReferenceEquals(_activeTool, value);
+            // 變形與浮動內容只有移動工具管得到，離開它就先落地。守在這裡而不是各個按鈕：每個分頁各有自己的
+            // session，切回分頁時換工具也會走到 —— 漏掉的話筆畫會畫進還沒落地的圖層，存檔時又被原圖蓋掉
+            if (changed && ReferenceEquals(_activeTool, Move))
+            {
+                CommitTransform();
+                CommitFloating();
+            }
             _activeTool = value;
             // 手勢旗標不跨工具（拖到一半被切走時放開事件收不到，框會永遠藏著）
             if (changed) _selectionGestureActive = false;

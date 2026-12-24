@@ -614,7 +614,7 @@ public partial class MainWindow
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
-        if (_forceClose || _tabs.All(t => !t.Document.IsDirty))
+        if (_forceClose || _tabs.All(t => !t.Document.HasUnsavedChanges()))
         {
             if (!_backupTask.IsCompleted)
             {
@@ -649,7 +649,7 @@ public partial class MainWindow
         _closingPrompt = true;
         try
         {
-            foreach (var tab in _tabs.Where(t => t.Document.IsDirty).ToList())
+            foreach (var tab in _tabs.Where(t => t.Document.HasUnsavedChanges()).ToList())
             {
                 ActivateTab(tab);
                 var choice = await ShowUnsavedDialog(tab.Document.Name);

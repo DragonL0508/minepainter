@@ -235,6 +235,38 @@ public class DeferredStampTests
         }
     }
 
+    [Fact]
+    public void 手勢中圖層被拿掉的文件_放開當場就蓋回去()
+    {
+        // 延後的話圖層會空著等背景算完，自動備份剛好在那時跑（或切走分頁）就存成一張空圖層
+        var expected = Immediate(0.6f, 0f);
+        var (session, layer) = NewSession();
+        using (session)
+        {
+            session.LiveElementRendering = false;
+            var t = Drag(session, 0.6f, 0f);
+            Assert.Equal(0, layer.Surface.TileCount);
+            t.EndGesture(session.DeferStamping);
+            AssertSame(expected, Pixels(session, layer), "放開那一刻");
+        }
+    }
+
+    [Fact]
+    public void 變形開著就換工具_先落地才換()
+    {
+        // 切分頁時換工具也走這裡：以前漏掉，之後畫的筆畫在存檔時會被變形的原圖蓋掉
+        var expected = Immediate(0.6f, 0f);
+        var (session, layer) = NewSession();
+        using (session)
+        {
+            Drag(session, 0.6f, 0f).EndGesture(session.DeferStamping);
+            session.ActiveTool = session.Brush;
+            Assert.Null(session.Transform);
+            Assert.Single(session.History.UndoStack);
+            AssertSame(expected, Pixels(session, layer), "換工具之後");
+        }
+    }
+
     private static SKColor At(EditorSession session, RasterLayer layer, int docX, int docY)
     {
         lock (session.Document.SyncRoot)

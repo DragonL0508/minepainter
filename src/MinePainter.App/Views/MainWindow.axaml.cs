@@ -545,13 +545,6 @@ public partial class MainWindow : Window
         var session = Canvas.Session;
         if (session == null) return;
 
-        // 切走移動工具前，先把浮動中的選取內容/變形框烙回圖層
-        if (_currentToolKey == "move" && key != "move")
-        {
-            session.CommitTransform();
-            session.CommitFloating();
-        }
-
         // 切到不會操作物件的工具，文字物件的選取框也要收掉。一般圖層的框只在移動工具下出現
         // （HandleDragController.GetFrame 的 LayerContent），文字圖層卻是靠 SelectedElement
         // 撐著，換了工具照樣掛在畫面上（使用者回報）。移動／文字工具之間切換則保留選取。

@@ -45,6 +45,16 @@ internal sealed class OpenDocument : IDisposable
     }
 
     /// <summary>
+    /// 關檔前問「要不要存」用。拉到一半的變形、剛貼上還浮著的內容不在歷史裡，只看 <see cref="IsDirty"/>
+    /// 會以為沒改過、不問就關掉，所以先落地（沒真的動過的不會多記一步）。
+    /// </summary>
+    public bool HasUnsavedChanges()
+    {
+        Session.CommitPendingEdits();
+        return IsDirty;
+    }
+
+    /// <summary>
     /// 檔案路徑或 dirty 狀態變了。編輯只在 dirty 翻轉那一刻發（乾淨→dirty，或 undo 回存檔點），
     /// 不會每一筆都發（一筆筆刷可能發很多次 History.Changed）。不保證在 UI 執行緒。
     /// </summary>

@@ -37,6 +37,21 @@ public class OpenDocumentTests
     }
 
     [Fact]
+    public void 拉到一半的變形也算沒存檔()
+    {
+        using var doc = NewDocument();
+        doc.Session.ActiveTool = doc.Session.Move;
+        doc.Session.BeginTransform();
+        Assert.False(doc.HasUnsavedChanges(), "只是打開變形框、沒有動，不該問要不要存");
+
+        var transform = doc.Session.BeginTransform()!;
+        transform.TargetRect = SKRect.Create(0, 0, 32, 32);
+        transform.Apply(preview: false);
+        Assert.False(doc.IsDirty);
+        Assert.True(doc.HasUnsavedChanges(), "變形還沒按 Enter 就關檔，會不問就丟掉");
+    }
+
+    [Fact]
     public void 存檔成功後乾淨且記住路徑()
     {
         using var doc = NewDocument();
