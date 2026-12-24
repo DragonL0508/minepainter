@@ -196,19 +196,32 @@ public sealed class EffectHandoverTests : EffectStage
     }
 
     /// <summary>覆疊要頂到每一層的效果都算好才整批收掉。先算好的那一層不能又退回覆疊裡沒有外框的樣子。</summary>
-    [Fact]
-    public void 兩層一起放大_先算好的那層外框就留著()
+    /// <param name="nested">外框掛在裡面的群組上，組裡那一層自己也有效果：先算好的那一組不能又被拆成一層一層的。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 兩層一起放大_先算好的那層外框就留著(bool nested)
     {
-        using var session = Open(onGroup: false, covered: false);
+        using var session = Open(onGroup: nested, covered: false);
         var doc = session.Document;
         var first = (RasterLayer)doc.ActiveLayer!;
+        var folder = first.Parent!;
         var second = new RasterLayer();
         second.Surface.Fill(Midway, SKColors.Blue);
         second.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 6 })]);
         lock (doc.SyncRoot)
         {
-            first.Parent!.Add(second);
-            doc.ActiveLayer = first.Parent;
+            if (nested)
+            {
+                first.SetEffects([LayerEffect.Create(new ObjectShadowEffect { Opacity = 0 })]);
+                doc.Root.Remove(folder);
+                var outer = new GroupLayer();
+                outer.Add(folder);
+                doc.Root.Add(outer);
+                folder = outer;
+            }
+            folder.Add(second);
+            doc.ActiveLayer = folder;
         }
         LayerEffectRenderer.RenderAllNow(doc);
 
@@ -222,6 +235,7 @@ public sealed class EffectHandoverTests : EffectStage
         Assert.Equal((uint)SKColors.Black, Edge());
 
         LayerEffectRenderer.RenderLayerNow(doc, first);
+        if (nested) LayerEffectRenderer.RenderLayerNow(doc, first.Parent!);
         Assert.False(second.FxCache.UpToDate, "前提：另一層還在算");
         Assert.Equal((uint)SKColors.Black, Edge());
         LayerEffectRenderer.RenderAllNow(doc);

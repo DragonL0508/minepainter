@@ -1,3 +1,4 @@
+using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tools;
@@ -21,6 +22,7 @@ public sealed class LiveOutlineTests : EffectStage
     [InlineData("旋轉")]
     [InlineData("放開又抓起來")]
     [InlineData("物件透視")]
+    [InlineData("物件伸出畫布")]
     [InlineData("彎曲")]
     [InlineData("彎曲第二次")]
     [InlineData("整組縮放")]
@@ -28,8 +30,15 @@ public sealed class LiveOutlineTests : EffectStage
     public void 變形途中外框一路跟著(string what)
     {
         var whole = what.StartsWith("整組");
-        using var session = Open(onGroup: whole, covered: false, element: what == "物件透視");
+        using var session = Open(onGroup: whole, covered: false, element: what == "物件透視", empty: what == "物件伸出畫布");
         var doc = session.Document;
+        if (what == "物件伸出畫布") // 看畫布位置的效果只算到畫布的邊
+            lock (doc.SyncRoot)
+            {
+                var layer = (RasterLayer)doc.ActiveLayer!;
+                layer.AddElement(Square(SKRectI.Create(-2, 100, 100, 100), SKColors.Red));
+                layer.SetEffects([.. layer.Effects, LayerEffect.Create(new VignetteEffect { Amount = 0 })]);
+            }
         if (whole)
             lock (doc.SyncRoot)
             {
@@ -95,6 +104,85 @@ public sealed class LiveOutlineTests : EffectStage
             transform.EndGesture();
             shown.Add(("剛放開", Frame(session)));
         }
+    }
+
+    /// <summary>只調過色的圖層：套好效果的那份只有縮小後那麼大，拉回來會糊。要看原圖補上調色。</summary>
+    [Fact]
+    public void 只調過色的圖層縮小了再拉大_途中一樣清楚()
+    {
+        using var session = Open(onGroup: false, covered: false);
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot)
+        {
+            for (var x = Home.Left; x < Home.Right; x += 4) layer.Surface.Fill(SKRectI.Create(x, Home.Top, 2, Home.Height), SKColors.Blue);
+            layer.SetEffects([LayerEffect.Create(new AdjustmentEffect(new BrightnessContrastAdjustment(-40)))]);
+        }
+        LayerEffectRenderer.RenderAllNow(doc);
+        var sharp = Frame(session);
+
+        var transform = session.BeginTransform()!;
+        var full = transform.SourceRect;
+        Resize(SKRect.Create(full.Left, full.Top, full.Width / 4, full.Height / 4));
+        transform.EndGesture();
+        LayerEffectRenderer.RenderAllNow(doc);
+        Frame(session); // 覆疊收掉了，接下來是新的一次
+        Resize(full);
+        FrameStage.Same(sharp, Frame(session), tolerance: 3);
+
+        void Resize(SKRect to)
+        {
+            transform.BeginGesturePreview(session.LiveElementRendering);
+            transform.TargetRect = to;
+            transform.Apply(preview: true);
+        }
+    }
+
+    /// <summary>組裡那一層的效果只算到畫布的邊：整組的樣子是拿它疊的，縮進來會沿著舊的畫布邊缺一塊。</summary>
+    [Fact]
+    public void 整組縮小_伸出畫布的那一層不缺一塊()
+    {
+        using var session = Open(onGroup: true, covered: false, empty: true);
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot)
+        {
+            layer.Surface.Fill(new SKRectI(-200, 100, 300, 300), SKColors.Red);
+            layer.SetEffects([LayerEffect.Create(new VignetteEffect { Amount = 0 })]);
+            doc.ActiveLayer = layer.Parent;
+        }
+        LayerEffectRenderer.RenderAllNow(doc);
+        Assert.True(layer.Parent!.FxCache.IsRight && !layer.Parent.FxCache.LastClipped, "前提：整組的那份是算好的");
+
+        var transform = session.BeginTransform()!;
+        Assert.Equal(new SKRect(-200, 100, 300, 300), transform.SourceRect);
+        transform.BeginGesturePreview(session.LiveElementRendering);
+        transform.TargetRect = SKRect.Create(100, 100, 250, 100);
+        transform.Apply(preview: true);
+        Shows(session, "拖曳中", new SKRectI(100, 100, 350, 200));
+    }
+
+    /// <summary>大半在畫布外的物件，效果只算了畫布附近那一截：搬整層的話，拖進來會缺一塊。</summary>
+    [Fact]
+    public void 把群組裡大半在畫布外的物件拖進來_不缺一塊()
+    {
+        using var session = Open(onGroup: true, covered: false);
+        var doc = session.Document;
+        var wide = new RasterLayer();
+        wide.AddElement(Square(SKRectI.Create(-2940, 300, 3000, 60), SKColors.Red)); // 只露出右邊 60
+        wide.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 6 })]);
+        lock (doc.SyncRoot)
+        {
+            doc.ActiveLayer!.Parent!.Add(wide);
+            doc.ActiveLayer = wide;
+        }
+        LayerEffectRenderer.RenderAllNow(doc);
+        Assert.True(wide.FxCache.LastClipped, "前提：沒有整份算");
+
+        session.SelectedElement = (wide.Id, wide.Elements[0].Id);
+        Press(session, new SKPoint(30, 330));
+        Drag(session, new SKPoint(530, 330));
+        Shows(session, "拖進來的途中", Home, SKRectI.Create(0, 300, 560, 60));
     }
 
     /// <summary>整組一起搬，算好的那份平移過去就是對的：每一步都跟重算的一模一樣。復原、接著畫都從那裡接下去。</summary>

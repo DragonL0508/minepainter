@@ -158,11 +158,12 @@ public sealed unsafe partial class GpuLayerRenderer
 
         static bool IsBehind(GroupLayer group) => group is { HasActiveEffects: true, FxCache: { IsRight: false, HasCurrentProxy: false } };
 
-        // 只是按住、還沒動：舊的那份剛好還是對的，等它重算好（少了被提起的那塊）才換，點一下就不會讓整組的效果閃一次
+        // 只是按住、還沒動：舊的那份剛好還是對的，等它重算好（少了被提起的那塊）才換，點一下就不會讓整組的效果閃一次。
+        // 自己就有覆疊頂著的不拆：它先算好、別層還在算的時候，外框會不見一陣子又回來
         void Open(LayerNode? layer, bool moved = true)
         {
             for (var group = layer?.Parent; group != null; group = group.Parent)
-                if (moved || group.FxCache.UpToDate) _open.Add(group);
+                if (gesture?.ItemOf(group) == null && (moved || group.FxCache.UpToDate)) _open.Add(group);
         }
     }
 

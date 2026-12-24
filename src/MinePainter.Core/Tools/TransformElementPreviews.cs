@@ -88,17 +88,40 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
     /// <summary>手勢開始時效果還在算的，算好了就補上（等它算完才開始的話，按下去會先頓一下）。</summary>
     internal void CatchUp()
     {
-        if (_inverse == null || !_items.Exists(i => IsMissing(i.Layer))) return;
+        if (_inverse == null || !_items.Exists(IsMissing)) return;
         lock (_doc.SyncRoot) ShareStyled(late: true);
 
         // 最外面那層效果包住整個畫面：有它就夠了
-        bool IsMissing(LayerNode layer)
+        bool IsMissing(TransformItem item)
         {
-            LayerNode? outer = null;
-            for (LayerNode? node = layer; node != null; node = node.Parent)
-                if (node.HasActiveEffects) outer = node;
+            LayerNode? outer = NeedsStyled(item) ? item.Layer : null;
+            for (var group = item.Layer.Parent; group != null; group = group.Parent)
+                if (group.HasActiveEffects) outer = group;
             return outer != null && !_styled.ContainsKey(outer);
         }
+    }
+
+    /// <summary>
+    /// 只調過色的像素圖層不必佔：原圖補上調色就是它的樣子（畫面端補的）。佔住的那份只有現在這麼大，
+    /// 縮小過的一拉大就糊掉，白白用不到清楚的原圖。
+    /// </summary>
+    private static bool NeedsStyled(TransformItem item) => item.Layer.Effects.Any(e => e.Enabled &&
+        (item.Pixels == null || e is not { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } }));
+
+    /// <summary>
+    /// 它自己的效果只算到畫布邊，伸出去的那一截沒有。整組的樣子是拿它疊出來的，一樣缺那一塊，縮小、轉進來就露餡。
+    /// </summary>
+    private static bool IsCut(TransformItem item) =>
+        item.Layer is { EffectsRendered: true, FxCache: { LastClipped: true } cache } && !cache.LastRegion.Contains(ContentOf(item));
+
+    /// <summary>這一層的內容在圖層座標的範圍。像素級的，不像 tile 粒度的那種會多出一圈。</summary>
+    private static SKRectI ContentOf(TransformItem item)
+    {
+        var pixels = item.LastStamp;
+        pixels.Offset(-item.BaseOffset.X, -item.BaseOffset.Y);
+        var elements = ElementBounds(item.Layer);
+        elements.Offset(-item.Layer.Offset.X, -item.Layer.Offset.Y);
+        return LayerEffectCache.Union(pixels, elements);
     }
 
     /// <summary>佔住套好效果的整層、整組，不必等也不必複製。</summary>
@@ -110,17 +133,13 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
         foreach (var item in same)
         {
             var layer = item.Layer;
-            if (!layer.HasActiveEffects || _styled.ContainsKey(layer)) continue;
-            var pixels = item.LastStamp;
-            pixels.Offset(-item.BaseOffset.X, -item.BaseOffset.Y);
-            var elements = ElementBounds(layer);
-            elements.Offset(-layer.Offset.X, -layer.Offset.Y);
-            Keep(layer, layer.FxCache.Share(LayerEffectCache.Union(pixels, elements), LayerEffectRenderer.TotalMargin(layer)),
-                layer.EffectOffset);
+            if (NeedsStyled(item) && !_styled.ContainsKey(layer))
+                Keep(layer, layer.FxCache.Share(ContentOf(item), LayerEffectRenderer.TotalMargin(layer)), layer.EffectOffset);
         }
         if (same.Count < _items.Count) return;
         foreach (var group in GroupMotion.Whole([.. _items.Select(i => i.Layer)]))
-            if (!_styled.ContainsKey(group)) Keep(group, group.FxCache.Share(SKRectI.Empty), group.FxCache.Shift);
+            if (!_styled.ContainsKey(group) && !_items.Exists(i => IsCut(i) && LayerEffectRenderer.IsDescendantOf(i.Layer, group)))
+                Keep(group, group.FxCache.Share(SKRectI.Empty), group.FxCache.Shift);
 
         void Keep(LayerNode node, TileSurface? surface, SKPointI at)
         {
@@ -135,8 +154,9 @@ internal sealed class TransformElementPreviews(Document doc, List<TransformItem>
     {
         var layer = item.Layer;
         // 快照要是最新的：效果還在背景算的話先等它（與 EditorSession.BeginLayerDrag 同一套判斷）。
-        // 照層序走的不等，算好了再補（見 CatchUp），這裡只先調好顏色
-        var withEffects = !live && layer.HasActiveEffects;
+        // 照層序走的不等，算好了再補（見 CatchUp），這裡只先調好顏色。算好了卻沒佔住的，是有一截伸出畫布沒算到的：
+        // 照樣拿它，少那一截總比手一動外框、傾斜全不見好
+        var withEffects = layer.HasActiveEffects && (!live || layer.FxCache.IsRight);
         if (withEffects && (layer.FxCache.HasPending || !layer.EffectsRendered))
             LayerEffectRenderer.RenderLayerNow(_doc, layer);
         withEffects &= layer.EffectsRendered;

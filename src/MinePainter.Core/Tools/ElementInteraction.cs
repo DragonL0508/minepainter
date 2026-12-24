@@ -110,8 +110,10 @@ public sealed class ElementDragHelper
         _moveDelta = SKPoint.Empty;
         session.BeginSnapDrag(element.Id); // 對齊參考：畫布與其他物件，但不含自己
         SetSelected(session, layer, element);
-        // 在有效果的群組裡，整組的外框也要跟著走，單獨一張覆疊圖帶不動：每一步搬整層（見 GroupMotion）
-        _carriedFrom = session.LiveElementRendering && GroupMotion.IsInside(layer) && MoveTool.IsWholeLayer(session, layer)
+        // 在有效果的群組裡，整組的外框也要跟著走，單獨一張覆疊圖帶不動：每一步搬整層（見 GroupMotion）。
+        // 大半在畫布外的，它自己的效果只算了畫布附近那一截，拖進來會缺一塊，不行
+        _carriedFrom = session.LiveElementRendering && GroupMotion.IsInside(layer) && MoveTool.IsWholeLayer(session, layer) &&
+                       layer is not { HasActiveEffects: true, FxCache.LastClipped: true }
             ? layer.Offset
             : null;
         // 其他的拖曳期間用覆疊圖代替原件：不重排版、不逐格重畫（文字帶外框／陰影時每步重畫很貴）
