@@ -171,7 +171,8 @@ public sealed partial class TransformSession
         }
 
         var plan = PlanStamp(preview: false);
-        if (defer)
+        // 不走 GPU 的文件（有 3D LUT）手勢中那一層的像素是拿掉的：要當場補回去，不能讓自動備份撞見空圖層
+        if (defer && _liveOverlay)
         {
             var cancel = new CancellationTokenSource();
             _pending = new PendingStamp(plan, Task.Run(() => RenderStamp(plan, cancel.Token), cancel.Token), cancel);
