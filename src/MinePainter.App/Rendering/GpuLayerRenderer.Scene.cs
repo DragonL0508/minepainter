@@ -39,9 +39,12 @@ public sealed unsafe partial class GpuLayerRenderer
         public readonly List<SceneNode> Children = new();
     }
 
-    private sealed class SceneAdjustment(AdjustmentLayer layer, SKColorFilter filter) : SceneNode(layer)
+    private sealed class SceneAdjustment(AdjustmentLayer layer, SKColorFilter? filter) : SceneNode(layer)
     {
-        public readonly SKColorFilter Filter = filter;
+        public readonly IAdjustment Adjustment = layer.Adjustment; // 不可變，鎖外也讀得
+
+        /// <summary>null＝濾鏡表達不了（3D LUT），畫的時候逐像素算。</summary>
+        public readonly SKColorFilter? Filter = filter;
     }
 
     private sealed class SceneLayer(RasterLayer layer) : SceneNode(layer)
@@ -246,8 +249,9 @@ public sealed unsafe partial class GpuLayerRenderer
         !mask.Bounds.IntersectsWith(_visible);
 
     /// <summary>這個調整圖層的色彩濾鏡（參數沒換就沿用 —— 曲線／色階每次都要建 256 格表）。</summary>
-    private SKColorFilter AdjustmentFilter(AdjustmentLayer layer)
+    private SKColorFilter? AdjustmentFilter(AdjustmentLayer layer)
     {
+        if (layer.Adjustment.RequiresPixelPath) return null;
         if (_adjustments.TryGetValue(layer.Id, out var cached) &&
             ReferenceEquals(cached.Adjustment, layer.Adjustment))
         {

@@ -44,7 +44,7 @@ public sealed unsafe partial class GpuLayerRenderer
     public double LastLockMs { get; private set; }
     public double LastLockWaitMs { get; private set; }
 
-    /// <summary>畫面快取是不是這條路徑畫的；false＝退回合成器的 tile，這時 <see cref="PendingTiles"/> 是還沒合成好的格數。</summary>
+    /// <summary>false＝上次畫到一半出錯，改貼合成器的 tile；這時 <see cref="PendingTiles"/> 是還沒合成好的格數。</summary>
     public bool LastFrameOnGpu { get; private set; } = true;
     public int PendingTiles { get; private set; }
 
@@ -53,7 +53,7 @@ public sealed unsafe partial class GpuLayerRenderer
     /// </summary>
     /// <param name="view">檢視區大小（view 座標）。</param>
     /// <param name="content">內容序號：跟上次一樣＝呼叫端保證內容沒變。</param>
-    /// <param name="drawTiles">這條路畫不了時的退路：在文件座標的 canvas 上畫合成器的 tile，回傳還缺幾格。</param>
+    /// <param name="drawTiles">畫到一半出錯時的退路：在文件座標的 canvas 上畫合成器的 tile，回傳還缺幾格。</param>
     public void DrawFrame(SKCanvas canvas, EditorSession session, SKSize view, ViewportTransform viewport, long content,
         GRContext? context, Func<SKCanvas, int> drawTiles, long uploadBudget = long.MaxValue)
     {
@@ -71,7 +71,7 @@ public sealed unsafe partial class GpuLayerRenderer
         {
             try
             {
-                if (Repaint(key, view, drawTiles, uploadBudget)) SweepCaches();
+                if (Repaint(key, view, uploadBudget)) SweepCaches();
             }
             catch (Exception ex)
             {
@@ -112,24 +112,21 @@ public sealed unsafe partial class GpuLayerRenderer
     }
 
     /// <summary>重畫快取，回傳有沒有畫成。只取一次鎖，而且只用來記下這一刻要畫什麼；放掉之後才真的動手。</summary>
-    private bool Repaint(FrameKey key, SKSize view, Func<SKCanvas, int> drawTiles, long uploadBudget)
+    private bool Repaint(FrameKey key, SKSize view, long uploadBudget)
     {
         var document = key.Session.Document;
         _needsAnotherFrame = !TryLock(document.SyncRoot);
         if (_needsAnotherFrame) return false;
         _frame++;
         SKSizeI size;
-        Scene? scene = null; // null＝這條路處理不了的文件（見 CanHandle），合成器的 tile 一樣畫進快取
+        Scene scene;
         var held = Stopwatch.GetTimestamp();
         try
         {
             size = SizeOf(document);
-            if (CanHandle(key.Session))
-            {
-                var toDevice = key.DocToFrame;
-                scene = Shoot(key.Session, VisibleDoc(size, view, key.Viewport), ScaleOf(toDevice), toDevice,
-                    SKRectI.Create(key.Size), uploadBudget / Tile.BytesPerTile);
-            }
+            var toDevice = key.DocToFrame;
+            scene = Shoot(key.Session, VisibleDoc(size, view, key.Viewport), ScaleOf(toDevice), toDevice,
+                SKRectI.Create(key.Size), uploadBudget / Tile.BytesPerTile);
         }
         finally
         {
@@ -139,15 +136,10 @@ public sealed unsafe partial class GpuLayerRenderer
 
         BuildJobs();
         var canvas = OpenFrame(key, size);
-        if (scene == null) PendingTiles = drawTiles(canvas);
-        else
-        {
-            if (!DrawContent(canvas, scene)) throw new InvalidOperationException("離屏配置失敗");
-            PendingTiles = 0;
-        }
-        LastFrameOnGpu = scene != null;
-        key.Session.Compositor.OnDemand = LastFrameOnGpu; // 沒有人看合成結果，合成器就只做有人要的格
-        _needsAnotherFrame = scene is { IsComplete: false };
+        if (!DrawContent(canvas, scene)) throw new InvalidOperationException("離屏配置失敗");
+        PendingTiles = 0;
+        LastFrameOnGpu = key.Session.Compositor.OnDemand = true; // 沒有人看合成結果，合成器就只做有人要的格
+        _needsAnotherFrame = !scene.IsComplete;
         _painted = key;
         return true;
     }

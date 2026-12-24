@@ -1,5 +1,6 @@
 using MinePainter.App.Rendering;
 using MinePainter.Core.Adjustments;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -128,29 +129,46 @@ public unsafe class DrawFrameTests
         FrameStage.Same(expected, stage.Frame(session, new ViewportTransform(2, 20, 12)));
     }
 
+    /// <summary>
+    /// 3D LUT 以前整份改看合成器：開眼睛先露出棋盤格，畫筆要等它停手才出現。現在每一步下一幀就對，不靠它。
+    /// </summary>
     [Fact]
-    public void GPU畫不了的文件_合成器的tile也進畫面快取()
+    public void 有3D_LUT的文件_開關眼睛與進行中的筆劃_下一幀就對()
     {
-        using var session = Solid(200, 100, SKColors.Red);
-        lock (session.Document.SyncRoot) session.Document.Root.Add(new AdjustmentLayer(new LutAdjustment()));
+        var doc = ImageCodec.CreateBlankDocument(400, 300, SKColors.White);
+        var photo = (RasterLayer)doc.ActiveLayer!;
+        var lut = new AdjustmentLayer(new LutAdjustment());
+        lock (doc.SyncRoot)
+        {
+            Noise(photo.Surface, doc.Bounds, 1, opaque: true);
+            doc.Root.Add(lut);
+            doc.ActiveLayer = photo;
+        }
+        using var session = FrameStage.Open(doc);
         using var stage = new FrameStage();
         var viewport = new ViewportTransform(1, 10, 10);
-        var calls = 0;
-        int Tiles(SKCanvas canvas)
+        uint[] Frame() => stage.Frame(session, viewport,
+            drawTiles: _ => throw new InvalidOperationException("改看合成器了：" + stage.Renderer.LastError));
+        uint[] Composite() => FrameStage.OnScreen(doc, viewport, canvas =>
         {
-            calls++;
-            using var paint = new SKPaint { Color = SKColors.Lime };
-            canvas.DrawRect(50, 0, 1000, 1000, paint);
-            return 2;
+            using var image = Compositor.RenderComposite(doc);
+            canvas.DrawImage(image, 0, 0);
+        });
+
+        foreach (var visible in new[] { true, false, true })
+        {
+            lock (doc.SyncRoot) lut.IsVisible = visible;
+            FrameStage.Same(Composite(), Frame());
         }
 
-        var first = stage.Frame(session, viewport, drawTiles: Tiles);
-        Assert.Equal((uint)SKColors.Lime, At(first, 70, 50)); // 在文件座標
-        Assert.Equal(0u, At(first, 230, 50));                 // 夾在畫布以內
-        Assert.False(stage.Renderer.LastFrameOnGpu);
-        Assert.Equal(2, stage.Renderer.PendingTiles);
-        FrameStage.Same(first, stage.Frame(session, viewport, changed: false, drawTiles: Tiles));
-        Assert.Equal(1, calls);
+        session.Foreground = SKColors.Red;
+        session.Brush.Settings.Radius = 12;
+        session.Brush.OnPointerDown(new ToolPointerEvent(new SKPoint(100, 100), 1f), session);
+        var during = Frame();
+        session.Brush.OnPointerUp(new ToolPointerEvent(new SKPoint(100, 100), 1f), session);
+        var after = Frame();
+        FrameStage.Same(Composite(), after);
+        Assert.Equal(At(after, 110, 110), At(during, 110, 110)); // 還沒放開就看得到，也套上 LUT 了
     }
 
     // ---- 取鎖 ----

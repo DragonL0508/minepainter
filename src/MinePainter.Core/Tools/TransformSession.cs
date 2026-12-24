@@ -502,9 +502,6 @@ public sealed partial class TransformSession : IDisposable
     /// 不用讓合成器與效果重算一次「少了這層」的樣子，手勢中自動備份存到的也還是完整的圖層。
     /// 否則畫面吃的是合成結果：符合覆疊條件（各層上方都沒有看得見的東西）才把像素從圖層拿掉一次，
     /// 條件不成立就維持逐步蓋章（畫面正確優先於流暢）。
-    ///
-    /// 有 3D LUT 的文件不管條件一律用覆疊：它整份由合成器畫，而合成器每改一次就冷卻 120 ms ——
-    /// 逐步蓋章等於拖曳中畫面完全不動、停手才跳過去。手勢中看不到 LUT 的顏色、也會蓋住上面的圖層，放開就恢復。
     /// </summary>
     public void BeginGesturePreview(bool live = false)
     {
@@ -517,7 +514,7 @@ public sealed partial class TransformSession : IDisposable
             return;
         }
 
-        if (!live && !_doc.HasPixelAdjustment)
+        if (!live)
         {
             lock (_doc.SyncRoot)
             {

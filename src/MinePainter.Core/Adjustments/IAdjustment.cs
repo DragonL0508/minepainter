@@ -15,7 +15,7 @@ public interface IAdjustment : IParameterized
     /// <summary>存檔用的類型識別（.mpp）。</summary>
     string TypeId { get; }
 
-    /// <summary>建立對應的 Skia 色彩濾鏡（caller 負責 Dispose）。</summary>
+    /// <summary>建立對應的 Skia 色彩濾鏡（caller 負責 Dispose）。<see cref="RequiresPixelPath"/> 的調整沒有濾鏡，會丟例外。</summary>
     SKColorFilter CreateColorFilter();
 
     /// <summary>存檔用參數（與 <see cref="AdjustmentRegistry.Load"/> 對稱）。</summary>
@@ -28,8 +28,8 @@ public interface IAdjustment : IParameterized
     string? SaveData() => null;
 
     /// <summary>
-    /// true = Skia 色彩濾鏡表達不了（3D LUT），所有 CPU 路徑改呼叫 <see cref="ApplyPixels"/>，
-    /// GPU 路徑整份退回合成器。<see cref="CreateColorFilter"/> 只剩近似用途。
+    /// true = Skia 色彩濾鏡表達不了（3D LUT），一律改呼叫 <see cref="ApplyPixels"/>。
+    /// 只有畫面在有 GPU 時改用專用的 shader 算，結果要跟它對得上（App 的 GpuLayerRenderer.Lut）。
     /// </summary>
     bool RequiresPixelPath => false;
 

@@ -11,19 +11,13 @@ namespace MinePainter.App.Tests;
 
 public class PsdPreviewFallbackTests
 {
-    [Fact]
-    public void PsdCompositionShaderCompiles()
+    [Theory]
+    [InlineData("PsdCompositeShader")]
+    [InlineData("PsdBlendShader")]
+    [InlineData("LutShader")]
+    public void ShaderCompiles(string name)
     {
-        var source = (string)typeof(GpuLayerRenderer).GetField("PsdCompositeShader",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue()!;
-        using var effect = SKRuntimeEffect.Create(source, out var error);
-        Assert.True(effect != null, error);
-    }
-
-    [Fact]
-    public void CustomBlendShaderCompiles()
-    {
-        var source = (string)typeof(GpuLayerRenderer).GetField("PsdBlendShader",
+        var source = (string)typeof(GpuLayerRenderer).GetField(name,
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetRawConstantValue()!;
         using var effect = SKRuntimeEffect.Create(source, out var error);
         Assert.True(effect != null, error);
@@ -33,7 +27,7 @@ public class PsdPreviewFallbackTests
     {
         foreach (var feature in new[] { "pass", "isolated", "group-mask", "pass-mask", "channels",
                      "translucent-channels", "group-channels", "raster-mask", "adjustment-mask", "pass-adjustment", "feather", "disabled-mask",
-                     "custom", "custom-mask", "custom-group", "custom-pass-child" })
+                     "custom", "custom-mask", "custom-group", "custom-pass-child", "lut-mask", "lut-channels", "pass-lut" })
         foreach (var transformed in new[] { false, true })
             yield return [feature, transformed];
     }
@@ -54,17 +48,19 @@ public class PsdPreviewFallbackTests
             case "pass-mask":
             case "group-channels":
             case "pass-adjustment":
+            case "pass-lut":
             {
                 var group = new GroupLayer
                 {
-                    IsPassThrough = feature is "pass" or "pass-mask" or "pass-adjustment",
-                    Opacity = feature is "group-mask" or "pass-mask" or "pass-adjustment" ? .5f : 1,
+                    IsPassThrough = feature is "pass" or "pass-mask" or "pass-adjustment" or "pass-lut",
+                    Opacity = feature is "group-mask" or "pass-mask" or "pass-adjustment" or "pass-lut" ? .5f : 1,
                     Mask = feature is "group-mask" or "pass-mask" ? mask : null,
                     RestrictedChannels = feature == "group-channels" ? 5 : 0,
                 };
                 foreground.BlendMode = BlendMode.Multiply;
                 group.Add(foreground);
                 if (feature == "pass-adjustment") group.Add(new AdjustmentLayer(new InvertAdjustment()));
+                if (feature == "pass-lut") group.Add(new AdjustmentLayer(new LutAdjustment()));
                 doc.Root.Add(group);
                 break;
             }
@@ -76,6 +72,12 @@ public class PsdPreviewFallbackTests
                 break;
             case "adjustment-mask":
                 doc.Root.Add(new AdjustmentLayer(new InvertAdjustment()) { Mask = mask, Opacity = .7f });
+                break;
+            case "lut-mask":
+                doc.Root.Add(new AdjustmentLayer(new LutAdjustment()) { Mask = mask, Opacity = .7f });
+                break;
+            case "lut-channels":
+                doc.Root.Add(new AdjustmentLayer(new LutAdjustment()) { RestrictedChannels = 5 });
                 break;
             case "custom":
             case "custom-mask":

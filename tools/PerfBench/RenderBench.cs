@@ -111,14 +111,13 @@ internal static class RenderBench
             Write("8 層相片、沒有變動的一幀（60%）", Median(() => Draw(s, renderer, 0.6)));
         }
 
-        using (var s = PhotoSession(DocW, DocH, compose: true))
+        using (var s = PhotoSession(DocW, DocH))
         {
             var doc = s.Document;
             var photo = doc.ActiveLayer;
             var lut = new AdjustmentLayer(new LutAdjustment());
             LayerCommands.InsertLayer(doc, s.History, doc.Root, 1, lut);
             doc.ActiveLayer = photo;
-            s.Compositor.SetVisibleTiles(new SKRectI(0, 0, s.Compositor.TileCols - 1, s.Compositor.TileRows - 1));
             Measure("有 3D LUT 的相片：畫一幀（符合視窗）", s, Fit, () => { });
 
             s.ActiveTool = s.Brush;
@@ -194,36 +193,13 @@ internal static class RenderBench
     private static (double Lock, double Frame) Draw(EditorSession s, GpuLayerRenderer renderer, double scale, bool changed = true)
     {
         _target.Canvas.Clear(SKColors.Transparent);
-        s.Compositor.CollectRetired();
         if (changed) _content++;
         var start = Stopwatch.GetTimestamp();
-        while (true)
-        {
-            var composed = s.Compositor.IsRegionClean(s.Document.Bounds); // 畫之前就全好了，貼出來的才是對的
-            renderer.DrawFrame(_target.Canvas, s, new SKSize(ViewW, ViewH), new ViewportTransform(scale, 0, 0), _content,
-                _gpu.Context, canvas => DrawTiles(canvas, s, renderer), GpuLayerRenderer.UploadBudgetBytes);
-            _gpu.Finish();
-            if (renderer.LastFrameOnGpu || composed) break;
-            // GPU 畫不了的文件：畫面等合成器追上才是對的（App 收到 TilesReady 會再畫一次）
-            if (!SpinWait.SpinUntil(() => s.Compositor.IsRegionClean(s.Document.Bounds), 60_000))
-                throw new TimeoutException("合成器一直沒有追上");
-            _content++;
-        }
+        renderer.DrawFrame(_target.Canvas, s, new SKSize(ViewW, ViewH), new ViewportTransform(scale, 0, 0), _content,
+            _gpu.Context, _ => throw new InvalidOperationException("退回 CPU 路徑：" + renderer.LastError),
+            GpuLayerRenderer.UploadBudgetBytes);
+        _gpu.Finish();
         return (renderer.LastLockMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-    }
-
-    /// <summary>GPU 畫不了的文件，照 CanvasDrawOperation.DrawTiles 貼合成器的 tile。</summary>
-    private static int DrawTiles(SKCanvas canvas, EditorSession s, GpuLayerRenderer renderer)
-    {
-        if (renderer.LastError != null) throw new InvalidOperationException("GPU 路徑炸了：" + renderer.LastError);
-        using var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium };
-        var pending = 0;
-        foreach (var idx in TileIndex.CoveringRect(s.Document.Bounds))
-        {
-            if (!s.Compositor.TryGetTile(idx, out var image)) pending++;
-            else if (image != null) canvas.DrawImage(image, idx.X * Tile.Size, idx.Y * Tile.Size, paint);
-        }
-        return pending;
     }
 
     private static (double Lock, double Frame) Median(Func<(double Lock, double Frame)> sample)
@@ -240,8 +216,7 @@ internal static class RenderBench
             File.AppendAllText(path, line + Environment.NewLine);
     }
 
-    /// <param name="compose">讓背景合成器照常跑：畫面要看它的結果時才需要。</param>
-    internal static EditorSession PhotoSession(int w, int h, bool compose = false)
+    internal static EditorSession PhotoSession(int w, int h)
     {
         var doc = new Document(w, h);
         var layer = new RasterLayer { Name = "相片" };
@@ -251,7 +226,7 @@ internal static class RenderBench
         doc.Root.Add(layer);
         doc.ActiveLayer = layer;
         var s = new EditorSession(doc) { LiveElementRendering = true };
-        if (!compose) s.Compositor.StopRendering(); // 量的是畫面執行緒自己的成本，不讓背景合成搶鎖
+        s.Compositor.StopRendering(); // 量的是畫面執行緒自己的成本，不讓背景合成搶鎖
         return s;
     }
 

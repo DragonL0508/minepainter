@@ -394,7 +394,7 @@ public sealed partial class CanvasView : Control
 
     /// <summary>
     /// GPU 圖層渲染：每幀直接走圖層樹，把各層算好的 tile 當貼圖照層序貼上去。
-    /// 一律啟用 —— 它處理不了的文件會自己改畫合成器的 tile（<see cref="Rendering.GpuLayerRenderer.DrawFrame"/>）。
+    /// 一律啟用 —— 畫到一半出錯的那一幀會自己改畫合成器的 tile（<see cref="Rendering.GpuLayerRenderer.DrawFrame"/>）。
     /// 貼圖快取跟著畫布走，換分頁不必重建。
     /// </summary>
     private readonly Rendering.GpuLayerRenderer _gpuRenderer = new();

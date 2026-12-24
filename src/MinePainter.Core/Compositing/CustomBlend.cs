@@ -11,7 +11,7 @@ namespace MinePainter.Core.Compositing;
 /// Co = (1 − αb)·Cs + αb·B，然後 Cs' = Co 做一般的 src-over。
 ///
 /// 效能：只在圖層真的用到這些模式時才走這條，且一次只算一格 tile（256×256）；
-/// GPU 路徑遇到這些模式整份退回 CPU 合成器（<see cref="IsCustom"/>）。
+/// GPU 路徑用 shader 照同一份公式算（App 的 GpuLayerRenderer.Psd）。
 /// </summary>
 public static class CustomBlend
 {

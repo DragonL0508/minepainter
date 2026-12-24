@@ -27,7 +27,8 @@ public class GpuMatchesCompositorTests
     public static TheoryData<string> Cases() =>
     [
         "外框", "光暈", "陰影", "漸層", "塗色", "羽化", "多層外框加陰影",
-        "調整效果", "帶遮罩的效果", "群組效果", "調整圖層", "圖層不透明度與混合模式", "文字物件加效果",
+        "調整效果", "帶遮罩的效果", "群組效果", "調整圖層", "3D LUT 圖層", "群組裡的 3D LUT",
+        "圖層不透明度與混合模式", "文字物件加效果",
     ];
 
     [Theory]
@@ -130,6 +131,27 @@ public class GpuMatchesCompositorTests
                     {
                         Opacity = 0.5f,
                     });
+                }
+                break;
+            }
+            case "3D LUT 圖層":
+                Shape(doc, []);
+                lock (doc.SyncRoot)
+                {
+                    doc.Root.Add(new AdjustmentLayer(new LutAdjustment()));
+                    doc.Root.Add(new AdjustmentLayer(new LutAdjustment { Amount = 40 }) { Opacity = 0.5f });
+                }
+                break;
+            case "群組裡的 3D LUT":
+            {
+                var group = new GroupLayer { Name = "組", Opacity = 0.6f };
+                var inner = new RasterLayer { Name = "組內" };
+                lock (doc.SyncRoot)
+                {
+                    doc.Root.Add(group);
+                    group.Add(inner);
+                    inner.Surface.Fill(new SKRectI(90, 90, 260, 240), new SKColor(200, 120, 40, 150));
+                    group.Add(new AdjustmentLayer(new LutAdjustment()));
                 }
                 break;
             }

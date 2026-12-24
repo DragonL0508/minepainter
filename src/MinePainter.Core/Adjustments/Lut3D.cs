@@ -8,8 +8,7 @@ namespace MinePainter.Core.Adjustments;
 /// <summary>
 /// 3D 色彩查找表（.cube 那種）：把每個 RGB 對到另一個 RGB，格點之間三線性內插。
 /// 不可變；Data 的排列照 .cube 規格 —— 紅最快變、藍最慢（index = ((b·N + g)·N + r)·3）。
-/// Skia 的色彩濾鏡表達不了 3D 查表（SkiaSharp 2.88 的 runtime shader 在 CPU raster 會直接崩），
-/// 所以這個表只走逐像素路徑（<see cref="IAdjustment.ApplyPixels"/>）。
+/// Skia 的色彩濾鏡表達不了 3D 查表：CPU 逐像素查（<see cref="Lookup"/>），畫面有 GPU 時由 shader 拿同一份 Data 查。
 /// </summary>
 public sealed class Lut3D
 {

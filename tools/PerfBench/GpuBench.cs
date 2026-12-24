@@ -76,6 +76,7 @@ internal static class GpuBench
         ValidateLod(gpu);
         ValidateSelection(gpu);
         ValidateFrames(gpu);
+        ValidateLut(gpu);
         MeasureLargeViewport(gpu);
     }
 
@@ -231,6 +232,114 @@ internal static class GpuBench
             using var image = surface.Snapshot();
             return SKBitmap.FromImage(image);
         }
+    }
+
+    /// <summary>
+    /// 3D LUT 的 shader 對合成器逐像素算的。來源是一層雜訊（各種不透明度，0 與最大值特別多）1:1 畫在透明底上：
+    /// 兩邊拿去查表的像素逐位元相同，差的全是查表的，逐通道最多差 1。
+    /// </summary>
+    private static unsafe void ValidateLut(OffscreenGpu gpu)
+    {
+        const int Size = 512;
+        var random = new Random(5);
+        uint Level(uint max) => (uint)Math.Clamp(random.Next((int)max * 3 / 2 + 1) - (int)max / 4, 0, (int)max);
+        using var doc = ImageCodec.CreateBlankDocument(Size, Size, SKColors.Transparent);
+        var photo = (RasterLayer)doc.ActiveLayer!;
+        var info = new SKImageInfo(Size, Size, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var noise = new SKBitmap(info))
+        using (var pixmap = noise.PeekPixels())
+        {
+            var pixels = (uint*)noise.GetPixels();
+            for (var i = 0; i < Size * Size; i++)
+            {
+                var alpha = Level(255);
+                pixels[i] = alpha << 24 | Level(alpha) << 16 | Level(alpha) << 8 | Level(alpha);
+            }
+            photo.Surface.CopyFrom(pixmap, SKPointI.Empty);
+        }
+        var lut = new AdjustmentLayer(new LutAdjustment()) { IsVisible = false };
+        doc.Root.Add(lut);
+        using var session = new EditorSession(doc);
+        session.Compositor.StopRendering();
+        using var renderer = new GpuLayerRenderer();
+        using var target = SKSurface.Create(gpu.Context, true, info) ?? throw new InvalidOperationException();
+
+        double Check(string what, int limit, Action change)
+        {
+            target.Canvas.Clear(SKColors.Transparent);
+            gpu.Finish();
+            var start = Stopwatch.GetTimestamp();
+            lock (doc.SyncRoot)
+            {
+                change();
+                if (!renderer.TryDraw(target.Canvas, session, doc.Bounds, 1, gpu.Context))
+                    throw new InvalidOperationException("Unexpected CPU fallback: " + renderer.LastError);
+            }
+            gpu.Finish();
+            var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            using var rendered = target.Snapshot();
+            using var reference = Compositor.RenderComposite(doc);
+            using var actual = SKBitmap.FromImage(rendered);
+            using var expected = SKBitmap.FromImage(reference);
+            var a = actual.Bytes;
+            var b = expected.Bytes;
+            int max = 0, sum = 0;
+            for (var i = 0; i < a.Length; i++)
+            {
+                var delta = Math.Abs(a[i] - b[i]);
+                max = Math.Max(max, delta);
+                sum += delta;
+            }
+            var mean = sum / (double)a.Length;
+            Console.WriteLine($"3D LUT, {what}: max channel error {max}, mean {mean:F4}; {ms:F1} ms");
+            if (max > limit) throw new InvalidOperationException("GPU 3D LUT differs from the CPU table: " + what);
+            return mean;
+        }
+
+        Check("hidden", 0, () => { });
+        var layerUploads = renderer.LastUploads;
+        lut.IsVisible = true;
+        var randomTables = new[] { 2, 33, 65 }.Select(size => Lut3D.FromFunction(size,
+            (_, _, _) => (random.NextSingle(), random.NextSingle(), random.NextSingle()), $"random {size}"));
+        var means = new List<double>();
+        foreach (var table in LutPresets.All.Select(preset => preset.Lut).Concat(randomTables))
+        foreach (var amount in new[] { 100, 37 })
+        {
+            means.Add(Check($"{table.Name} {amount}%", 1,
+                () => lut.Adjustment = new LutAdjustment { Preset = LutAdjustment.CustomPreset, Lut = table, Amount = amount }));
+            if (renderer.LastUploads != (amount == 100 ? 1 : 0))
+                throw new InvalidOperationException("3D LUT table must upload once, and not again for a new strength");
+        }
+        // 表的貼圖要是悄悄退成 8 位元，最大差還是 1，平均會高上好幾倍。所有的表合起來看：單獨一張會被
+        // 剛好在捨入邊界旁的格點帶偏（冷調的白是 0.99＝252.45 階，整片純白都差 1）
+        if (means.Average() > 0.015) throw new InvalidOperationException($"3D LUT table lost precision: mean {means.Average():F4}");
+
+        using (var raster = SKSurface.Create(info))
+        {
+            lock (doc.SyncRoot) renderer.TryDraw(raster.Canvas, session, doc.Bounds);
+        }
+        Check("after a context switch", 1, () => { });
+        if (renderer.LastUploads != layerUploads + 1) throw new InvalidOperationException("Context switch reused the old 3D LUT table");
+
+        // 其他會遇到調整圖層的路：混合、遮色片各自還要捨入一次，所以多容 1
+        Check("opacity 40%", 2, () => lut.Opacity = 0.4f);
+        var ramp = new LayerMask(doc.Bounds, [.. Enumerable.Range(0, Size * Size).Select(i => (byte)i)], 255);
+        Check("masked", 2, () => (lut.Opacity, lut.Mask) = (1, ramp));
+        Check("restricted channels", 2, () => (lut.Mask, lut.RestrictedChannels) = (null, 5));
+        var group = new GroupLayer { IsPassThrough = true, Opacity = 0.6f };
+        Check("in a pass-through group", 2, () =>
+        {
+            lut.RestrictedChannels = 0;
+            doc.Root.Remove(lut);
+            group.Add(lut);
+            doc.Root.Add(group);
+        });
+        Check("in a nested group", 2, () =>
+        {
+            group.IsPassThrough = false;
+            doc.Root.Remove(photo);
+            group.Insert(0, photo);
+        });
     }
 
     private static void MeasureLargeViewport(OffscreenGpu gpu)

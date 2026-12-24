@@ -14,10 +14,9 @@ namespace MinePainter.App.Rendering;
 ///
 /// **這條路徑**：每幀直接走圖層樹，把每層的 tile 當貼圖畫上去，混合／不透明度交給 GPU。
 /// 效果堆疊仍舊由 CPU 算（DisplaySurface）—— 畫面看到的與匯出得到的因此永遠是同一份。
-/// CPU 合成器仍然是匯出與離線路徑的唯一真相，也是這條路處理不了時的退路。
+/// CPU 合成器仍然是匯出與離線路徑的唯一真相，也是這條路出錯時的退路。
 ///
-/// **一律啟用**；遇到處理不了的狀態（<see cref="CanHandle"/>）或畫到一半出錯，那一幀就整份改畫合成器的 tile。
-/// 進行中的筆劃、浮動內容、拖曳與變形手勢、落地殘影、調整圖層都已經接手，只剩 3D LUT 這種逐像素的調整。
+/// **一律啟用**，什麼文件都畫得出來；只有畫到一半出錯，那一幀才整份改畫合成器的 tile。
 ///
 /// 一幀怎麼排見 Frame，鎖內記下什麼見 Scene，貼圖怎麼來見 Blocks 與 Overlays、留多久見 Cache；
 /// 這個檔只管照記下來的樹畫。
@@ -33,13 +32,12 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
     /// <summary>
     /// 把圖層樹直接畫到 canvas 上（文件座標），不經過畫面快取、不分幾幀補 —— 測試與基準對照用，上屏走
-    /// <see cref="DrawFrame"/>。回傳 false＝這份文件目前的狀態這條路處理不了。必須在 Document.SyncRoot 內呼叫。
+    /// <see cref="DrawFrame"/>。回傳 false＝畫到一半出錯。必須在 Document.SyncRoot 內呼叫。
     /// </summary>
     /// <param name="viewScale">文件像素→螢幕像素的實際比例（含顯示器 DPI 縮放），用來選 LOD 階。</param>
     public bool TryDraw(SKCanvas canvas, EditorSession session, SKRectI visibleDoc,
         double viewScale = 1.0, GRContext? gpuContext = null)
     {
-        if (!CanHandle(session)) return false;
         SetGpuContext(gpuContext);
         ResetCounters();
         _frame++;
@@ -79,14 +77,6 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
     /// <summary>GPU 路徑炸掉時發出（App 記 error.log）。render thread 上發出。</summary>
     public static event Action<Exception>? DrawFailed;
-
-    /// <summary>這條路徑還沒接手的狀態：有任何一個就整份退回原本的合成器。</summary>
-    private static bool CanHandle(EditorSession session)
-    {
-        // 逐像素的調整（3D LUT）：色彩濾鏡表達不了，整份退回 CPU 合成器。
-        // Skia 沒有的混合模式以前也退回，現在由 PSD 合成路徑用 runtime shader 算（見 GpuLayerRenderer.Psd）。
-        return !session.Document.HasPixelAdjustment;
-    }
 
     // ---- 以下在鎖外：只看 Scene，不碰文件 ----
 

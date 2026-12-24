@@ -140,7 +140,7 @@ internal static partial class TileCompositing
     /// </summary>
     private static unsafe bool CompositeMaskedGroup(GroupLayer group, SKSurface destination, SKRectI rect,
         StrokeBuffer? stroke, Selections.FloatingSelection? floating,
-        (Guid? Id, bool IncludesElements) detached, bool hasBackdrop, bool draft)
+        (Guid? Id, bool IncludesElements) detached, bool hasBackdrop)
     {
         var pass = group.IsPassThrough && group.BlendMode == BlendMode.Normal && !group.HasActiveEffects;
         var coverage = ClassifyMask(group.Mask, rect);
@@ -148,7 +148,7 @@ internal static partial class TileCompositing
 
         var plain = coverage == MaskCoverage.Full && (!pass || group.Opacity >= 1f);
         if (plain && pass)
-            return CompositeGroup(group, destination, rect, stroke, floating, detached, hasBackdrop, draft);
+            return CompositeGroup(group, destination, rect, stroke, floating, detached, hasBackdrop);
 
         var original = plain ? null : ReadCompositePixels(destination);
         Tile? result = null;
@@ -165,13 +165,13 @@ internal static partial class TileCompositing
 
         if (pass)
         {
-            if (!CompositeGroup(group, target, rect, stroke, floating, detached, hasBackdrop, draft)) return false;
+            if (!CompositeGroup(group, target, rect, stroke, floating, detached, hasBackdrop)) return false;
         }
         else
         {
             var tile = group.EffectsRendered
                 ? group.FxCache.Surface.GetTileForRead(TileIndex.FromPixel(rect.Left, rect.Top))
-                : RenderGroupTile(group, rect, stroke, floating, detached, draft);
+                : RenderGroupTile(group, rect, stroke, floating, detached);
             if (tile == null) return false;
             using var pixmap = tile.AsPixmap();
             using var image = SKImage.FromPixels(pixmap);

@@ -65,7 +65,7 @@ public sealed partial class LargeImagePerf
             if (MeasureInBackground(s, "匯出 PNG", () => MppFormat.Export(doc, png))) Note($"photo.png {FileSize(png)}");
             if (Measure(s, "匯出 JPG（品質 92）", () => MppFormat.Export(doc, jpg))) Note($"photo.jpg {FileSize(jpg)}");
 
-            // 3D LUT 只能逐像素算，是合成裡最貴的一種圖層；有它的文件連畫面都是合成器畫的
+            // 3D LUT 只能逐像素算，是合成裡最貴的一種圖層
             Measure(s, "放上 3D LUT 調整圖層", () => LayerCommands.InsertLayer(doc, s.History, doc.Root, 1,
                 new AdjustmentLayer(new LutAdjustment())), Wait.Canvas);
             Measure(s, "整張合成：加一張 3D LUT 調整圖層", () => Compositor.RenderComposite(doc).Dispose());

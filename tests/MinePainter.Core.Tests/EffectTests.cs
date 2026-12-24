@@ -186,8 +186,8 @@ public class EffectTests
             var adj = entry.CreateDefault();
             var loaded = AdjustmentRegistry.Load(adj.TypeId, adj.SaveParams());
             Assert.Equal(adj.TypeId, loaded.TypeId);
-            using var f = loaded.CreateColorFilter();
-            Assert.NotNull(f);
+            if (loaded.RequiresPixelPath) loaded.ApplyPixels([0xFF336699], 1);
+            else loaded.CreateColorFilter().Dispose();
         }
 
         var curves = new CurvesAdjustment { Mode = CurvesAdjustment.ModeRgb, Curves = [[(0f, 0f), (0.3f, 0.6f), (1f, 1f)], CurvesAdjustment.Identity, CurvesAdjustment.Identity] };

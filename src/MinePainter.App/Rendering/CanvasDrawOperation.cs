@@ -158,7 +158,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     }
 
     /// <summary>
-    /// 退路：這份文件 GPU 路徑處理不了（或畫到一半出錯）時，貼合成器的 tile，再補上合成器交給這裡畫的覆疊。
+    /// 退路：GPU 路徑畫到一半出錯時，貼合成器的 tile，再補上合成器交給這裡畫的覆疊。
     /// canvas 在文件座標、已經夾在畫布範圍內；回傳還有幾格沒合成好。
     /// </summary>
     private int DrawTiles(SKCanvas canvas)

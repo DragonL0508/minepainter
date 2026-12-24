@@ -358,11 +358,8 @@ public sealed unsafe partial class GpuLayerRenderer
                     DrawLayer(target.Canvas, layer);
                     break;
                 case SceneAdjustment adjustment:
-                {
-                    using var paint = AdjustmentPaint(adjustment);
-                    DrawPsdDeviceImage(target.Canvas, Snap(target), paint);
+                    ApplyAdjustment(target, Snap(target), adjustment);
                     break;
-                }
                 case SceneGroup nested:
                     if (!DrawPsdGroup(target, nested)) return false;
                     break;

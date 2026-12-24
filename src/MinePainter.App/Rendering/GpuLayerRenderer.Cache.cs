@@ -46,6 +46,12 @@ public sealed unsafe partial class GpuLayerRenderer
             entry.Filter.Dispose();
             _adjustments.Remove(id);
         }
+        foreach (var (lut, entry) in _lutTextures)
+        {
+            if (entry.Used >= _frame - 120) continue;
+            entry.Image.Dispose();
+            _lutTextures.Remove(lut);
+        }
         foreach (var (version, tile) in _strokeTiles)
         {
             if (tile.Used == _frame) continue; // 每一步都換版本，舊的留著也不會再用到
@@ -67,6 +73,8 @@ public sealed unsafe partial class GpuLayerRenderer
         _painted = null;
         _frameSurface?.Dispose();
         _frameSurface = null;
+        foreach (var (image, _) in _lutTextures.Values) image.Dispose();
+        _lutTextures.Clear();
         DisposePsdResources();
     }
 
@@ -76,11 +84,13 @@ public sealed unsafe partial class GpuLayerRenderer
         foreach (var entry in _adjustments.Values) entry.Filter.Dispose();
         _adjustments.Clear();
         _rotatedText.Dispose();
-        // 設回 null：畫布重新掛上時 PSD 路徑用 ??= 重建，不然會拿到已釋放的 shader
+        // 設回 null：畫布重新掛上時用 ??= 重建，不然會拿到已釋放的 shader
         _psdCompositeEffect?.Dispose();
         _psdCompositeEffect = null;
         _psdBlendEffect?.Dispose();
         _psdBlendEffect = null;
+        _lutEffect?.Dispose();
+        _lutEffect = null;
     }
 
     /// <summary>

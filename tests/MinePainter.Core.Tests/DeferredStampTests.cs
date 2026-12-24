@@ -1,4 +1,3 @@
-using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -262,23 +261,7 @@ public class DeferredStampTests
     }
 
     [Fact]
-    public void 有逐像素調整的文件不走照層序頂替()
-    {
-        // 那種文件整份退回合成器畫（GpuLayerRenderer.CanHandle），圖層不先拿掉的話畫面會有兩份
-        var (session, _) = NewSession();
-        using (session)
-        {
-            Assert.True(session.LiveElementRendering);
-            var lut = new AdjustmentLayer(new LutAdjustment());
-            lock (session.Document.SyncRoot) session.Document.Root.Add(lut);
-            Assert.False(session.LiveElementRendering);
-            lut.IsVisible = false;
-            Assert.True(session.LiveElementRendering);
-        }
-    }
-
-    [Fact]
-    public void 手勢中圖層被拿掉的文件_放開當場就蓋回去()
+    public void 畫面不照層序畫時_手勢中圖層被拿掉_放開當場就蓋回去()
     {
         // 延後的話圖層會空著等背景算完，自動備份剛好在那時跑（或切走分頁）就存成一張空圖層
         var expected = Immediate(0.6f, 0f);
@@ -288,26 +271,6 @@ public class DeferredStampTests
             session.LiveElementRendering = false;
             var t = Drag(session, 0.6f, 0f);
             Assert.Equal(0, layer.Surface.TileCount);
-            t.EndGesture(session.DeferStamping);
-            AssertSame(expected, Pixels(session, layer), "放開那一刻");
-        }
-    }
-
-    [Fact]
-    public void 上面蓋著3D_LUT時_拖曳中內容照樣跟著走()
-    {
-        // 這種文件由合成器畫，合成器每改一次就冷卻 120 ms：逐步蓋章的話拖曳中畫面完全不動、停手才跳過去
-        var expected = Immediate(0.6f, 0f);
-        var (session, layer) = NewSession();
-        using (session)
-        {
-            lock (session.Document.SyncRoot)
-            {
-                session.Document.Root.Add(new AdjustmentLayer(new LutAdjustment()));
-                session.Document.ActiveLayer = layer;
-            }
-            var t = Drag(session, 0.6f, 0f);
-            Assert.NotNull(t.Overlay);
             t.EndGesture(session.DeferStamping);
             AssertSame(expected, Pixels(session, layer), "放開那一刻");
         }

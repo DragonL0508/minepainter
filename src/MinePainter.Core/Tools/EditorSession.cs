@@ -349,16 +349,8 @@ public sealed partial class EditorSession : IDisposable
     ///
     /// 開著時變形手勢不必再要求「這層上面沒有看得見的東西」——覆疊畫得到對的位置，
     /// 就不用退回逐步蓋章（見 TransformSession.BeginGesturePreview）。
-    ///
-    /// 文件裡有逐像素的調整時 GPU 路徑整份退回合成器，那時答案是「不能」。
     /// </summary>
-    public bool LiveElementRendering
-    {
-        get => _liveElementRendering && !Document.HasPixelAdjustment;
-        set => _liveElementRendering = value;
-    }
-
-    private bool _liveElementRendering;
+    public bool LiveElementRendering { get; set; }
 
     /// <summary>
     /// 變形放開之後的高品質重取樣丟到背景算，不擋介面。只有每幀都呼叫 <see cref="CollectOverlayGhost"/>

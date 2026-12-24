@@ -10,6 +10,7 @@ namespace MinePainter.Core.Adjustments;
 /// LUT 調色：內建預設集或載入 .cube 檔，一鍵套整套色調。
 /// Preset ≥ 0 = 內建（存檔只記索引）；-1 = 自訂表（存檔帶完整資料）。
 /// 走逐像素路徑（<see cref="RequiresPixelPath"/>）：Skia 色彩濾鏡做不了 3D 查表。
+/// 畫面在有 GPU 時由 shader 照 <see cref="ApplyPixels"/> 同一套整數捨入算（App 的 GpuLayerRenderer.Lut），改了一邊就要改另一邊。
 /// </summary>
 public sealed record LutAdjustment : IAdjustment
 {
@@ -66,25 +67,7 @@ public sealed record LutAdjustment : IAdjustment
 
     public bool RequiresPixelPath => true;
 
-    /// <summary>
-    /// 近似版：用表的灰階對角線做成逐通道查表，對比／亮度會像、分離色調不會像。
-    /// 只給合成器先頂著用（看得到又還沒有圖的格）；算數的結果（合成、破壞性套用、匯出）都走 <see cref="ApplyPixels"/>。
-    /// </summary>
-    public SKColorFilter CreateColorFilter()
-    {
-        var tr = new byte[256];
-        var tg = new byte[256];
-        var tb = new byte[256];
-        var k = Math.Clamp(Amount, 0, 100) / 100f;
-        for (var i = 0; i < 256; i++)
-        {
-            Lut.Lookup(i, i, i, out var r, out var g, out var b);
-            tr[i] = (byte)Clamp255(i + (r - i) * k);
-            tg[i] = (byte)Clamp255(i + (g - i) * k);
-            tb[i] = (byte)Clamp255(i + (b - i) * k);
-        }
-        return SKColorFilter.CreateTable(null, tr, tg, tb);
-    }
+    public SKColorFilter CreateColorFilter() => throw new NotSupportedException($"{DisplayName} 沒有色彩濾鏡");
 
     public void ApplyPixels(uint[] pixels, int count)
     {

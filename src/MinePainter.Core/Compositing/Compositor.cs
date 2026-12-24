@@ -412,7 +412,6 @@ public sealed partial class Compositor : IDisposable
             lock (_document.SyncRoot)
             {
                 var start = System.Diagnostics.Stopwatch.GetTimestamp();
-                var pixelPath = _document.HasPixelAdjustment;
                 ResolveOverlaysLocked();
 
                 if (ParallelComposite && batch.Count > 1)
@@ -435,12 +434,9 @@ public sealed partial class Compositor : IDisposable
                 {
                     if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BatchMs)
                     {
-                        // 3D LUT 一格要好幾毫秒，整張補滿要一秒多：看得到又沒有圖的格先拿近似的頂著，
-                        // 不要一路露著棋盤格。近似的不算數（仍是髒的），排回去再合成一次準的
-                        var draft = pixelPath && IsVisible(idx) && !_cache.ContainsKey(idx);
-                        RenderTileLocked(idx, draft);
+                        RenderTileLocked(idx);
                         Interlocked.Increment(ref rendered);
-                        if (!draft) return;
+                        return;
                     }
                     lock (_dirtyGate)
                     {
@@ -508,11 +504,8 @@ public sealed partial class Compositor : IDisposable
     private static readonly SKImageRasterReleaseDelegate ReleaseTileBuffer =
         static (_, context) => ((Tile)context).Release();
 
-    /// <summary>
-    /// 合成一格。呼叫端須持有 Document.SyncRoot（見 <see cref="RenderBatch"/>）。
-    /// <paramref name="draft"/> 見 <see cref="TileCompositing.CompositeGroup"/>；那一格要留在髒格裡，由呼叫端負責。
-    /// </summary>
-    private void RenderTileLocked(TileIndex idx, bool draft = false)
+    /// <summary>合成一格。呼叫端須持有 Document.SyncRoot（見 <see cref="RenderBatch"/>）。</summary>
+    private void RenderTileLocked(TileIndex idx)
     {
         var tileRect = idx.ToPixelRect();
 
@@ -527,7 +520,7 @@ public sealed partial class Compositor : IDisposable
 
             // 合成一格用的狀態一律取自這一批開頭解析好的那份（見 ResolveOverlaysLocked）
             var hasContent = TileCompositing.CompositeGroup(_document.Root, surface, tileRect,
-                _strokeBuffer, _batchFloating, _batchDetached, draft: draft);
+                _strokeBuffer, _batchFloating, _batchDetached);
 
             SKImage? image = null;
             if (hasContent)
