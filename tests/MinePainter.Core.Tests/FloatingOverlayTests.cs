@@ -290,6 +290,68 @@ public class FloatingOverlayTests
         Assert.Null(session.Ghost); // 合成器追上就收掉
     }
 
+    /// <summary>
+    /// 畫面每幀在文件鎖裡看一眼「浮動內容＋圖層像素」。落地與取消要是把兩邊分開改，
+    /// 中間那一幀就會兩邊都沒有它（閃一下）。
+    /// </summary>
+    [Fact]
+    public void 落地與取消_鎖裡看到的永遠剛好一份()
+    {
+        using var session = NewSession(out _);
+        var doc = session.Document;
+        var top = AddLayer(doc, "top", l => l.Surface.Fill(new SKRectI(10, 10, 60, 60), SKColors.Red));
+        doc.ActiveLayer = top;
+        session.Selection = RectMask(doc, new SKRectI(10, 10, 60, 60));
+
+        int looks = 0, wrong = 0;
+        bool Has(int x, int y) => top.Surface.GetTileForRead(TileIndex.FromPixel(x, y))
+            ?.PixelSpan[((y & 255) * Tile.Size + (x & 255)) * 4 + 3] > 0;
+        void Look()
+        {
+            looks++;
+            var copies = (session.Floating != null ? 1 : 0) + (Has(30, 30) ? 1 : 0) + (Has(330, 30) ? 1 : 0);
+            if (copies != 1) wrong++;
+        }
+
+        using var stop = new CancellationTokenSource();
+        var viewer = new Thread(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                lock (doc.SyncRoot)
+                {
+                    Look();
+                    Thread.SpinWait(1000); // 握著一下再看一次：有人在鎖外偷改就會被看到
+                    Look();
+                }
+                Thread.SpinWait(4000);
+            }
+        }) { IsBackground = true };
+        viewer.Start();
+        try
+        {
+            for (var i = 0; i < 40 || Volatile.Read(ref looks) < 200; i++)
+            {
+                var shift = i % 2 == 0 ? 300 : -300; // 兩個位置來回搬
+                foreach (var commit in new[] { false, true })
+                {
+                    var floating = session.LiftSelection()!;
+                    var rect = floating.TargetRect;
+                    floating.TargetRect = SKRect.Create(rect.Left + shift, rect.Top, rect.Width, rect.Height);
+                    if (commit) session.CommitFloating();
+                    else session.CancelFloating();
+                }
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            viewer.Join();
+        }
+
+        Assert.Equal(0, wrong);
+    }
+
     // ---- 拖曳整個圖層（layer.Offset）也走覆疊路徑 ----
 
     [Fact]
