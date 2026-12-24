@@ -87,6 +87,11 @@ public sealed class HistoryPanelContent : UserControl
     private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_suppress || _session == null || _list.SelectedIndex < 0) return;
+        if (ProgressDialog.IsRunning) // 背景作業還在改這份文件；進度視窗只擋主視窗，擋不到浮動面板
+        {
+            OnHistoryChanged(); // 沒有跳，把標示放回目前位置
+            return;
+        }
         _session.JumpTo(_list.SelectedIndex); // 內部會先落地浮動選取等進行中的編輯
         StateChanged?.Invoke();
     }

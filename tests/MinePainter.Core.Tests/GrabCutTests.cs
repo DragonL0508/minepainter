@@ -220,14 +220,13 @@ public class GrabCutTests
         Assert.Equal(255, session.Selection!.CoverageAt(60, 60));
     }
 
-    /// <summary>大張相片上找主體要一秒以上：放開就回來、在背景算，算好才換選取；算不出來（記憶體不夠）把原本的選取還回去。</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void RectSelect_ObjectSelect_在背景算_算好才換選取(bool succeeds)
+    /// <summary>
+    /// 開著物件選取圈住雜訊圓；在背景跑的那兩段交給測試決定什麼時候跑。
+    /// 前面留了一步復原（畫面上的 Original）和一步重做，都不該被動到。
+    /// </summary>
+    private static (SelectionMask Original, Action Work, Action<bool> Finish) BeginObjectSelect(EditorSession session)
     {
         const int w = 256, h = 256;
-        using var session = new EditorSession(ImageCodec.CreateBlankDocument(w, h, SKColors.Transparent));
         var layer = (RasterLayer)session.Document.ActiveLayer!;
         lock (session.Document.SyncRoot) WritePixels(layer, NoisyScene(w, h, new SKPoint(128, 128), 50), w, h);
         void Drag(float from, float to)
@@ -238,6 +237,8 @@ public class GrabCutTests
         Drag(5, 40);
         var original = session.Selection;
         Assert.NotNull(original);
+        Drag(5, 30);
+        session.Undo();
 
         Action? work = null;
         Action<bool>? finish = null;
@@ -246,9 +247,25 @@ public class GrabCutTests
         Drag(50, 210);
         Assert.NotNull(work);
         Assert.Null(session.Selection); // 一般框選在按下時就收掉舊的，新的還沒算好
+        return (original!, work!, finish!);
+    }
 
-        if (succeeds) work!();
-        finish!(succeeds);
+    /// <summary>大張相片上找主體要一秒以上：放開就回來、在背景算，算好才換選取；算不出來（記憶體不夠）把原本的選取還回去。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RectSelect_ObjectSelect_在背景算_算好才換選取(bool succeeds)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.Transparent));
+        var (original, work, finish) = BeginObjectSelect(session);
+
+        // 落地之前不重做也不跳：跳走的步驟會在它落地時跟著重做一起被清掉
+        Assert.False(session.Redo());
+        session.JumpTo(0);
+        Assert.Single(session.History.UndoStack);
+
+        if (succeeds) work();
+        finish(succeeds);
         if (!succeeds)
         {
             Assert.Same(original, session.Selection);
@@ -260,6 +277,32 @@ public class GrabCutTests
         Assert.Equal("物件選取", session.History.UndoLabel);
         session.Undo();
         Assert.Same(original, session.Selection);
+    }
+
+    /// <summary>
+    /// 拖到一半按 Ctrl+Z：這次圈選先收尾、開始在背景算，要復原的就是它。
+    /// 以前復原掉的是前一步，等背景算完、清掉重做，那一步就永遠回不來了。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RectSelect_ObjectSelect_還沒落地就復原_取消的是這次圈選(bool alreadyFound)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(256, 256, SKColors.Transparent));
+        var notices = new List<string>();
+        session.Notified += notices.Add;
+        var (original, work, finish) = BeginObjectSelect(session);
+
+        if (alreadyFound) work();
+        Assert.True(session.Undo());
+        if (!alreadyFound) work();
+        finish(true);
+
+        Assert.Same(original, session.Selection);
+        Assert.Equal("矩形選取", session.History.UndoLabel);
+        Assert.Single(session.History.UndoStack);
+        Assert.Empty(notices); // 使用者自己取消的，不是「找不到物件」
+        Assert.True(session.Redo()); // 本來就能重做的那一步也還在
     }
 
     /// <summary>框到全透明的地方：沒有物件，選取維持原狀（不會留下空框）。</summary>

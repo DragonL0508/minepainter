@@ -380,15 +380,30 @@ public sealed partial class EditorSession : IDisposable
     /// </summary>
     public Action<string, Action, Action<bool>>? BackgroundRunner { get; set; }
 
-    internal void RunInBackground(string title, Action work, Action<bool> finish)
+    /// <summary>
+    /// 還在背景算、還沒記進歷史的那一步；使用者眼中它就是最後一步。這段時間不能去動歷史：
+    /// 退回去的步驟會在它落地時跟著重做一起被清掉，再也回不來。
+    /// </summary>
+    private CancellationTokenSource? _background;
+
+    internal void RunInBackground(string title, Action<CancellationToken> work, Action<bool> finish)
     {
-        if (BackgroundRunner is { } run)
+        if (BackgroundRunner is not { } run)
         {
-            run(title, work, finish);
+            work(default);
+            finish(true);
             return;
         }
-        work();
-        finish(true);
+        var job = _background = new CancellationTokenSource();
+        run(title, () =>
+        {
+            try { work(job.Token); }
+            catch (OperationCanceledException) { } // 使用者自己取消的，不是失敗
+        }, succeeded =>
+        {
+            _background = null;
+            finish(succeeded && !job.IsCancellationRequested);
+        });
     }
 
     private readonly List<IPendingEdit> _pendingEdits = new();
@@ -429,6 +444,11 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>復原一步（會先落地進行中的編輯）。所有 UI 入口都該走這裡，不要直接用 History。</summary>
     public bool Undo()
     {
+        if (_background is { } job)
+        {
+            job.Cancel(); // 要復原的就是正在算的這一步：不算了，由它的收尾把原本的樣子還回去
+            return true;
+        }
         CommitPendingEdits();
         var done = History.Undo();
         RefreshSelectionHandles(); // 純像素的 undo 不經過選取路徑，但圖層內容框可能變了
@@ -438,6 +458,7 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>重做一步（落地進行中的編輯會清掉 redo 堆疊，此時就重做不了 —— 這是正確的）。</summary>
     public bool Redo()
     {
+        if (_background != null) return false; // 已經有新的一步，就沒有重做了
         CommitPendingEdits();
         var done = History.Redo();
         RefreshSelectionHandles();
@@ -447,6 +468,7 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>跳到指定的 undo 深度（歷史面板點擊跳轉）。</summary>
     public void JumpTo(int undoDepth)
     {
+        if (_background != null) return;
         CommitPendingEdits();
         History.JumpTo(undoDepth);
         RefreshSelectionHandles();

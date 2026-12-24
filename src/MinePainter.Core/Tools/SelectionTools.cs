@@ -179,14 +179,14 @@ public sealed class RectangleSelectTool : ITool
 
         // 物件選取：圈出來的形狀只是初始範圍，真正的選取是圈內找到的主體
         SelectionMask? found = null;
-        session.RunInBackground("物件選取", () =>
+        session.RunInBackground("物件選取", ct =>
         {
             // 讀的是算好的效果（見 ObjectSelector）：先確定它是最新的
             if (layer.HasActiveEffects) Effects.LayerEffectRenderer.RenderLayerNow(session.Document, layer);
-            found = ObjectSelector.Select(layer, shape, session.Document.Bounds);
+            found = ObjectSelector.Select(layer, shape, session.Document.Bounds, ct);
         }, succeeded =>
         {
-            if (found != null)
+            if (succeeded && found != null)
             {
                 Finish(found, "物件選取");
                 return;
