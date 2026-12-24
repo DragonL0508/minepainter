@@ -119,6 +119,7 @@ public class BrushTool : ITool, IBrushCursorTool
                 session.Selection?.Mask, doc.Bounds);
         }
         if (!dirty.IsEmpty) _targetLayer?.InvalidateComposite(dirty); // 同 OnPointerDown：像素沒變，效果快取別動
+        TilePool.Shared.Reserve(session.StrokeBuffer.Mask.TileCount); // 放開時最多寫這麼多格，記憶體先備好
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)

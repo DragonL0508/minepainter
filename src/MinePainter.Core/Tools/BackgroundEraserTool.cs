@@ -115,6 +115,7 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
             foreach (var e in points) dirty = Union(dirty, Advance(_targetLayer, e.DocPosition, session));
         }
         if (!dirty.IsEmpty) _targetLayer.InvalidateComposite(dirty);
+        TilePool.Shared.Reserve(session.StrokeBuffer.Mask.TileCount); // 放開時最多寫這麼多格，記憶體先備好
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)

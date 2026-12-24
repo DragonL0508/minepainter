@@ -206,4 +206,16 @@ public class MemoryFootprintTests
         pool.Trim();
         Assert.Equal(0, pool.FreeCount);
     }
+
+    [Fact]
+    public void 先備好的緩衝不超過保留上限_要用時直接從池子拿()
+    {
+        using var pool = new TilePool { MaxFreeTiles = 4 };
+        pool.Reserve(100);
+        Assert.True(SpinWait.SpinUntil(() => pool.FreeCount == 4, TimeSpan.FromSeconds(10)), "背景沒有把緩衝備好");
+
+        var tile = Tile.Rent(pool);
+        Assert.Equal((1L, 3), (pool.RentedCount, pool.FreeCount));
+        tile.Release();
+    }
 }

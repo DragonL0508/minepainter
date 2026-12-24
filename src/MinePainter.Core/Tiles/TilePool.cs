@@ -25,6 +25,7 @@ public sealed class TilePool : IDisposable
     private readonly ConcurrentBag<IntPtr> _free = new();
     private long _rented;
     private int _freeCount;
+    private int _reserving;
     private bool _disposed;
 
     /// <summary>閒置緩衝區的保留上限（格數；256 格 = 64 MB）。超出的直接還給系統。</summary>
@@ -59,6 +60,28 @@ public sealed class TilePool : IDisposable
             return;
         }
         _free.Add(ptr);
+    }
+
+    /// <summary>
+    /// 在背景把閒置緩衝補到 <paramref name="count"/> 格（不超過保留上限）；知道等一下要寫幾格時先叫一聲。
+    /// 新記憶體到第一次碰它才由系統逐頁配給、清零，大筆刷放開那一下將近一半花在這裡；
+    /// 而動過的格都被歷史握著，平常畫畫時池子幾乎是空的。
+    /// </summary>
+    public unsafe void Reserve(int count)
+    {
+        count = Math.Min(count, MaxFreeTiles);
+        if (FreeCount >= count || Interlocked.Exchange(ref _reserving, 1) != 0) return;
+        Task.Run(() =>
+        {
+            for (var missing = count - FreeCount; missing > 0; missing--)
+            {
+                var fresh = NativeMemory.AlignedAlloc(Tile.BytesPerTile, 64);
+                new Span<byte>(fresh, Tile.BytesPerTile).Clear(); // 每一頁都碰過，記憶體才真的到手
+                Interlocked.Increment(ref _rented); // Return 會減回去
+                Return((IntPtr)fresh);
+            }
+            Volatile.Write(ref _reserving, 0);
+        });
     }
 
     /// <summary>
