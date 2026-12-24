@@ -54,12 +54,13 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 所有選單指令的共同前置：把進行中的編輯落地。
+    /// 所有選單指令的共同前置：把畫到一半的手勢（按快捷鍵時滑鼠還沒放開）與進行中的編輯落地。
     /// Pinta 每一個 handler 開頭都做這件事，漏掉是這類功能最常見的 bug 來源。
     /// （undo/redo/歷史跳轉走 EditorSession.Undo/Redo/JumpTo，它們內部會做同一件事。）
     /// </summary>
     private EditorSession? CommitPending()
     {
+        Canvas.FinishGestures();
         if (ProgressDialog.IsRunning) return null; // 背景作業還在改這份文件
         var session = Canvas.Session;
         if (session == null) return null;

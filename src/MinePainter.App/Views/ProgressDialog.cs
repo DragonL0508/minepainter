@@ -1,5 +1,6 @@
 ﻿using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using MinePainter.App.Controls;
 
@@ -93,9 +94,28 @@ public sealed class ProgressDialog : ModalDialog
     private static int _running; // 只在 UI 執行緒讀寫
 
     /// <summary>
-    /// 有背景作業正在跑。對話框要 150ms 後才出來擋住主視窗，這段空檔主視窗還收得到輸入 ——
-    /// 連按兩次 Ctrl+S 會有兩個存檔寫同一個檔；平面化一啟動就按 Ctrl+Z，兩邊同時改文件。
-    /// 鍵盤、畫布按下、選單指令的入口都先看這個。
+    /// 有背景作業正在跑。使用者的操作由 <see cref="Block"/> 一處擋掉；
+    /// 不是從滑鼠鍵盤進來的入口（拖放檔案、自動備份、存檔）自己看這個。
     /// </summary>
     public static bool IsRunning => _running > 0;
+
+    /// <summary>
+    /// 對話框 150ms 後才出來，而且只停得住它的主人 —— 浮動面板、屬性視窗是各自獨立的視窗，照樣點得到。
+    /// 作業途中改的東西會被它的結果整份蓋掉，所以每個視窗都不收新的操作；
+    /// 放開與移動照常，不然進行中的拖曳收不了尾。
+    /// </summary>
+    static ProgressDialog()
+    {
+        PointerPressedEvent.AddClassHandler<Window>(Block, RoutingStrategies.Tunnel);
+        PointerWheelChangedEvent.AddClassHandler<Window>(Block, RoutingStrategies.Tunnel);
+        KeyDownEvent.AddClassHandler<Window>(Block, RoutingStrategies.Tunnel);
+        // 雙擊是另外發的、選單項目是放開才觸發：吃掉按下擋不住這兩個
+        DoubleTappedEvent.AddClassHandler<InputElement>(Block);
+        MenuItem.ClickEvent.AddClassHandler<MenuItem>(Block);
+    }
+
+    private static void Block(Interactive target, RoutedEventArgs e)
+    {
+        if (IsRunning && target is not ProgressDialog) e.Handled = true;
+    }
 }

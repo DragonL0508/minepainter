@@ -273,9 +273,7 @@ public partial class MainWindow
     /// <summary>圖層 → 變形 → …：切到移動工具、設定模式、立刻框住圖層內容開始變形。</summary>
     private void BeginTransformFromMenu(TransformMode mode)
     {
-        var session = Canvas.Session;
-        if (session == null) return;
-        session.CommitPendingEdits();
+        if (CommitPending() is not { } session) return;
         SelectTool("move");
         SetTransformMode(mode);
         if (session.EnterTransformMode(mode) == null) return;

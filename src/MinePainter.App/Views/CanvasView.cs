@@ -474,7 +474,6 @@ public sealed class CanvasView : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (ProgressDialog.IsRunning) return; // 背景作業還在改這份文件（進度視窗 150ms 後才出來擋）
         Focus();
         _currentModifiers = e.KeyModifiers;
         _currentClickCount = e.ClickCount; // move/up 沿用，工具才能判斷單擊或雙擊
@@ -716,6 +715,13 @@ public sealed class CanvasView : Control
         StateChanged?.Invoke();
     }
 
+    /// <summary>拖到一半的手勢、按住方向鍵的微調各自落地成一步：指令與復原動手之前都先叫這個。</summary>
+    internal void FinishGestures()
+    {
+        EndActiveGesture();
+        _nudge.Finish(_session);
+    }
+
     protected override void OnPointerEntered(PointerEventArgs e)
     {
         base.OnPointerEntered(e);
@@ -826,7 +832,6 @@ public sealed class CanvasView : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (ProgressDialog.IsRunning) return;
         // Shift 隨時反映：按住方向鍵之後才按 Shift 也要跟著加速
         if (e.Key is Key.LeftShift or Key.RightShift) _nudge.Shift = true;
         var session = _session;
@@ -836,21 +841,13 @@ public sealed class CanvasView : Control
         // Ctrl+Shift+Z 是「重做」的副鍵（本來寫死在這裡，現在也能改）。
         if (session != null)
         {
-            if (Services.ShortcutMap.Matches("edit.undo", e.Key, e.KeyModifiers))
+            var undo = Services.ShortcutMap.Matches("edit.undo", e.Key, e.KeyModifiers);
+            if (undo || Services.ShortcutMap.Matches("edit.redo", e.Key, e.KeyModifiers))
             {
                 // 拖到一半按復原：先讓這次拖曳自己落地成一步，復原的才是它，不是底下那一步
-                EndActiveGesture();
-                _nudge.Finish(session);
-                session.Undo();
-                StateChanged?.Invoke();
-                e.Handled = true;
-                return;
-            }
-            if (Services.ShortcutMap.Matches("edit.redo", e.Key, e.KeyModifiers))
-            {
-                EndActiveGesture();
-                _nudge.Finish(session);
-                session.Redo();
+                FinishGestures();
+                if (undo) session.Undo();
+                else session.Redo();
                 StateChanged?.Invoke();
                 e.Handled = true;
                 return;

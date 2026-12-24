@@ -183,7 +183,6 @@ public partial class MainWindow
     {
         base.OnKeyDown(e);
         if (e.Handled) return;
-        if (ProgressDialog.IsRunning) return;
 
         var session = Canvas.Session;
         if (session == null) return;
