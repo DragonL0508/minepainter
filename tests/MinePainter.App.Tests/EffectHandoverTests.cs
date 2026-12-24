@@ -1,0 +1,285 @@
+using MinePainter.App.Rendering;
+using MinePainter.Core.Effects;
+using MinePainter.Core.IO;
+using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
+using MinePainter.Core.Tools;
+using MinePainter.Core.Vectors;
+using SkiaSharp;
+using Xunit;
+
+namespace MinePainter.App.Tests;
+
+/// <summary>
+/// 圖層（或它的群組）有外框、陰影時搬東西：效果在背景重算，算好之前套過效果的那一份還是舊的。
+/// 不論算到哪裡，畫面上的內容都要剛好一份、在對的地方 —— 少了是整塊不見，多了是舊的還留著。
+/// 合成器的 worker 停掉了，效果什麼時候算好由測試決定。
+/// </summary>
+public sealed class EffectHandoverTests : IDisposable
+{
+    private static readonly SKRectI Home = new(100, 100, 160, 160);
+    private static readonly SKRectI Midway = new(200, 170, 260, 230);
+    private static readonly SKRectI Away = new(300, 240, 360, 300);
+    private static readonly SKRectI Blind = new(330, 250, 350, 270); // 在 Away 裡，被上面那一層擋住
+
+    private readonly FrameStage _stage = new();
+
+    public void Dispose() => _stage.Dispose();
+
+    /// <summary>
+    /// 白底上一個群組，裡面一層紅方塊。黑外框掛在群組（<paramref name="onGroup"/>）或那一層上；
+    /// <paramref name="covered"/>＝上面還有一層，擋住目的地的一小塊。
+    /// </summary>
+    private static EditorSession Open(bool onGroup, bool covered, bool element = false, bool empty = false)
+    {
+        var doc = ImageCodec.CreateBlankDocument(FrameStage.Width, FrameStage.Height, SKColors.White);
+        var group = new GroupLayer();
+        var layer = new RasterLayer();
+        if (element)
+        {
+            using var path = new SKPath();
+            path.AddRect(Home);
+            layer.AddElement(new PathElement { Color = SKColors.Red, Contours = PathElement.ContoursFrom(path, p => p) });
+        }
+        else if (!empty) layer.Surface.Fill(Home, SKColors.Red);
+        LayerNode framed = onGroup ? group : layer;
+        framed.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 6 })]);
+        lock (doc.SyncRoot)
+        {
+            doc.Root.Add(group);
+            group.Add(layer);
+            if (covered)
+            {
+                var above = new RasterLayer();
+                above.Surface.Fill(Blind, SKColors.Blue);
+                doc.Root.Add(above);
+            }
+            doc.ActiveLayer = layer;
+        }
+        var session = FrameStage.Open(doc);
+        session.ActiveTool = session.Move;
+        LayerEffectRenderer.RenderAllNow(doc);
+        return session;
+    }
+
+    private static SKPoint Center(SKRectI rect) => new(rect.MidX, rect.MidY);
+
+    private static void Select(EditorSession session, SKRectI rect)
+    {
+        using var path = new SKPath();
+        path.AddRect(rect);
+        SelectionCommands.SetSelection(session, SelectionMask.FromPath(path, session.Document.Bounds), "選取");
+    }
+
+    private static void Press(EditorSession session, SKPoint at) => session.Move.OnPointerDown(new ToolPointerEvent(at, 1f), session);
+    private static void Drag(EditorSession session, SKPoint at) => session.Move.OnPointerMove(new ToolPointerEvent(at, 1f), session);
+    private static void Release(EditorSession session, SKPoint at) => session.Move.OnPointerUp(new ToolPointerEvent(at, 1f), session);
+
+    /// <summary>介面的一輪（收殘影、畫一幀）：畫面上的紅色剛好就是 <paramref name="places"/>，扣掉被上面擋住的。</summary>
+    private void Shows(EditorSession session, string when, params SKRectI[] places)
+    {
+        session.CollectOverlayGhost();
+        var frame = _stage.Frame(session, ViewportTransform.Identity);
+        var covered = session.Document.Root.Children.Count > 2;
+        int missing = 0, extra = 0;
+        for (var i = 0; i < frame.Length; i++)
+        {
+            int x = i % FrameStage.Width, y = i / FrameStage.Width;
+            var wanted = false;
+            foreach (var place in places) wanted |= place.Contains(x, y);
+            wanted &= !(covered && Blind.Contains(x, y));
+            var shown = FrameStage.Difference(frame[i], (uint)SKColors.Red) <= 8;
+            if (wanted && !shown) missing++;
+            if (shown && !wanted) extra++;
+        }
+        Assert.True(missing + extra == 0, $"{when}：該有的少了 {missing} 個像素，不該有的多了 {extra} 個");
+    }
+
+    /// <summary>手勢中的一刻；<paramref name="caughtUp"/>＝背景剛好在這時把效果算好，算好前後都要對。</summary>
+    private void During(EditorSession session, bool caughtUp, string when, SKRectI place)
+    {
+        Shows(session, when, place);
+        if (!caughtUp) return;
+        LayerEffectRenderer.RenderAllNow(session.Document);
+        Shows(session, when + "，效果算好了", place);
+    }
+
+    /// <summary>放下之後效果算好：東西還在那裡，殘影收掉，外框也回來了。</summary>
+    private void Settles(EditorSession session, params SKRectI[] places)
+    {
+        LayerEffectRenderer.RenderAllNow(session.Document);
+        Shows(session, "放下之後效果算好了", places);
+        Assert.Null(session.Ghost);
+        var frame = _stage.Frame(session, ViewportTransform.Identity);
+        foreach (var place in places)
+            Assert.Equal((uint)SKColors.Black, frame[place.MidY * FrameStage.Width + place.Left - 3]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void 搬動選取的內容_放下或取消都剛好一份(bool onGroup, bool covered)
+    {
+        foreach (var caughtUp in new[] { false, true })
+        foreach (var land in new[] { false, true })
+        {
+            using var session = Open(onGroup, covered);
+            Select(session, Home);
+            Assert.NotNull(session.LiftSelection());
+            During(session, caughtUp, "剛提起", Home);
+            session.Floating!.TargetRect = Away;
+            During(session, caughtUp, "搬動中", Away);
+            if (land) session.CommitFloating();
+            else session.CancelFloating();
+            var place = land ? Away : Home;
+            Shows(session, land ? "剛落地" : "剛取消", place);
+            Settles(session, place);
+        }
+    }
+
+    [Fact]
+    public void 只提起一半_另一半留在原處()
+    {
+        SKRectI left = new(100, 100, 130, 160), right = new(130, 100, 160, 160), moved = new(300, 240, 330, 300);
+        using var session = Open(onGroup: false, covered: false);
+        Select(session, left);
+        Assert.NotNull(session.LiftSelection());
+        session.Floating!.TargetRect = moved;
+        Shows(session, "搬動中", right, moved);
+        session.CommitFloating();
+        Shows(session, "剛落地", right, moved);
+        Settles(session, right, moved);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 剛落地就接著搬_一樣剛好一份(bool wholeLayer)
+    {
+        using var session = Open(onGroup: false, covered: true);
+        Select(session, Home);
+        Assert.NotNull(session.LiftSelection());
+        session.Floating!.TargetRect = Midway;
+        session.CommitFloating();
+        Shows(session, "剛落地", Midway);
+        if (wholeLayer)
+        {
+            SelectionCommands.SetSelection(session, null, "取消選取");
+            Press(session, Center(Midway));
+            Drag(session, Center(Away));
+        }
+        else
+        {
+            Assert.NotNull(session.LiftSelection());
+            session.Floating!.TargetRect = Away;
+        }
+        Shows(session, "接著搬", Away);
+        if (wholeLayer) Release(session, Center(Away));
+        else session.CommitFloating();
+        Shows(session, "又落地", Away);
+        Settles(session, Away);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void 貼上的內容_搬動中與落地後都看得到(bool onGroup, bool covered)
+    {
+        foreach (var caughtUp in new[] { false, true })
+        {
+            using var session = Open(onGroup, covered, empty: true);
+            using var bitmap = new SKBitmap(new SKImageInfo(Home.Width, Home.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+            bitmap.Erase(SKColors.Red);
+            Assert.True(session.PasteImage(SKImage.FromBitmap(bitmap), new SKPointI(Home.Left, Home.Top)));
+            During(session, caughtUp, "剛貼上", Home);
+            session.Floating!.TargetRect = Away;
+            During(session, caughtUp, "搬動中", Away);
+            session.CommitFloating();
+            Shows(session, "剛落地", Away);
+            Settles(session, Away);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void 拖曳物件_過程中與放開後都剛好一份(bool onGroup, bool covered)
+    {
+        foreach (var caughtUp in new[] { false, true })
+        {
+            using var session = Open(onGroup, covered, element: true);
+            var layer = (RasterLayer)session.Document.ActiveLayer!;
+            session.SelectedElement = (layer.Id, layer.Elements[0].Id);
+            Press(session, Center(Home));
+            Assert.NotNull(session.ElementOverlay);
+            During(session, caughtUp, "按下", Home);
+            Drag(session, Center(Away));
+            During(session, caughtUp, "拖曳中", Away);
+            Release(session, Center(Away));
+            Shows(session, "剛放開", Away);
+            Settles(session, Away);
+        }
+    }
+
+    [Theory]
+    [InlineData("像素圖層")]
+    [InlineData("物件圖層")]
+    [InlineData("群組")]
+    [InlineData("變形框")]
+    public void 拖整層_過程中與放開後都剛好一份(string what)
+    {
+        foreach (var onGroup in new[] { false, true })
+        foreach (var covered in new[] { false, true })
+        foreach (var caughtUp in new[] { false, true })
+        {
+            using var session = Open(onGroup, covered, element: what == "物件圖層");
+            var doc = session.Document;
+            if (what == "變形框") Assert.NotNull(session.BeginTransform());
+            if (what == "群組")
+            {
+                lock (doc.SyncRoot)
+                {
+                    var group = doc.ActiveLayer!.Parent!;
+                    group.Add(new RasterLayer()); // 不只一層就沒有單層的快路徑
+                    doc.ActiveLayer = group;
+                }
+                LayerEffectRenderer.RenderAllNow(doc);
+            }
+            // 點在物件上會變成拖那個物件，所以物件圖層從空白處拖
+            var grab = what == "物件圖層" ? new SKPoint(420, 60) : Center(Home);
+            SKPoint At(SKRectI place) => new(grab.X + place.Left - Home.Left, grab.Y + place.Top - Home.Top);
+
+            Press(session, At(Home));
+            During(session, caughtUp, $"{what}：按下", Home);
+            Drag(session, At(Midway));
+            During(session, caughtUp, $"{what}：拖到一半", Midway);
+            Drag(session, At(Away));
+            During(session, caughtUp, $"{what}：拖到定位", Away);
+            Release(session, At(Away));
+            Shows(session, $"{what}：剛放開", Away);
+            session.CommitTransform();
+            Shows(session, $"{what}：落地", Away);
+            Settles(session, Away);
+        }
+    }
+
+    [Fact]
+    public void 在有效果的群組裡點一下物件_畫面不變()
+    {
+        using var session = Open(onGroup: true, covered: false, element: true);
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        session.SelectedElement = (layer.Id, layer.Elements[0].Id);
+        var before = _stage.Frame(session, ViewportTransform.Identity);
+        Press(session, Center(Home));
+        FrameStage.Same(before, _stage.Frame(session, ViewportTransform.Identity)); // 外框一閃都不閃
+        Release(session, Center(Home));
+        FrameStage.Same(before, _stage.Frame(session, ViewportTransform.Identity));
+        Settles(session, Home);
+    }
+}

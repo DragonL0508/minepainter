@@ -37,8 +37,7 @@ internal sealed unsafe class FrameStage : IDisposable
         var canvas = _screen.Canvas;
         canvas.Clear(SKColors.Transparent);
         canvas.SetMatrix(ToDevice);
-        Renderer.DrawFrame(canvas, session, new SKSize(Width, Height), viewport, _content, null, SKFilterQuality.None,
-            drawTiles ?? (_ => 0), budget);
+        Renderer.DrawFrame(canvas, session, new SKSize(Width, Height), viewport, _content, null, drawTiles ?? (_ => 0), budget);
         canvas.ResetMatrix();
         return Read(_screen);
     }

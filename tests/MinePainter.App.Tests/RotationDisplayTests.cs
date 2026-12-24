@@ -28,8 +28,7 @@ public class RotationDisplayTests(ITestOutputHelper output)
         do
         {
             target.Canvas.Clear(SKColors.White);
-            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), ViewportTransform.Identity, _content, null,
-                SKFilterQuality.None, _ => 0);
+            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), ViewportTransform.Identity, _content, null, _ => 0);
         } while (renderer.NeedsAnotherFrame);
         target.Canvas.Flush();
         using var image = target.Snapshot();

@@ -61,7 +61,6 @@ public sealed class MoveTool : ITool
     private Mode _mode;
 
     // 圖層／群組平移（群組 = 底下所有點陣圖層一起動，像素與文字物件都跟著走）
-    private RasterLayer? _layer; // 單一圖層時非 null（可走覆疊快路徑）
     private readonly List<RasterLayer> _moveLayers = new();
     private readonly List<SKPointI> _startOffsets = new();
     private readonly List<VectorElement[]> _startElements = new();
@@ -218,13 +217,11 @@ public sealed class MoveTool : ITool
         _moveLayers.Clear();
         _startOffsets.Clear();
         _startElements.Clear();
-        _layer = null;
         _movingGroup = false;
         switch (doc.ActiveLayer)
         {
             case RasterLayer single:
                 _moveLayers.Add(single);
-                _layer = single; // 單一圖層才有覆疊快路徑
                 break;
             case GroupLayer group:
                 _moveLayers.AddRange(History.DocumentCommands.RasterLayers(group));
@@ -351,12 +348,12 @@ public sealed class MoveTool : ITool
                     _startRect.Right + dx, _startRect.Bottom + dy);
                 if (moved == transform.FrameRect) return;
 
-                // 單層 session：第一次真的動了才拆下來走覆疊（純平移期間 render thread 直接畫，
+                // 第一次真的動了才通知。單層會拆下來走覆疊（純平移期間 render thread 直接畫，
                 // 一格都不重合成）；群組沒有快路徑，但純平移也只改 Offset、不重取樣。
-                if (!_layerDetachTried && transform.SoleLayer is { } sole && !HasMaskInAncestry(sole))
+                if (!_layerDetachTried)
                 {
                     _layerDetachTried = true;
-                    session.BeginLayerDrag(sole);
+                    session.BeginLayerDrag(transform.Layers);
                 }
 
                 if (transform.Warp != null && _startWarp != null)
@@ -384,67 +381,42 @@ public sealed class MoveTool : ITool
                 // 第一次真的動了才把圖層從合成結果拆下來 —— 只是點一下的話不必付這個代價。
                 // 拆下來之後拖曳期間一格都不用重合成（見 EditorSession.BeginLayerDrag）。
                 // 群組（多圖層）沒有覆疊快路徑，直接走合成器（層序正確優先）。
-                if (_layer != null && !HasMaskInAncestry(_layer) && !_layerDetachTried)
+                if (!_layerDetachTried)
                 {
                     _layerDetachTried = true;
-                    session.BeginLayerDrag(_layer);
+                    session.BeginLayerDrag([.. _moveLayers]);
                 }
 
-                for (var i = 0; i < _moveLayers.Count; i++)
+                lock (doc.SyncRoot) // 整組一次搬完：分幾次拿鎖的話，中間那一幀會看到有的層先走了一步
                 {
-                    var layer = _moveLayers[i];
-                    var newOffset = new SKPointI(
-                        _startOffsets[i].X + delta.X, _startOffsets[i].Y + delta.Y);
-
-                    if (newOffset != layer.Offset)
+                    for (var i = 0; i < _moveLayers.Count; i++)
                     {
-                        var overlaid = layer == _layer &&
-                                       session.LayerOverlay is { HandingOver: false } overlay &&
-                                       overlay.Layer == layer;
-                        if (overlaid)
+                        var layer = _moveLayers[i];
+                        var overlaid = session.LayerOverlay is { HandingOver: false } overlay && overlay.Layer == layer;
+                        var before = overlaid ? SKRectI.Empty : layer.DisplayContentBounds;
+                        layer.Offset = new SKPointI(_startOffsets[i].X + delta.X, _startOffsets[i].Y + delta.Y);
+                        // 文字物件跟著整層移動；一律從起始快照換算，避免逐步累積誤差。
+                        // 跟 Offset 走同一個整數位移，在圖層座標裡等於沒動，效果不必重算（同 TransformSession.TranslateTo）
+                        if (_startElements[i].Length > 0 && !ElementsDeferred(session, layer))
                         {
-                            lock (doc.SyncRoot) layer.Offset = newOffset;
-                        }
-                        else
-                        {
-                            SKRectI dirty;
-                            lock (doc.SyncRoot)
-                            {
-                                var before = layer.DisplayContentBounds;
-                                layer.Offset = newOffset;
-                                var after = layer.DisplayContentBounds;
-                                dirty = before.IsEmpty ? after
-                                    : after.IsEmpty ? before : SKRectI.Union(before, after);
-                            }
-                            // 純平移：效果快取是圖層座標、與 Offset 無關 —— 只重新合成，不重算效果
-                            if (!dirty.IsEmpty) layer.InvalidateComposite(dirty);
-                        }
-                    }
-
-                    // 文字物件跟著整層移動；一律從起始快照換算，避免逐步累積誤差。
-                    // 覆疊中的單一圖層：文字已在覆疊快照裡跟著動，放開才落地（見 OnPointerUp）。
-                    var startEls = _startElements[i];
-                    var deferred = layer == _layer &&
-                                   session.LayerOverlay is { HandingOver: false, IncludesElements: true } ov &&
-                                   ov.Layer == layer;
-                    if (startEls.Length > 0 && !deferred)
-                    {
-                        lock (doc.SyncRoot)
-                        {
-                            foreach (var el in startEls)
-                            {
+                            foreach (var el in _startElements[i])
                                 if (layer.FindElement(el.Id) != null)
-                                    layer.ReplaceElement(el.Translated(delta.X, delta.Y));
-                            }
+                                    layer.ReplaceElement(el.Translated(delta.X, delta.Y), effectsUnchanged: true);
+                            layer.FxCache.FollowOffset(layer.EffectOffset);
                         }
+                        if (overlaid) continue;
+                        var after = layer.DisplayContentBounds;
+                        var dirty = before.IsEmpty ? after
+                            : after.IsEmpty ? before : SKRectI.Union(before, after);
+                        // 純平移：效果快取是圖層座標、與 Offset 無關 —— 只重新合成，不重算效果
+                        if (!dirty.IsEmpty) layer.InvalidateComposite(dirty);
                     }
-                }
-                lock (doc.SyncRoot)
                     foreach (var (node, mask) in _startMasks)
                     {
                         node.Mask = mask.Translated(delta.X, delta.Y);
                         node.InvalidateComposite(doc.Bounds);
                     }
+                }
                 session.RefreshSelectionHandles(); // 圖層內容框跟著 offset 走（內容快取沒失效，O(1)）
                 break;
             }
@@ -474,7 +446,7 @@ public sealed class MoveTool : ITool
         {
             _pressedOutsideSelection = false;
             _mode = Mode.None;
-            _layer = null;
+            session.EndLayerDrag();    // 手抖一兩個像素也算點一下，但拖曳已經開始過了
             session.CommitTransform(); // 變形框外點一下＝完成變形（paint.net 式）
             session.CommitFloating();  // 浮動中先落地（沒動過等同還原，不會多記一步歷史）
             if (session.Selection != null)
@@ -502,20 +474,19 @@ public sealed class MoveTool : ITool
                 session.LayerFrameDismissed = false;
 
                 // 覆疊中延後的文字：現在一次搬到定位（覆疊層交還時合成器會把它們畫在新位置）
-                if (_layer != null && _startElements.Count == 1 && _startElements[0].Length > 0 &&
-                    session.LayerOverlay is { HandingOver: false, IncludesElements: true } ov && ov.Layer == _layer)
+                var layers = _moveLayers.ToArray();
+                if (ElementsDeferred(session, layers[0]))
                 {
                     lock (session.Document.SyncRoot)
                     {
                         foreach (var el in _startElements[0])
                         {
-                            if (_layer.FindElement(el.Id) != null)
-                                _layer.ReplaceElement(el.Translated(_lastMoveDelta.X, _lastMoveDelta.Y));
+                            if (layers[0].FindElement(el.Id) != null)
+                                layers[0].ReplaceElement(el.Translated(_lastMoveDelta.X, _lastMoveDelta.Y));
                         }
                     }
                 }
 
-                var layers = _moveLayers.ToArray();
                 var oldOffsets = _startOffsets.ToArray();
                 var oldElements = _startElements.ToArray();
                 var masks = _startMasks.Select(p => (p.Layer, Old: p.Mask, New: p.Layer.Mask)).ToArray();
@@ -579,12 +550,19 @@ public sealed class MoveTool : ITool
 
         session.EndLayerDrag(); // 覆疊層交還給合成器（逐格接手，畫面不會閃）；沒拆下來時是 no-op
         _mode = Mode.None;
-        _layer = null;
         _moveLayers.Clear();
         _startOffsets.Clear();
         _startElements.Clear();
         _startMasks = [];
     }
+
+    /// <summary>
+    /// 整層拖曳時，這一層的文字是不是等放開才搬：覆疊快照裡已經有它、會跟著走，每一步真的搬的話要逐格重合成，
+    /// 跟覆疊的步調不同，看起來一直閃。GPU 路徑不看覆疊、直接畫圖層，那就得每一步都搬。
+    /// </summary>
+    private static bool ElementsDeferred(EditorSession session, RasterLayer layer) =>
+        !session.LiveElementRendering &&
+        session.LayerOverlay is { HandingOver: false, IncludesElements: true } overlay && overlay.Layer == layer;
 
     /// <summary>
     /// 浮動內容動了：通知畫面。

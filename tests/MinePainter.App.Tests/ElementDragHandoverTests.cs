@@ -46,8 +46,7 @@ public class ElementDragHandoverTests
         int DrawFrame() // 走上屏的那條路；合成器正好握著鎖的話貼的是上一幀，物件一樣要看得到
         {
             target.Canvas.Clear(SKColors.White);
-            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), ViewportTransform.Identity, ++content, null,
-                SKFilterQuality.None, _ => 0);
+            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), ViewportTransform.Identity, ++content, null, _ => 0);
             target.Canvas.Flush();
 
             using var image = target.Snapshot();

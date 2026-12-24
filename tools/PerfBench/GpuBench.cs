@@ -179,7 +179,7 @@ internal static class GpuBench
         {
             target.Canvas.Clear(SKColors.Transparent);
             renderer.DrawFrame(target.Canvas, s, new SKSize(W, H), new ViewportTransform(scale, 13, 7), content, context,
-                SKFilterQuality.None, _ => throw new InvalidOperationException("Unexpected CPU fallback: " + renderer.LastError), budget);
+                _ => throw new InvalidOperationException("Unexpected CPU fallback: " + renderer.LastError), budget);
         }
 
         void Check(string what, double scale, bool changed = true)

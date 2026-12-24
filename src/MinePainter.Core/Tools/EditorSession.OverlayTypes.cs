@@ -14,19 +14,18 @@ namespace MinePainter.Core.Tools;
 public sealed partial class EditorSession
 {
     /// <summary>
-    /// 落地／取消後的殘影：浮動內容已經沒了，但合成器還沒把那塊重畫完。
-    ///
-    /// 覆疊路徑下，快取裡的舊 tile 本來就不含浮動內容，少了這層畫面會閃一下
-    /// 「東西不見了」再跳出來。合成器追上（<see cref="Compositor.IsRegionClean"/>）就收掉。
+    /// 落地／取消後的殘影：內容已經放回圖層，但畫面拿的那一份（效果快取、合成好的 tile）還是少了它的樣子，
+    /// 不頂一下就會「東西不見了」再跳出來。效果算好、合成器也追上（<see cref="Compositor.IsRegionClean"/>）就收掉。
     /// </summary>
     public sealed class OverlayGhost(SKImage image, SKRect rect, SKRectI region, float rotation = 0f,
         SKPoint? pivot = null)
     {
         public SKImage Image { get; } = image;
 
-        /// <summary>這張殘影是哪個物件的（沒有＝浮動內容的殘影）。收掉的時機與再利用都要看它。</summary>
-        public RasterLayer? Layer { get; init; }
+        /// <summary>內容放回哪一層：照它的層序畫，也等它的效果算好才收。</summary>
+        public required RasterLayer Layer { get; init; }
 
+        /// <summary>是哪個物件的（null＝浮動內容的殘影）。能不能再利用要看它。</summary>
         public Guid? ElementId { get; init; }
         internal VectorElement? Element { get; init; }
         internal LayerEffect[] Effects { get; init; } = [];

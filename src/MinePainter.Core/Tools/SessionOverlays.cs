@@ -49,7 +49,8 @@ internal sealed class SessionOverlays(EditorSession session)
         // 這時收掉殘影，畫面就會閃一下（外框／陰影消失再出現）——放開的瞬間閃爍就是這個。
         // 「算過」不等於「算的是現在這份」：物件搬走之後快取仍舊 Rendered，畫的卻是舊位置
         // （拖曳中原件是藏起來的，那份快取甚至是空的）。這裡要的是「已經是最新的」。
-        var effectsBehind = ghost?.Layer is { HasActiveEffects: true } gl && !gl.FxCache.UpToDate;
+        // 已經不在文件裡的圖層（剛落地就刪掉）沒有人會再算它，不能等。
+        var effectsBehind = ghost?.Layer is { HasActiveEffects: true, Document: not null } gl && !gl.FxCache.UpToDate;
         if (ghost != null && !effectsBehind && CompositeCaughtUp(ghost.Region))
         {
             _ghost = null;
@@ -299,7 +300,7 @@ internal sealed class SessionOverlays(EditorSession session)
         // 旋轉中的殘影範圍要用轉過之後的外接框，不然合成器判斷「這塊乾淨了」會少算一塊
         var region = SKRectI.Union(overlay.Bounds,
             SKRectI.Ceiling(RotatedBounds(final, overlay.Rotation, pivot)));
-        var old = _ghost;
+        DropGhostLocked();
         _ghost = new OverlayGhost(overlay.Image, final, region, overlay.Rotation, pivot)
         {
             Layer = overlay.Layer,
@@ -309,7 +310,19 @@ internal sealed class SessionOverlays(EditorSession session)
             TranslationOnly = Math.Abs(final.Width - overlay.InitialRect.Width) < .001f &&
                               Math.Abs(final.Height - overlay.InitialRect.Height) < .001f,
         };
-        if (old != null) Compositor.Retire(old.Image);
+    }
+
+    /// <summary>
+    /// 殘影等不到效果算好就得讓位：位子只有一個，或同一層又被提起、搬動。GPU 路徑直接畫快取，而快取裡還沒有它的內容：
+    /// 先退回沒套效果的樣子 —— 寧可少一圈外框，也不能整塊不見（同 TransformSession.HandOver）。在 SyncRoot 內呼叫。
+    /// </summary>
+    /// <param name="only">只收這一層的；省略＝不管是誰的。</param>
+    public void DropGhostLocked(RasterLayer? only = null)
+    {
+        if (_ghost is not { } ghost || (only != null && !ReferenceEquals(ghost.Layer, only))) return;
+        _ghost = null;
+        if (LiveElementRendering && !ghost.Layer.FxCache.UpToDate) ghost.Layer.FxCache.Rendered = false;
+        Compositor.Retire(ghost.Image);
     }
 
     /// <summary>矩形繞 <paramref name="pivot"/>（省略＝自己的中心）旋轉後的外接框。</summary>
@@ -344,17 +357,26 @@ internal sealed class SessionOverlays(EditorSession session)
     public (Guid? Id, bool IncludesElements) DetachedLayer =>
         _layerOverlay is { HandingOver: false } o ? (o.Layer.Id, o.IncludesElements) : (null, false);
 
+    private volatile RasterLayer[] _dragged = [];
+
+    /// <summary>整層拖曳中的那些層。GPU 路徑要知道：它們所在的群組，整組套過效果的那一份追不上手勢。</summary>
+    public RasterLayer[] DraggedLayers => _dragged;
+
     /// <summary>
-    /// 把整個圖層從合成結果裡拆下來，改由畫面覆疊（拖曳整個圖層用）。
+    /// 開始拖曳整個圖層（群組＝它的每一層）。只有一層的話把它從合成結果裡拆下來，改由畫面覆疊。
     ///
     /// 原本每次滑鼠移動都要把圖層涵蓋的每一格重新合成一次（滿版圖層＝整份文件，
     /// 一步十幾毫秒），畫面因此永遠落後滑鼠、看起來像「等合成完才跳過去」。
     /// 拆下來之後拖曳期間**一格都不用重合成**，只有這裡與 <see cref="EndLayerDrag"/>
-    /// 各失效一次。條件與浮動內容同一套（<see cref="FloatingSelection.CanOverlay"/>）——
-    /// 不成立就回傳 false，呼叫端照舊逐格重合成。
+    /// 各失效一次。條件與浮動內容同一套（<see cref="FloatingSelection.CanOverlay"/>），
+    /// 遮色片得每一步跟著搬、也不行 —— 不成立就回傳 false，呼叫端照舊逐格重合成。
     /// </summary>
-    public bool BeginLayerDrag(RasterLayer layer)
+    public bool BeginLayerDrag(params RasterLayer[] layers)
     {
+        _dragged = layers;
+        lock (Document.SyncRoot)
+            foreach (var dragged in layers) DropGhostLocked(dragged); // 殘影不會跟著圖層走
+        if (layers is not [var layer] || MoveTool.HasMaskInAncestry(layer)) return false;
         if (_layerOverlay != null) return _layerOverlay.Layer == layer;
         Transform?.FinishStamp(); // 下面要拍這一層現在的樣子
 
@@ -365,7 +387,8 @@ internal sealed class SessionOverlays(EditorSession session)
             var withEffects = RenderEffectsWhileDragging && layer.HasActiveEffects;
             // 快照要是最新的（通常閒置時早算完了）。只看 HasPending 不夠：worker 可能剛取走工作、
             // 正在鎖外計算 —— 髒區已清空但 Rendered 還是 false，RenderLayerNow 會等它寫回。
-            if (withEffects && (layer.FxCache.HasPending || !layer.EffectsRendered))
+            // GPU 路徑不看這份快照，不必為它握著鎖等效果算完。
+            if (withEffects && !LiveElementRendering && (layer.FxCache.HasPending || !layer.EffectsRendered))
                 LayerEffectRenderer.RenderLayerNow(Document, layer);
             withEffects &= layer.EffectsRendered;
             region = withEffects ? layer.DisplayContentBounds : layer.ContentBounds;
@@ -402,14 +425,17 @@ internal sealed class SessionOverlays(EditorSession session)
     /// </summary>
     public void EndLayerDrag()
     {
-        var overlay = _layerOverlay;
-        if (overlay == null || overlay.HandingOver) return;
-
-        SKRectI region;
-        lock (Document.SyncRoot) region = SKRectI.Union(overlay.Layer.DisplayContentBounds, overlay.Region);
-        overlay.BeginHandover(region);
-        // 純平移：效果快取是圖層座標、與 Offset 無關，只要重新合成，不必重算效果
-        overlay.Layer.InvalidateComposite(region);
+        if (_dragged.Length == 0) return;
+        lock (Document.SyncRoot)
+        {
+            // 跟標髒同一把鎖：分兩次的話，中間那一幀群組的效果看起來還是最新的，會先閃回拖曳前的樣子
+            _dragged = [];
+            if (_layerOverlay is not { HandingOver: false } overlay) return;
+            var region = SKRectI.Union(overlay.Layer.DisplayContentBounds, overlay.Region);
+            overlay.BeginHandover(region);
+            // 純平移：效果快取是圖層座標、與 Offset 無關，只要重新合成，不必重算效果
+            overlay.Layer.InvalidateComposite(region);
+        }
     }
 
     /// <summary>基底像素（COW 共享）＋物件渲染進去的快照（圖層座標）。在 SyncRoot 內呼叫。</summary>
@@ -445,16 +471,17 @@ internal sealed class SessionOverlays(EditorSession session)
     }
 
     /// <summary>
-    /// 浮動內容要消失了：走覆疊路徑的話先留一張殘影頂著（見 <see cref="OverlayGhost"/>）。
-    /// <paramref name="rect"/> 是殘影該出現的位置 —— 落地是新位置，取消是原位置。
+    /// 浮動內容放回圖層了，畫面拿的那一份卻還沒有它：先留一張殘影頂著（見 <see cref="OverlayGhost"/>）。
+    /// 要跟放回去、標髒同一把鎖，而且在標髒之前。<paramref name="rect"/>＝殘影的位置：落地是新位置，取消是原位置。
     /// </summary>
-    public void LeaveGhost(FloatingSelection floating, SKRect rect, bool overlaid)
+    public void LeaveGhostLocked(FloatingSelection floating, RasterLayer layer, SKRect rect, bool overlaid)
     {
-        if (!overlaid || floating.DetachPixels() is not { } image) return;
+        // GPU 路徑直接畫圖層，放回去就看得到了，要等的只有套過效果的那一份；tile 路徑等的是合成器
+        if (!(LiveElementRendering ? layer.EffectsRendered : overlaid) || floating.DetachPixels() is not { } image) return;
+        DropGhostLocked();
         var region = SKRectI.Round(rect);
         region.Inflate(2, 2);
-        if (_ghost is { } old) Compositor.Retire(old.Image);
-        _ghost = new OverlayGhost(image, rect, region);
+        _ghost = new OverlayGhost(image, rect, region) { Layer = layer };
     }
 
     /// <summary>合成器停止後，依原順序退役仍待交接的影像。</summary>

@@ -173,8 +173,8 @@ internal static class RenderBench
         if (changed) _content++;
         var start = Stopwatch.GetTimestamp();
         renderer.DrawFrame(_target.Canvas, s, new SKSize(ViewW, ViewH), new ViewportTransform(scale, 0, 0), _content,
-            _gpu.Context, SKFilterQuality.None,
-            _ => throw new InvalidOperationException("退回 CPU 路徑：" + renderer.LastError), GpuLayerRenderer.UploadBudgetBytes);
+            _gpu.Context, _ => throw new InvalidOperationException("退回 CPU 路徑：" + renderer.LastError),
+            GpuLayerRenderer.UploadBudgetBytes);
         _gpu.Finish();
         return (renderer.LastLockMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }

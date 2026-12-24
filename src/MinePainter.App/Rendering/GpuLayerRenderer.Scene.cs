@@ -43,8 +43,8 @@ public sealed unsafe partial class GpuLayerRenderer
 
     private sealed class SceneLayer(RasterLayer layer) : SceneNode(layer)
     {
-        public BlockSet? Pixels;    // 圖層的樣子（效果也套好了）
-        public SceneImage? Gesture; // 變形手勢中頂替它的那張圖；兩個只會有一個
+        public BlockSet? Pixels;  // 圖層的樣子（效果也套好了）；變形手勢中沒有
+        public SceneImage? Cover; // 變形手勢中頂替它的那張圖，或墊在它上面的落地殘影
         public SceneStroke? Stroke;
         public readonly List<SceneImage> Images = new(); // 蓋在筆劃上面的：浮動內容、拖曳中的物件
         public readonly List<VectorElement> Elements = new();
@@ -58,9 +58,6 @@ public sealed unsafe partial class GpuLayerRenderer
         public readonly SceneGroup Root = root;
         public readonly bool NeedsPsdComposite = needsPsdComposite;
 
-        /// <summary>蓋在所有圖層上面的殘影：像素已經落地，但效果與合成還沒追上，少了它們會閃一下。</summary>
-        public readonly List<SceneImage> Ghosts = new();
-
         /// <summary>每一塊都會是該用的那一階；false＝有的先用別階頂著，要再排一幀補。</summary>
         public bool IsComplete = true;
     }
@@ -71,6 +68,8 @@ public sealed unsafe partial class GpuLayerRenderer
 
     private readonly Dictionary<Guid, (IAdjustment Adjustment, SKColorFilter Filter, long Used)> _adjustments = new();
 
+    private readonly HashSet<GroupLayer> _open = new(); // 見 OpenGroups
+
     private SKRectI _docBounds;
     private SKRectI _visible;    // 這一幀看得到的範圍（文件座標）
     private SKMatrix _toDevice;  // 文件座標→裝置像素；離屏都只差整數位移
@@ -80,10 +79,8 @@ public sealed unsafe partial class GpuLayerRenderer
     /// 記下這一刻要畫的東西，並排定要補哪些貼圖。必須在 Document.SyncRoot 內呼叫；不縮小、不上傳、不畫。
     /// </summary>
     /// <param name="viewScale">文件像素→螢幕像素的實際比例，用來選 LOD 階。</param>
-    /// <param name="ghostQuality">沒縮放過的殘影要用的取樣方式。</param>
     /// <param name="budget">最多補幾塊貼圖。</param>
-    private Scene Shoot(EditorSession session, SKRectI visible, double viewScale, SKMatrix toDevice, SKRectI deviceClip,
-        SKFilterQuality ghostQuality, long budget)
+    private Scene Shoot(EditorSession session, SKRectI visible, double viewScale, SKMatrix toDevice, SKRectI deviceClip, long budget)
     {
         _docBounds = session.Document.Bounds;
         _visible = visible;
@@ -93,18 +90,40 @@ public sealed unsafe partial class GpuLayerRenderer
         var scene = new Scene(new SceneGroup(root), NeedsPsdComposite(root));
         if (visible.IsEmpty) return scene; // 整份都在檢視區外
 
-        var overlay = session.Transform?.Overlay; // 只讀一次：介面執行緒隨時會換掉它
-        ShootChildren(scene.Root, root, session, overlay is { HandingOver: false } ? overlay : null);
-        if (session.Ghost is { } ghost) scene.Ghosts.Add(Place(PlacedImage.Of(ghost, ghostQuality)));
-        if (overlay is { HandingOver: true })
-            foreach (var item in overlay.Items) scene.Ghosts.Add(Place(PlacedImage.Of(item, overlay.Warp)));
+        // 只讀一次：介面執行緒隨時會換掉它。交接中的那種是給合成器的 tile 用的，這條路的像素已經換好了
+        var gesture = session.Transform?.Overlay is { HandingOver: false } overlay ? overlay : null;
+        OpenGroups(session, gesture);
+        ShootChildren(scene.Root, root, session, gesture);
 
         ChooseLevels(LodLevelFor(viewScale));
         scene.IsComplete = Plan(budget);
         return scene;
     }
 
-    /// <param name="gesture">變形手勢正由覆疊頂替著的那些層（交接中的不算 —— 那時像素已經蓋回層裡了）。</param>
+    /// <summary>
+    /// 哪些群組要逐層畫、先不看整組的效果。整組套過效果的那一份追不上手勢：每一步都重算、算好又過期，
+    /// 拿它來畫的話，組裡正在搬的東西會停在原地、甚至整個不見（同單層變形的作法）。
+    /// 放開之後也一直逐層畫到整組重算好，中間才不會閃回搬動前的樣子。
+    /// </summary>
+    private void OpenGroups(EditorSession session, TransformSession.GestureOverlay? gesture)
+    {
+        _open.RemoveWhere(group => group.FxCache.UpToDate || group.Document != session.Document);
+        if (session.Floating is { } floating)
+            Open(session.Document.FindLayer(floating.LayerId), floating.IsPasted || floating.TargetRect != (SKRect)floating.SourceBounds);
+        if (session.ElementOverlay is { } drag) Open(drag.Layer, drag.CurrentRect != drag.InitialRect || drag.Rotation != 0);
+        foreach (var layer in session.DraggedLayers) Open(layer);
+        if (gesture != null)
+            foreach (var item in gesture.Items) Open(item.Layer);
+
+        // 只是按住、還沒動：舊的那份剛好還是對的，等它重算好（少了被提起的那塊）才換，點一下就不會讓整組的效果閃一次
+        void Open(LayerNode? layer, bool moved = true)
+        {
+            for (var group = layer?.Parent; group != null; group = group.Parent)
+                if (moved || group.FxCache.UpToDate) _open.Add(group);
+        }
+    }
+
+    /// <param name="gesture">變形手勢正由覆疊頂替著的那些層。</param>
     private void ShootChildren(SceneGroup scene, GroupLayer group, EditorSession session, TransformSession.GestureOverlay? gesture)
     {
         foreach (var child in group.Children)
@@ -121,9 +140,7 @@ public sealed unsafe partial class GpuLayerRenderer
                 case GroupLayer nested:
                     var inner = new SceneGroup(nested);
                     // 整組套過效果的那份已經算好了就直接畫它（外框／陰影包住整組，而不是每個子層各一份）。
-                    // 組裡有手勢中的圖層就不行：它還是舊的樣子，拖了半天畫面動也不動；
-                    // 改成逐層畫，手勢中先不看整組的效果（同單層的作法）。
-                    if (nested.EffectsRendered && gesture?.IsInside(nested) != true)
+                    if (nested.EffectsRendered && !_open.Contains(nested))
                         inner.Rendered = Want(nested.FxCache.Surface, SKPointI.Empty);
                     else ShootChildren(inner, nested, session, gesture);
                     scene.Children.Add(inner);
@@ -140,7 +157,7 @@ public sealed unsafe partial class GpuLayerRenderer
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
             // 放開之後也一直頂到新像素換進圖層、效果算好為止，中間不會露出舊的樣子
-            scene.Gesture = Place(PlacedImage.Of(moving, gesture!.Warp));
+            scene.Cover = Place(PlacedImage.Of(moving, gesture!.Warp));
         }
         else
         {
@@ -148,6 +165,10 @@ public sealed unsafe partial class GpuLayerRenderer
             // 曾經試過把效果翻成 Skia 濾鏡交給 GPU 算，但 Skia 的 dilate 是方形核心，
             // 而外框走的是精確歐氏距離場：15px 的外框會把中文筆畫糊成一塊塊方塊（使用者回報）。
             scene.Pixels = Want(raster.DisplaySurface, raster.Offset);
+            // 剛放回來的內容：效果重算好之前，那一份裡還沒有它，先墊上殘影
+            if (session.Ghost is { } ghost && ReferenceEquals(ghost.Layer, raster) &&
+                raster.EffectsRendered && !raster.FxCache.UpToDate)
+                scene.Cover = Place(PlacedImage.Of(ghost));
         }
 
         // 含烙進去之後的餘暉（見 StrokeBuffer.IsLingering）

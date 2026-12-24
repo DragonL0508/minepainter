@@ -36,7 +36,6 @@ internal static class FileDragBench
             {
                 if (!renderer.TryDraw(target.Canvas, session, doc.Bounds, 1, gpu.Context))
                     throw new InvalidOperationException("Unexpected CPU fallback");
-                if (session.Ghost is { } ghost) target.Canvas.DrawImage(ghost.Image, ghost.Rect);
             }
             gpu.Finish();
         }

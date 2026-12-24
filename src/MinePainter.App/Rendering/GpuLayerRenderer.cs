@@ -45,8 +45,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         _frame++;
         try
         {
-            var scene = Shoot(session, visibleDoc, viewScale, canvas.TotalMatrix, canvas.DeviceClipBounds,
-                SKFilterQuality.None, long.MaxValue);
+            var scene = Shoot(session, visibleDoc, viewScale, canvas.TotalMatrix, canvas.DeviceClipBounds, long.MaxValue);
             BuildJobs();
             if (!DrawContent(canvas, scene)) return false;
             SweepCaches();
@@ -141,7 +140,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         }
 
         if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
-        if (layer.Gesture is { } gesture) DrawPlaced(canvas, gesture);
+        if (layer.Cover is { } cover) DrawPlaced(canvas, cover);
         if (layer.Stroke is { } stroke) DrawStroke(canvas, stroke);
         foreach (var image in layer.Images) DrawPlaced(canvas, image);
         foreach (var element in layer.Elements)

@@ -298,8 +298,8 @@ public sealed partial class TransformSession : IDisposable
     /// <summary>純平移累積的位移（各層 Offset = BaseOffset + 這個值）。</summary>
     public SKPointI OffsetDelta { get; private set; }
 
-    /// <summary>單一圖層的 session 才能走拖曳覆疊快路徑。</summary>
-    public RasterLayer? SoleLayer => _items.Count == 1 ? _items[0].Layer : null;
+    /// <summary>變形中的每一層。</summary>
+    public RasterLayer[] Layers => [.. _items.Select(i => i.Layer)];
 
     /// <summary>
     /// 縮放/旋轉手勢期間 render thread 直接畫的預覽（null = 無）。

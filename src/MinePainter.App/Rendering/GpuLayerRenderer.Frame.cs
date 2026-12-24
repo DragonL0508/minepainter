@@ -53,10 +53,9 @@ public sealed unsafe partial class GpuLayerRenderer
     /// </summary>
     /// <param name="view">檢視區大小（view 座標）。</param>
     /// <param name="content">內容序號：跟上次一樣＝呼叫端保證內容沒變。</param>
-    /// <param name="quality">沒縮放過的殘影要用的取樣方式。</param>
     /// <param name="drawTiles">這條路畫不了時的退路：在文件座標的 canvas 上畫合成器的 tile，回傳還缺幾格。</param>
     public void DrawFrame(SKCanvas canvas, EditorSession session, SKSize view, ViewportTransform viewport, long content,
-        GRContext? context, SKFilterQuality quality, Func<SKCanvas, int> drawTiles, long uploadBudget = long.MaxValue)
+        GRContext? context, Func<SKCanvas, int> drawTiles, long uploadBudget = long.MaxValue)
     {
         SetGpuContext(context);
         ResetCounters();
@@ -72,7 +71,7 @@ public sealed unsafe partial class GpuLayerRenderer
         {
             try
             {
-                if (Repaint(key, view, quality, drawTiles, uploadBudget)) SweepCaches();
+                if (Repaint(key, view, drawTiles, uploadBudget)) SweepCaches();
             }
             catch (Exception ex)
             {
@@ -113,7 +112,7 @@ public sealed unsafe partial class GpuLayerRenderer
     }
 
     /// <summary>重畫快取，回傳有沒有畫成。只取一次鎖，而且只用來記下這一刻要畫什麼；放掉之後才真的動手。</summary>
-    private bool Repaint(FrameKey key, SKSize view, SKFilterQuality quality, Func<SKCanvas, int> drawTiles, long uploadBudget)
+    private bool Repaint(FrameKey key, SKSize view, Func<SKCanvas, int> drawTiles, long uploadBudget)
     {
         var document = key.Session.Document;
         _needsAnotherFrame = !TryLock(document.SyncRoot);
@@ -129,7 +128,7 @@ public sealed unsafe partial class GpuLayerRenderer
             {
                 var toDevice = key.DocToFrame;
                 scene = Shoot(key.Session, VisibleDoc(size, view, key.Viewport), ScaleOf(toDevice), toDevice,
-                    SKRectI.Create(key.Size), quality, uploadBudget / Tile.BytesPerTile);
+                    SKRectI.Create(key.Size), uploadBudget / Tile.BytesPerTile);
             }
         }
         finally
@@ -144,7 +143,6 @@ public sealed unsafe partial class GpuLayerRenderer
         else
         {
             if (!DrawContent(canvas, scene)) throw new InvalidOperationException("離屏配置失敗");
-            foreach (var ghost in scene.Ghosts) DrawPlaced(canvas, ghost);
             PendingTiles = 0;
         }
         LastFrameOnGpu = scene != null;

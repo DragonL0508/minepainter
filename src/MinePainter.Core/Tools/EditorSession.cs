@@ -309,7 +309,7 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>render thread 讀取的交接殘影。</summary>
     public OverlayGhost? Ghost => _overlays.Ghost;
 
-    /// <summary>合成器追上後收掉覆疊與殘影。</summary>
+    /// <summary>效果算好、合成器也追上後，收掉覆疊與殘影。</summary>
     public void CollectOverlayGhost() => _overlays.CollectOverlayGhost();
 
     /// <summary>render thread 讀取的物件手勢覆疊。</summary>
@@ -366,8 +366,11 @@ public sealed partial class EditorSession : IDisposable
     /// </summary>
     public bool DeferStamping { get; set; }
 
-    /// <summary>開始整層覆疊；不能維持相同合成結果時回傳 false。</summary>
-    public bool BeginLayerDrag(RasterLayer layer) => _overlays.BeginLayerDrag(layer);
+    /// <summary>render thread 讀取：整層拖曳中的那些層（群組＝它的每一層）。</summary>
+    public RasterLayer[] DraggedLayers => _overlays.DraggedLayers;
+
+    /// <summary>開始拖曳整層（群組＝它的每一層）；回傳有沒有走覆疊快路徑。</summary>
+    public bool BeginLayerDrag(params RasterLayer[] layers) => _overlays.BeginLayerDrag(layers);
 
     /// <summary>把整層覆疊交還合成器。</summary>
     public void EndLayerDrag() => _overlays.EndLayerDrag();
@@ -596,7 +599,7 @@ public sealed partial class EditorSession : IDisposable
         Document = document;
         _overlays = new SessionOverlays(this);
         _transforms = new SessionTransforms(this);
-        _floatingEditor = new FloatingEditor(this, _overlays.LeaveGhost);
+        _floatingEditor = new FloatingEditor(this, _overlays);
         Compositor = new Compositor(document, StrokeBuffer,
             () => FloatingForCompositor, () => DetachedLayer);
         History = new HistoryManager(document);

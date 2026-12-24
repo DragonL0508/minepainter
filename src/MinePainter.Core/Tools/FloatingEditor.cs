@@ -15,9 +15,8 @@ namespace MinePainter.Core.Tools;
 /// 擁有浮動像素、續接來源與暫定貼上圖層，讓提交／取消維持同一步 Undo。
 /// 選取與把手仍由 Session 統一發布；像素鎖與歷史順序沿用原流程。落地的計算在 FloatingEditor.Landing.cs。
 /// </summary>
-internal sealed partial class FloatingEditor(EditorSession session, Action<FloatingSelection, SKRect, bool> leaveGhost)
+internal sealed partial class FloatingEditor(EditorSession session, SessionOverlays overlays)
 {
-    private readonly Action<FloatingSelection, SKRect, bool> _leaveGhost = leaveGhost;
     private FloatingSelection? _floating;
     private FloatingResume? _floatingResume;
     private Document Document => session.Document;
@@ -98,10 +97,24 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
         lock (Document.SyncRoot)
         {
             Floating = FloatingSelection.Lift(layer, selection, originalPixels: original);
+            FinishLiftLocked(layer);
         }
         if (Floating == null) original?.Dispose();
-        if (Floating != null) layer.Invalidate(Floating.AffectedBounds);
         return Floating;
+    }
+
+    /// <summary>
+    /// 內容提起來了：它在畫面上的舊樣子也要一起拿掉，不然效果重算完之前會同時看到兩份
+    /// （同 <see cref="LayerEffectRenderer.ClearCacheRegionLocked"/>；選取什麼形狀都有，所以照遮罩挖，不是清一塊方的）。
+    /// </summary>
+    private void FinishLiftLocked(RasterLayer layer)
+    {
+        if (Floating is not { } floating) return;
+        overlays.DropGhostLocked(layer); // 剛落地就又提起
+        if (layer.EffectsRendered)
+            MaskPainter.Paint(layer.FxCache.Surface, layer.Offset, floating.SourceSelection.Mask, floating.SourceBounds,
+                SKColors.White, SKBlendMode.DstOut);
+        layer.Invalidate(floating.AffectedBounds);
     }
 
     /// <summary>整層內容提起的尺寸上限（單邊）；超過就拒絕，避免配置荒謬大的中繼影像。</summary>
@@ -141,8 +154,8 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
         lock (Document.SyncRoot)
         {
             Floating = FloatingSelection.Lift(layer, mask, wholeContent: true);
+            FinishLiftLocked(layer);
         }
-        if (Floating != null) layer.Invalidate(Floating.AffectedBounds);
         return Floating;
     }
 
@@ -205,7 +218,9 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
         IHistoryEntry? pixelEntry;
         lock (Document.SyncRoot)
         {
-            Floating = null; // 跟像素落地同一把鎖：分兩次的話，中間那一幀兩邊都沒有它（閃一下）
+            // 收掉、落地、標髒都在同一把鎖：分兩次的話，中間那一幀兩邊都沒有它（閃一下）
+            Floating = null;
+            overlays.LeaveGhostLocked(floating, layer, targetRect, overlaid);
 
             // 落地後這層的像素「就是」浮動內容（貼到空圖層、或整層內容縮放）且縮小過：
             // 原始那份留成原始高清來源，快速模式輸出時從它重畫而不是拿縮過的放大
@@ -243,7 +258,7 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
             }
             else if (keepSource)
             {
-                // 走覆疊時，下面的殘影（_leaveGhost）也會接手 floating.Pixels、幾幀後退役釋放 ——
+                // 留了殘影的話 floating.Pixels 是它的、幾幀後退役釋放 ——
                 // 兩邊拿同一張的話，圖層掛著的來源就跟著被釋放，之後任何讀它的操作都是 AccessViolation
                 // （2026-12-18 按 Delete、12-19 拉彎曲變形兩次閃退）。像素共用，影像各拿各的。
                 var src = floating.SourceBounds;
@@ -257,6 +272,7 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
             }
             if (pixelEntry != null && (sourceBefore != null || sourceAfter != null))
                 pixelEntry = new PixelSourceSwapEntry(pixelEntry, layer, sourceBefore, sourceAfter);
+            layer.Invalidate(affected);
         }
 
         if (floating.IsWholeContent)
@@ -290,8 +306,6 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
             }
         }
 
-        layer.Invalidate(affected);
-        _leaveGhost(floating, targetRect, overlaid);
         Discard(floating);
     }
 
@@ -315,7 +329,7 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
         var layer = Document.FindLayer(floating.LayerId) as RasterLayer;
         lock (Document.SyncRoot)
         {
-            Floating = null; // 跟還原同一把鎖，理由同落地
+            Floating = null; // 跟還原、標髒同一把鎖，理由同落地
             if (layer != null && !floating.IsPasted)
             {
                 // 只放回真的被挖過的格：其餘的本來就是同一格，不必動也不必重傳
@@ -326,25 +340,15 @@ internal sealed partial class FloatingEditor(EditorSession session, Action<Float
                     source.Revision = layer.Surface.Revision; // 放回像素也算一次寫入，不對齊會被當成過期
                     layer.SetPixelSource(source);
                 }
-            }
-        }
-
-        if (layer != null)
-        {
-            if (floating.IsPasted)
-            {
-                // 圖層像素從頭到尾沒變過，只要讓浮動預覽從畫面上消失（用 Invalidate 會害它的效果整個重算）
-                layer.InvalidateComposite(floating.AffectedBounds);
-                DropPasteLayer(layer); // 貼到文字圖層時臨時插入的圖層一起收掉
-            }
-            else
-            {
-                // 像素回到原位；合成器追上前先用殘影頂著（貼上的內容是整個丟掉，不必）
-                var src = floating.SourceBounds;
-                _leaveGhost(floating, new SKRect(src.Left, src.Top, src.Right, src.Bottom), overlaid);
+                // 像素回到原位；畫面追上前先用殘影頂著（貼上的內容是整個丟掉，不必）
+                overlays.LeaveGhostLocked(floating, layer, floating.SourceBounds, overlaid);
                 layer.Invalidate(floating.AffectedBounds);
             }
+            // 貼上：圖層像素從頭到尾沒變過，只要讓浮動預覽從畫面上消失（用 Invalidate 會害它的效果整個重算）
+            else layer?.InvalidateComposite(floating.AffectedBounds);
         }
+
+        if (layer != null && floating.IsPasted) DropPasteLayer(layer); // 貼到文字圖層時臨時插入的圖層一起收掉
         // 貼上：原圖層根本沒被動過，只要清掉貼上時建立的選取框。
         // 整層內容：提起前本來就沒有選取，取消後也不該多出一個。
         ApplySelection(floating.IsPasted || floating.IsWholeContent ? null : floating.SourceSelection);

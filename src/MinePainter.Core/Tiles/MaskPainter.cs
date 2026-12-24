@@ -16,10 +16,13 @@ internal static class MaskPainter
     /// <param name="mask">null＝<paramref name="clip"/> 整塊都是滿的。</param>
     /// <param name="clip">只動這個範圍（doc 座標）。</param>
     /// <param name="blend">SrcOver＝塗上顏色、DstOut＝照覆蓋度擦掉。</param>
-    public static void Paint(RasterLayer layer, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend)
+    public static void Paint(RasterLayer layer, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend) =>
+        Paint(layer.Surface, layer.Offset, mask, clip, color, blend);
+
+    /// <summary>同上，直接給要蓋的表面與它在文件裡的位移（圖層的效果快取也是一張表面）。</summary>
+    public static void Paint(TileSurface surface, SKPointI offset, MaskSurface? mask, SKRectI clip, SKColor color, SKBlendMode blend)
     {
-        var offset = layer.Offset;
-        var touched = new HashSet<TileIndex>(); // 圖層的格；一格遮罩最多跨四格
+        var touched = new HashSet<TileIndex>(); // 表面的格；一格遮罩最多跨四格
         foreach (var area in mask == null ? [clip] : mask.Tiles.Keys.Select(idx => SKRectI.Intersect(idx.ToPixelRect(), clip)))
         {
             var inLayer = area;
@@ -36,7 +39,7 @@ internal static class MaskPainter
         }
 
         var cells = touched.ToArray();
-        CompositeWorkers.Run(cells.Length, i => PaintCell(layer.Surface, offset, mask, clip, color, blend, solid, cells[i]));
+        CompositeWorkers.Run(cells.Length, i => PaintCell(surface, offset, mask, clip, color, blend, solid, cells[i]));
         solid?.Release(); // 各格各握一份，這裡放掉自己那份
     }
 

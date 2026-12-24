@@ -114,7 +114,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         if (VisibleTiles() is { } tiles) _compositor.SetVisibleTiles(tiles); // 不看合成結果也要報：效果先算看得到的
         // 棋盤格、圖層，以及所有會跟圖層交接的覆疊；內容沒變的話只是把上一幀再貼一次
         _gpuRenderer.DrawFrame(canvas, _session, new SKSize((float)Bounds.Width, (float)Bounds.Height), _viewport,
-            _contentSerial, lease.GrContext, QualityFor(_viewport.Scale), DrawTiles,
+            _contentSerial, lease.GrContext, DrawTiles,
             lease.GrContext == null ? long.MaxValue : GpuLayerRenderer.UploadBudgetBytes);
 
         canvas.Save();

@@ -1,4 +1,5 @@
 ﻿using MinePainter.Core.Documents;
+using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
@@ -294,22 +295,32 @@ public class FloatingOverlayTests
     /// 畫面每幀在文件鎖裡看一眼「浮動內容＋圖層像素」。落地與取消要是把兩邊分開改，
     /// 中間那一幀就會兩邊都沒有它（閃一下）。
     /// </summary>
-    [Fact]
-    public void 落地與取消_鎖裡看到的永遠剛好一份()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 畫面拿的是套過效果的那一份：重算好之前裡面沒有它，靠殘影頂著
+    public void 落地與取消_鎖裡看到的永遠剛好一份(bool withEffect)
     {
         using var session = NewSession(out _);
         var doc = session.Document;
         var top = AddLayer(doc, "top", l => l.Surface.Fill(new SKRectI(10, 10, 60, 60), SKColors.Red));
         doc.ActiveLayer = top;
         session.Selection = RectMask(doc, new SKRectI(10, 10, 60, 60));
+        if (withEffect)
+        {
+            session.Compositor.StopRendering(); // 效果什麼時候算好由下面決定
+            session.LiveElementRendering = true;
+            lock (doc.SyncRoot) top.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+            LayerEffectRenderer.RenderAllNow(doc);
+        }
 
         int looks = 0, wrong = 0;
-        bool Has(int x, int y) => top.Surface.GetTileForRead(TileIndex.FromPixel(x, y))
+        bool Has(int x, int y) => top.DisplaySurface.GetTileForRead(TileIndex.FromPixel(x, y))
             ?.PixelSpan[((y & 255) * Tile.Size + (x & 255)) * 4 + 3] > 0;
         void Look()
         {
             looks++;
-            var copies = (session.Floating != null ? 1 : 0) + (Has(30, 30) ? 1 : 0) + (Has(330, 30) ? 1 : 0);
+            var above = session.Floating != null || (session.Ghost != null && top.EffectsRendered && !top.FxCache.UpToDate);
+            var copies = (above ? 1 : 0) + (Has(30, 30) ? 1 : 0) + (Has(330, 30) ? 1 : 0);
             if (copies != 1) wrong++;
         }
 
@@ -338,6 +349,7 @@ public class FloatingOverlayTests
                     var floating = session.LiftSelection()!;
                     var rect = floating.TargetRect;
                     floating.TargetRect = SKRect.Create(rect.Left + shift, rect.Top, rect.Width, rect.Height);
+                    if (withEffect) LayerEffectRenderer.RenderAllNow(doc);
                     if (commit) session.CommitFloating();
                     else session.CancelFloating();
                 }
@@ -350,6 +362,31 @@ public class FloatingOverlayTests
         }
 
         Assert.Equal(0, wrong);
+    }
+
+    [Fact]
+    public void 剛落地就刪掉圖層_殘影不會一直留著()
+    {
+        using var session = NewSession(out _);
+        session.Compositor.StopRendering();
+        session.LiveElementRendering = true;
+        var doc = session.Document;
+        var top = AddLayer(doc, "top", l =>
+        {
+            l.Surface.Fill(new SKRectI(10, 10, 60, 60), SKColors.Red);
+            l.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+        });
+        LayerEffectRenderer.RenderAllNow(doc);
+        doc.ActiveLayer = top;
+        session.Selection = RectMask(doc, new SKRectI(10, 10, 60, 60));
+        session.LiftSelection()!.TargetRect = SKRect.Create(310, 10, 50, 50);
+        session.CommitFloating();
+        session.CollectOverlayGhost();
+        Assert.NotNull(session.Ghost); // 效果還沒算好，得繼續頂著
+
+        lock (doc.SyncRoot) doc.Root.Remove(top); // 再也沒有人會算它的效果
+        session.CollectOverlayGhost();
+        Assert.Null(session.Ghost); // 留著的話，畫面會一直滿速重畫
     }
 
     /// <summary>畫面執行緒放掉文件鎖之後才畫：浮動內容收掉的那一刻，它手上可能正拿著那張影像。</summary>
