@@ -131,7 +131,7 @@ public partial class MainWindow
         if (previous != null && !ReferenceEquals(previous, tab))
         {
             previous.Document.Session.Compositor.Suspend();
-            TilePool.Shared.Trim(64); // 剛還回來一大批，留一點週轉就好
+            _ = Task.Run(() => TilePool.Shared.Trim(64)); // 剛還回來一大批，留一點週轉就好
         }
     }
 
@@ -197,8 +197,13 @@ public partial class MainWindow
             UpdateTabVisuals();
         }
 
-        tab.Document.Dispose(); // 畫布已切走，這裡才是唯一的釋放點；訂閱由它自己解
-        TilePool.Shared.Trim(64); // 整份文件的 tile 剛還回池子，別讓它留著
+        // 畫布已切走，這裡才是唯一的釋放點；訂閱由它自己解。要等合成與效果的執行緒停下來、
+        // 再把整份文件的記憶體還給系統，介面不必陪著等
+        _ = Task.Run(() =>
+        {
+            tab.Document.Dispose();
+            TilePool.Shared.Trim(64); // 整份文件的 tile 剛還回池子，別讓它留著
+        });
         return true;
     }
 

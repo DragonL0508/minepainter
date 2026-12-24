@@ -84,4 +84,37 @@ public class BackgroundJobInputTests
         panel.SetSession(null);
         window.Close();
     }
+
+    /// <summary>每做一步就整份重建的話，做了幾百步之後每畫一筆都會頓一下。</summary>
+    [AvaloniaFact]
+    public void 歷史面板多一步或退一步_其他列不重建()
+    {
+        using var session = NewSession(out _);
+        var panel = new HistoryPanelContent();
+        panel.SetSession(session);
+        var list = (ListBox)panel.Content!;
+        ListBoxItem[] Rows() => list.Items.Cast<ListBoxItem>().ToArray();
+        var before = Rows();
+
+        SelectionCommands.SetSelection(session, null, "後一步");
+        Dispatcher.UIThread.RunJobs();
+        var after = Rows();
+        Assert.Equal(["◆ 起點", "前一步", "後一步"], after.Select(row => row.Content));
+        Assert.Equal(before, after[..2]);
+        Assert.Equal(2, list.SelectedIndex);
+
+        session.Undo();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(after, Rows());
+        Assert.Equal(1, list.SelectedIndex);
+        Assert.Same(AppTheme.TextMutedBrush, after[2].Foreground); // 可以重做的是灰的
+        Assert.NotSame(AppTheme.TextMutedBrush, after[1].Foreground);
+
+        SelectionCommands.SetSelection(session, null, "換一條路"); // 灰的那一列換成新的一步
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(["◆ 起點", "前一步", "換一條路"], Rows().Select(row => row.Content));
+        Assert.NotSame(AppTheme.TextMutedBrush, after[2].Foreground);
+        panel.SetSession(null);
+        Assert.Empty(list.Items);
+    }
 }
