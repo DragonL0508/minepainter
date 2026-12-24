@@ -121,6 +121,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **背景作業期間擋輸入看 `ProgressDialog.IsRunning`**：進度視窗 150ms 後才出來，這段空檔鍵盤、畫布按下、指令、存檔都要先看它；出來之後也只擋主視窗，會改文件的浮動面板（歷史記錄）自己也要看。守門：`BackgroundJobInputTests`。
 - **開檔與匯入的讀檔、解碼一律在背景**（`MainWindow.OpenFile`），介面執行緒只掛上做好的結果；開檔排隊一次一個，期間關分頁也要擋（同樣看 `ProgressDialog.IsRunning`）。匯入圖層拆成 `ImageCommands.BuildImageLayer`（背景）與 `AttachImageLayer`（一步 undo）。守門：`ImageCommandTests`。
 - **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。存的時候使用者正在畫：`MppFormat.Save(background: true)` 只借四分之一的核心，也不合成縮圖。
+- **關主視窗前的詢問收在 `Views/ClosingFlow`**：漏問一份，那份會連同它的自動備份一起消失。拿到 `_openGate`（開到一半、復原到一半的都掛好了）才開始問，關掉之前不還；每答一份就重新看還有誰沒存，不要先拍一份清單；「問過了」只在呼叫 `Close()` 的那一下算數，被子視窗擋下來就重新問。守門：`ClosingFlowTests`。
 - **使用者設定都在 `Services/AppSettings`**，改完 `Save()`；不要各自存檔。
 - **回饋用 toast（`Toasts.Show`）**，不用 MessageBox；會擋住流程的才開對話框。
 - **快速模式要「能做就做」**：使用者在代理畫布上的每個操作，輸出時都應該拿到原始解析度的結果（見鐵律 5）；做不到的操作要在 UI 上講清楚（`WarnIfPixelToolInFastMode`）。

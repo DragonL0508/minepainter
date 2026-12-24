@@ -140,12 +140,11 @@ public partial class MainWindow
     /// 自我修復（每 500ms 與主視窗取得焦點時）：開關亮著的面板就必須看得到。
     /// 面板會不見的路徑不只一條（退場動畫中途又被 Show、被框架連帶關掉、位置跑到所有螢幕之外…），
     /// 與其逐一追，不如以開關為真相來源定期對齊 —— 使用者不該需要「點兩下」才把面板叫回來。
+    /// 關閉前還在問要不要存檔時先暫停：那時把面板重建回來會搶走對話框的焦點。
     /// </summary>
-    private bool _closingPrompt;
-
     private void EnsurePanelsVisible()
     {
-        if (!_panelsPlaced || !IsVisible || _closingPrompt || _forceClose ||
+        if (!_panelsPlaced || !IsVisible || _closing.Asking ||
             WindowState == WindowState.Minimized)
         {
             return;

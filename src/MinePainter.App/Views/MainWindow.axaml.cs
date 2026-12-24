@@ -43,7 +43,7 @@ public partial class MainWindow : Window
     private bool _panelsPlaced;
 
     private string _currentToolKey = "brush";
-    private bool _forceClose;
+    private readonly ClosingFlow<DocumentTabView> _closing;
 
     public MainWindow() : this(null)
     {
@@ -78,6 +78,9 @@ public partial class MainWindow : Window
         BuildShortcutActions();
         BuildTabStrip();
         InitRecovery();
+        _closing = new ClosingFlow<DocumentTabView>(this, _openGate, () => _tabs.Where(t => t.Document.HasUnsavedChanges()),
+            AskToSaveAsync, () => _backupTask, RecreateFloatingPanels);
+        Closing += _closing.OnClosing;
         BuildEffectMenus();
         SyncMenuGestures();
         Services.ShortcutMap.Changed += SyncMenuGestures; // 重新綁定後選單顯示跟著換

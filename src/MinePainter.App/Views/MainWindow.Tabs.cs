@@ -163,13 +163,7 @@ public partial class MainWindow
         if (ProgressDialog.IsRunning) return false; // 背景作業可能正在讀寫這份文件，不能這時候釋放
         // 打到一半的字先落地：不然編輯框會留在下一個分頁的畫布上，字也沒了（中鍵關分頁）
         if (ReferenceEquals(tab, _activeTab)) CommitCanvasTextEdit();
-        if (tab.Document.HasUnsavedChanges())
-        {
-            ActivateTab(tab); // 讓使用者看見要存的是哪一份
-            var choice = await ShowUnsavedDialog(tab.Document.Name);
-            if (choice == UnsavedChoice.Cancel) return false;
-            if (choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab)) return false;
-        }
+        if (tab.Document.HasUnsavedChanges() && await AskToSaveAsync(tab) == UnsavedChoice.Cancel) return false;
 
         var index = _tabs.IndexOf(tab);
         if (index < 0) return true; // 已被關掉（連點）

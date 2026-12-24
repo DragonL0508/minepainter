@@ -78,7 +78,11 @@ public partial class MainWindow
     /// </summary>
     private async Task<bool> SaveAsync(bool saveAs, DocumentTabView? tab = null)
     {
-        if (ProgressDialog.IsRunning) return false; // 上一個存檔／背景作業還沒完
+        if (ProgressDialog.IsRunning)
+        {
+            Toasts.Show("背景作業還沒做完，等它結束再存"); // 不講的話，關閉時選了「儲存」看起來像沒反應
+            return false;
+        }
         // 以分頁為單位：背景存檔期間就算切到別的分頁，寫檔與旗標更新仍作用在原本那份
         tab ??= _activeTab;
         if (tab == null) return false;
@@ -342,72 +346,35 @@ public partial class MainWindow
 
     private void OnExitClicked(object? sender, RoutedEventArgs e) => Close();
 
-    // 未存檔提示
-    protected override async void OnClosing(WindowClosingEventArgs e)
+    /// <summary>沒存的文件由 <see cref="ClosingFlow{T}"/>（掛在 Closing 上）先擋下來問；沒被擋的這一次才是真的要關。</summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
-        if (_forceClose || _tabs.All(t => !t.Document.HasUnsavedChanges()))
-        {
-            if (!_backupTask.IsCompleted)
-            {
-                // 備份寫到一半：等它寫完再關，不然關閉後才落地的備份下次啟動會被當成當機復原
-                e.Cancel = true;
-                await _backupTask;
-                Close();
-                return;
-            }
-            _backupTimer?.Stop();
-            foreach (var tab in _tabs) DropBackup(tab); // 正常關閉：存或不存都問過了
-            // 先掛上關閉旗標：子視窗的退場動畫會 Cancel 掉一次 Closing，
-            // 那會連帶中止整個關閉流程（症狀＝要按兩次才關得掉）。
-            Controls.WindowAnimator.IsShuttingDown = true;
-            SavePanelLayout(withWindowState: true); // 面板還在才問得到位置
-            foreach (var (panel, _) in PanelPairs()) panel.AllowClose();
-            foreach (var owned in OwnedWindows.ToList()) owned.Close(); // 圖層屬性等臨時視窗
-            if (_pendingUpdaterScript is { } script)
-            {
-                // 更新：程式結束後由 updater 覆蓋 exe 並重啟
-                try { Services.UpdateService.Launch(script); }
-                catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"updater launch failed: {ex.Message}"); }
-                _pendingUpdaterScript = null;
-            }
-            return;
-        }
+        if (e.Cancel) return;
 
-        // 逐一問每個未儲存的分頁（先切過去讓使用者看見在問哪份）；任何一步取消就中止關閉。
-        // 期間框架已經把浮窗真的關掉了 —— 自我修復（EnsurePanelsVisible）要先暫停，
-        // 不然它會在對話框還開著時就把面板重建回來、搶走焦點。
-        e.Cancel = true;
-        _closingPrompt = true;
-        try
+        _backupTimer?.Stop();
+        foreach (var tab in _tabs) DropBackup(tab); // 正常關閉：存或不存都問過了
+        // 先掛上關閉旗標：子視窗的退場動畫會 Cancel 掉一次 Closing，
+        // 那會連帶中止整個關閉流程（症狀＝要按兩次才關得掉）。
+        Controls.WindowAnimator.IsShuttingDown = true;
+        SavePanelLayout(withWindowState: true); // 面板還在才問得到位置
+        foreach (var (panel, _) in PanelPairs()) panel.AllowClose();
+        foreach (var owned in OwnedWindows.ToList()) owned.Close(); // 圖層屬性等臨時視窗
+        if (_pendingUpdaterScript is { } script)
         {
-            foreach (var tab in _tabs.Where(t => t.Document.HasUnsavedChanges()).ToList())
-            {
-                ActivateTab(tab);
-                var choice = await ShowUnsavedDialog(tab.Document.Name);
-                if (choice == UnsavedChoice.Cancel ||
-                    (choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab)))
-                {
-                    _closingPrompt = false;
-                    RecreateFloatingPanels(); // 取消關閉：把框架已經關掉的浮窗接回來
-                    return;
-                }
-                // Discard：略過這份，繼續問下一份
-            }
+            // 更新：程式結束後由 updater 覆蓋 exe 並重啟
+            try { Services.UpdateService.Launch(script); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"updater launch failed: {ex.Message}"); }
+            _pendingUpdaterScript = null;
         }
-        finally
-        {
-            _closingPrompt = false;
-        }
-        _forceClose = true;
-        Close();
     }
 
-    private enum UnsavedChoice
+    /// <summary>切到那份文件問要不要存，要存就存好。沒存成（失敗、選檔名時取消）也算取消，不能接著關掉。</summary>
+    private async Task<UnsavedChoice> AskToSaveAsync(DocumentTabView tab)
     {
-        Save,
-        Discard,
-        Cancel,
+        ActivateTab(tab); // 讓使用者看見要存的是哪一份
+        var choice = await ShowUnsavedDialog(tab.Document.Name);
+        return choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab) ? UnsavedChoice.Cancel : choice;
     }
 
     private async Task<UnsavedChoice> ShowUnsavedDialog(string? docName = null)
