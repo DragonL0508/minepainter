@@ -17,7 +17,7 @@ public sealed unsafe partial class GpuLayerRenderer
 {
     private const int TileShift = 8; // Tile.Size ＝ 1 << 8
 
-    /// <summary>縮小檢視要不要走 LOD（設定選單可關；關掉＝一律逐格畫全解析度）。</summary>
+    /// <summary>縮小檢視要不要走 LOD（設定選單可關；關掉＝照原寸逐格畫，貼圖裝不進預算時才改用粗的）。</summary>
     public static bool LodEnabled { get; set; } = true;
 
     /// <summary>LOD 最粗的一階：一張貼圖涵蓋 8×8 格（2048×2048 文件像素），再粗就沒有現成的縮小版可以拼了。</summary>
@@ -176,7 +176,7 @@ public sealed unsafe partial class GpuLayerRenderer
                 }
             }
             var fits = _working.Count * (long)Tile.BytesPerTile <= ImageCacheBudgetBytes;
-            if (fits || level == MaxLodLevel || !LodEnabled) return;
+            if (fits || level == MaxLodLevel) return;
         }
     }
 
