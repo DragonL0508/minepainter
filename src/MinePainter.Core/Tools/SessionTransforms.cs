@@ -213,15 +213,17 @@ internal sealed class SessionTransforms(EditorSession session)
         // 不先結束手勢的話 BuildCommit 什麼都蓋不回去，記下來的那一步等於「清空圖層」
         if (t.GestureActive) t.EndGesture();
         t.FinishStamp(); // 先換進圖層再放掉 session：反過來的話，等它算完的那段時間畫面會露出變形前的樣子
-        Transform = null;
 
         if (t.IsIdentity)
         {
+            Transform = null;
             t.RestoreOriginal(); // 蓋章期間的 Low/High 重取樣通通不留下 —— 逐位元回到原狀
         }
         else
         {
+            // 最後這一章也可能算不出來（記憶體不夠）：成功了才放掉 session，不然丟出例外時變形就跟著不見
             var entry = t.BuildCommit(t.IsGroup ? "變形群組" : "變形圖層");
+            Transform = null;
             var sourcesBefore = t.SourcesBeforeCommit();
             // 把原始高清掛回各圖層：之後對同一目標再變形就從它重取樣（存檔也存這一份）
             t.PublishPixelSources();

@@ -294,6 +294,59 @@ public class DeferredStampTests
     }
 
     [Fact]
+    public void 上面蓋著3D_LUT時_拖曳中內容照樣跟著走()
+    {
+        // 這種文件由合成器畫，合成器每改一次就冷卻 120 ms：逐步蓋章的話拖曳中畫面完全不動、停手才跳過去
+        var expected = Immediate(0.6f, 0f);
+        var (session, layer) = NewSession();
+        using (session)
+        {
+            lock (session.Document.SyncRoot)
+            {
+                session.Document.Root.Add(new AdjustmentLayer(new LutAdjustment()));
+                session.Document.ActiveLayer = layer;
+            }
+            var t = Drag(session, 0.6f, 0f);
+            Assert.NotNull(t.Overlay);
+            t.EndGesture(session.DeferStamping);
+            AssertSame(expected, Pixels(session, layer), "放開那一刻");
+        }
+    }
+
+    [Fact]
+    public void 放大到算不出來_講一聲而且變形還在手上()
+    {
+        var expected = Immediate(0.6f, 0f);
+        var (session, layer) = NewSession();
+        using (session)
+        {
+            var before = Pixels(session, layer);
+            var notices = new List<string>();
+            session.Notified += notices.Add;
+
+            var t = Drag(session, 60_000f, 0f);
+            t.EndGesture(session.DeferStamping);
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                session.CollectOverlayGhost(); // 介面每幀都在呼叫：這裡不能丟例外
+                return notices.Count > 0;
+            }, TimeSpan.FromSeconds(20)), "算不出來卻沒有講，畫面看起來像是成功了");
+            Assert.NotNull(t.Overlay);
+
+            // 硬要落地也不能把變形弄丟：以前按兩次 Enter，變形就不見、也沒有步驟可以復原
+            for (var i = 0; i < 2; i++) Assert.Throws<InsufficientMemoryException>(session.CommitTransform);
+            Assert.Same(t, session.Transform);
+            AssertSame(before, Pixels(session, layer), "算不出來時不該動到圖層");
+
+            Drag(session, 0.6f, 0f).EndGesture(session.DeferStamping); // 改小一點就好
+            session.CommitTransform();
+            AssertSame(expected, Pixels(session, layer), "改小之後");
+            Assert.True(session.Undo());
+            AssertSame(before, Pixels(session, layer), "復原");
+        }
+    }
+
+    [Fact]
     public void 變形開著就換工具_先落地才換()
     {
         // 切分頁時換工具也走這裡：以前漏掉，之後畫的筆畫在存檔時會被變形的原圖蓋掉

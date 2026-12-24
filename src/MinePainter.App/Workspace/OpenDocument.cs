@@ -50,7 +50,14 @@ internal sealed class OpenDocument : IDisposable
     /// </summary>
     public bool HasUnsavedChanges()
     {
-        Session.CommitPendingEdits();
+        try
+        {
+            Session.CommitPendingEdits();
+        }
+        catch (Exception)
+        {
+            return true; // 落不了地（記憶體不夠）＝還有東西沒存。丟出去的話，視窗會連問都不問就關掉
+        }
         return IsDirty;
     }
 

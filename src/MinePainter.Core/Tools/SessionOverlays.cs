@@ -35,7 +35,8 @@ internal sealed class SessionOverlays(EditorSession session)
     /// <summary>UI thread 每幀呼叫：合成器追上了就把殘影／圖層覆疊收掉。</summary>
     public void CollectOverlayGhost()
     {
-        Transform?.LandFinishedStamp();
+        if (Transform?.LandFinishedStamp() is { } failed)
+            session.Notify($"變形算不出來：{failed.Message}。縮小一點，或按 Esc 取消");
         // 沒東西可收就不碰鎖：這裡每幀都跑，合成器一批算幾十毫秒，跟它搶就是每幀掉一格
         if (_ghost == null && _layerOverlay == null && Transform?.Overlay == null) return;
         lock (Document.SyncRoot) CollectOverlayGhostLocked();

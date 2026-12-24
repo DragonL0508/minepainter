@@ -49,10 +49,13 @@ public sealed partial class TransformSession
             var bounds = SKRectI.Empty;
             if (item.Pixels != null)
             {
-                bounds = SKRectI.Ceiling(_warp != null
-                    ? _warp.Bounds // 曲面落在控制點凸包內
-                    : pm.MapRect(new SKRect(
-                        item.SrcBounds.Left, item.SrcBounds.Top, item.SrcBounds.Right, item.SrcBounds.Bottom)));
+                SKRect source = item.SrcBounds;
+                bounds = SKRectI.Ceiling(
+                    _warp != null ? _warp.Bounds // 曲面落在控制點凸包內
+                    // 縮小過又去背（清掉四周）的圖層，框只貼著剩下的內容，來源卻還是整張原圖：
+                    // 框外透明的部分一拉斜就跨過消失線，映射出來是十幾億格。內容一定在框內，算框就好
+                    : _quad != null && !QuadGeometry.IsFarFromHorizon(pm, source) ? QuadGeometry.Bounds(_quad)
+                    : pm.MapRect(source));
                 bounds.Inflate(2, 2); // 重取樣的邊緣餘裕
             }
             areas[i] = new StampArea(item, pm, bounds,
@@ -167,10 +170,10 @@ public sealed partial class TransformSession
             Apply(preview: false);
             return;
         }
-        _gestureOverlay = false;
 
         if (IsIdentity)
         {
+            _gestureOverlay = false;
             HandOver(() =>
             {
                 _elementPreviews.Unfreeze();
@@ -185,18 +188,28 @@ public sealed partial class TransformSession
         {
             var cancel = new CancellationTokenSource();
             _pending = new PendingStamp(plan, Task.Run(() => RenderStamp(plan, cancel.Token), cancel.Token), cancel);
+            _gestureOverlay = false;
             return;
         }
-        LandGesture(plan, RenderStamp(plan, default));
+        // 算不出來（放大到記憶體不夠）就在這裡丟出去，手勢還留著：覆疊照樣跟著走、Esc 有效、下次落地再算一次
+        var stamps = RenderStamp(plan, default);
+        _gestureOverlay = false;
+        LandGesture(plan, stamps);
     }
 
-    /// <summary>
-    /// 每幀：背景那一章算好了就換進圖層。算壞的留在原處 ——
-    /// 在幀回呼裡丟例外會讓畫布從此不再更新，等使用者下一個動作走到 <see cref="FinishStamp"/> 才丟。
-    /// </summary>
-    internal void LandFinishedStamp()
+    /// <summary>每幀：背景那一章算好了就換進圖層。算不出來回傳原因（不在幀回呼裡丟例外），變形留在使用者手上。</summary>
+    internal Exception? LandFinishedStamp()
     {
-        if (_pending is { Work.IsCompletedSuccessfully: true }) FinishStamp();
+        if (_pending is not { Work.IsCompleted: true }) return null;
+        try
+        {
+            FinishStamp();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.GetBaseException();
+        }
     }
 
     /// <summary>
@@ -207,7 +220,17 @@ public sealed partial class TransformSession
     {
         if (_pending is not { } pending) return;
         _pending = null;
-        LandGesture(pending.Plan, pending.Work.GetAwaiter().GetResult());
+        TileStamp?[] stamps;
+        try
+        {
+            stamps = pending.Work.GetAwaiter().GetResult();
+        }
+        catch
+        {
+            _gestureOverlay = true; // 當作還沒放開（見 EndGesture）：先當成放開的話，變形會跟著這個例外一起不見
+            throw;
+        }
+        LandGesture(pending.Plan, stamps);
     }
 
     /// <summary>背景那一章不要了：等它停手才返回，之後才能釋放原始像素。</summary>
@@ -241,7 +264,7 @@ public sealed partial class TransformSession
             lock (_doc.SyncRoot)
             {
                 foreach (var node in NodesWithEffects())
-                    if (!node.FxCache.UpToDate) node.FxCache.Rendered = false;
+                    if (IsOverlaid(node) && !node.FxCache.UpToDate) node.FxCache.Rendered = false;
             }
             return;
         }
@@ -256,4 +279,15 @@ public sealed partial class TransformSession
         }
         PublishOverlay(handingOver: true, elementHandover);
     }
+
+    /// <summary>
+    /// 這個節點現在的樣子由覆疊代表。透視／彎曲中的文字拍不成快照，沒有東西頂著：
+    /// 它的舊效果要留到新的算好，不然放開的瞬間外框會整個消失一下。
+    /// </summary>
+    private bool IsOverlaid(LayerNode node) => _overlay is { } overlay && node switch
+    {
+        RasterLayer raster => overlay.ItemOf(raster) != null,
+        GroupLayer group => overlay.IsInside(group),
+        _ => false,
+    };
 }

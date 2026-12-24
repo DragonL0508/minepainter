@@ -1,5 +1,7 @@
+using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using MinePainter.Core.Vectors;
@@ -135,6 +137,51 @@ public class QuadTransformTests
         session.Undo();
         Assert.Equal(0, LayerPx(layer, 395, 395).Alpha);
         Assert.Equal(255, LayerPx(layer, 299, 299).Alpha);
+    }
+
+    [Fact]
+    public void 縮小過又清掉四周的圖層_透視拉斜不會算到消失線外()
+    {
+        // 框只貼著剩下的內容，留著的來源卻是整張原圖：框外透明的部分跨過消失線，映射出來是十幾億格，機器直接卡死
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(960, 540, SKColors.Transparent));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot) layer.Surface.Fill(new SKRectI(0, 0, 960, 540), SKColors.Red);
+        session.ActiveTool = session.Move;
+        session.BeginTransform()!.TargetRect = SKRect.Create(0, 0, 950, 535);
+        session.CommitTransform();
+
+        using var around = new SKPath { FillType = SKPathFillType.EvenOdd };
+        around.AddRect(new SKRect(0, 0, 960, 540));
+        around.AddRect(new SKRect(330, 20, 630, 520));
+        session.ApplySelection(SelectionMask.FromPath(around, doc.Bounds));
+        EditCommands.EraseSelection(session);
+        session.Selection = null;
+        Assert.NotNull(layer.ValidPixelSource); // 沒有來源的話這個測試就沒測到東西
+
+        var t = session.BeginTransform()!;
+        Assert.True(t.EnterQuadMode());
+        Assert.True(t.SetQuad(QuadGeometry.PerspectiveDrag(t.Quad!, 1, new SKPoint(0, 125))));
+        Assert.False(QuadGeometry.IsFarFromHorizon(t.Matrix, new SKRect(0, 0, 960, 540)));
+        session.CommitTransform();
+
+        Assert.InRange(layer.Surface.TileCount, 1, 12);
+        Assert.Equal(255, LayerPx(layer, 400, 270).Alpha); // 內容還在
+        Assert.Equal(0, LayerPx(layer, 620, 60).Alpha);    // 右上角拉下來了
+
+        var path = Path.Combine(Path.GetTempPath(), $"minepainter-{Guid.NewGuid():N}.mpp");
+        try
+        {
+            MppFormat.Save(doc, path);
+            using var reopened = MppFormat.Load(path);
+            var again = reopened.Descendants().OfType<RasterLayer>().Single();
+            Assert.Equal(255, LayerPx(again, 400, 270).Alpha);
+            Assert.Equal(0, LayerPx(again, 620, 60).Alpha);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

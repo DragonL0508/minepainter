@@ -188,6 +188,23 @@ public static class QuadGeometry
         return SKMatrix.Concat(SquareToQuad(b), fromA);
     }
 
+    /// <summary>
+    /// 這個矩形整塊映射過去都離消失線夠遠（最遠的角縮放不到最近的 10 倍）；沒有透視的一律成立。
+    /// 不成立時 <c>MapRect</c> 給的外框不能用：逼近消失線的那一角會跑到天文數字去。
+    /// </summary>
+    public static bool IsFarFromHorizon(SKMatrix m, SKRect rect)
+    {
+        float min = float.MaxValue, max = float.MinValue;
+        foreach (var p in Corners(rect))
+        {
+            var w = m.Persp0 * p.X + m.Persp1 * p.Y + m.Persp2;
+            min = Math.Min(min, w);
+            max = Math.Max(max, w);
+        }
+        if (max < 0) (min, max) = (-max, -min); // 整個矩陣差一個負號，是同一個映射
+        return min > 0.1f * max;
+    }
+
     /// <summary>矩形 → 四邊形。</summary>
     public static SKMatrix RectToQuad(SKRect src, ReadOnlySpan<SKPoint> quad) => QuadToQuad(Corners(src), quad);
 

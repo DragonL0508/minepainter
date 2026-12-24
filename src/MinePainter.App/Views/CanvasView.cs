@@ -298,6 +298,19 @@ public sealed class CanvasView : Control
         void Frame(TimeSpan now)
         {
             if (!_animationRunning) return;
+            try
+            {
+                Step(now);
+            }
+            finally
+            {
+                // 出錯的那一幀也要預約下一幀：沒人預約，全視窗共用的這張畫布就從此停在舊畫面
+                TopLevel.GetTopLevel(this)?.RequestAnimationFrame(Frame);
+            }
+        }
+
+        void Step(TimeSpan now)
+        {
             // 幀間隔（掉幀／切到背景時夾住上限，免得一幀滑過頭）
             var dt = _lastFrameTime == TimeSpan.Zero
                 ? 1 / 60.0
@@ -320,7 +333,6 @@ public sealed class CanvasView : Control
                 _lastDrawMs = nowMs;
                 InvalidateVisual();
             }
-            TopLevel.GetTopLevel(this)?.RequestAnimationFrame(Frame);
         }
 
         TopLevel.GetTopLevel(this)?.RequestAnimationFrame(Frame);

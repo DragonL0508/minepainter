@@ -14,6 +14,11 @@ namespace MinePainter.Core.Tiles;
 /// </summary>
 internal sealed class TileStamp : IDisposable
 {
+    /// <summary>一次最多幾格（26 萬像素見方）。再大只會是手滑，光是登記格子的陣列就能把記憶體吃光。</summary>
+    private const long MaxCells = 1 << 20;
+
+    private const string TooLarge = "記憶體不夠算這麼大的圖";
+
     private readonly TileIndex _first;
     private readonly int _columns;
     private readonly int _rows;
@@ -25,6 +30,7 @@ internal sealed class TileStamp : IDisposable
         var last = TileIndex.FromPixel(rect.Right - 1, rect.Bottom - 1);
         _columns = last.X - _first.X + 1;
         _rows = last.Y - _first.Y + 1;
+        if ((long)_columns * _rows > MaxCells) throw new InsufficientMemoryException(TooLarge);
         _tiles = new Tile?[_columns * _rows];
     }
 
@@ -56,10 +62,16 @@ internal sealed class TileStamp : IDisposable
                 CancellationToken = cancel,
                 MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2),
             };
-            Parallel.For(0, stamp._tiles.Length, options, cell =>
+            // 真的有東西的格子才佔記憶體。裝不下就停手：硬做的話整台電腦會一起慢到不能用，最後多半還是失敗
+            var budget = AI.SystemMemory.SafeRequestBytes / Tile.BytesPerTile;
+            long kept = 0;
+            Parallel.For(0, stamp._tiles.Length, options, (cell, loop) =>
             {
-                if (cell != center) stamp.RenderCell(cell, draw, under);
+                if (cell == center) return;
+                stamp.RenderCell(cell, draw, under);
+                if (stamp._tiles[cell] != null && Interlocked.Increment(ref kept) > budget) loop.Stop();
             });
+            if (kept > budget) throw new InsufficientMemoryException(TooLarge);
             return stamp;
         }
         catch

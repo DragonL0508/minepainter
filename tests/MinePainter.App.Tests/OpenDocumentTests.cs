@@ -51,6 +51,21 @@ public class OpenDocumentTests
         Assert.True(doc.HasUnsavedChanges(), "變形還沒按 Enter 就關檔，會不問就丟掉");
     }
 
+    private sealed class BrokenEdit : MinePainter.Core.Tools.IPendingEdit
+    {
+        public bool IsActive => true;
+        public void Commit() => throw new InsufficientMemoryException("落不了地");
+    }
+
+    [Fact]
+    public void 進行中的編輯落不了地_要當成沒存檔()
+    {
+        // 關視窗時才發現算不出來：例外丟出去的話，視窗會連問都不問就關掉，所有分頁沒存的都不見
+        using var doc = NewDocument();
+        doc.Session.RegisterPendingEdit(new BrokenEdit());
+        Assert.True(doc.HasUnsavedChanges());
+    }
+
     [Fact]
     public void 存檔成功後乾淨且記住路徑()
     {
