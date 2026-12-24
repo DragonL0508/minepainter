@@ -112,7 +112,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **選單子清單點開後滑鼠移出不自動關**；按鈕下拉用 `ClickSubmenuMenuFlyout`。
 - **圖層面板的拖曳手勢**：直接拖＝搬圖層；**按住 Alt 拖＝把那一層的效果複製到落點圖層（疊加），再加 Shift＝取代**（Alt 在這個 App 一律是「複製」，同畫布上的 Alt 拖曳複製）。來源永遠保留自己的效果，複本拿新的 `Id`（兩層之後各改各的）。Alt 按下時要把 PointerPressed 吃掉、不讓 `ListBox` 動到選取 —— 不然 Alt+Shift 會被當成連選，把落點那一列也拖進來而失效。落點框走 `DragOverlay` 上的覆疊 Border，**不要去改 `ListBoxItem.Background`** —— 那個屬性當時有 160ms 漸變（現已拿掉），掃過一串列會留下一整排還在褪色的殘影（2026-09-07 回報「一堆圖層都會變成紫色」）。拖曳中角標與落點框就是「放開會發生什麼」的唯一真相，判斷用畫面上最後顯示的狀態，不是放開滑鼠那一刻的按鍵。守門：`LayersPanelEffectDragTests`、`EffectCopyBetweenLayersTests`。
 - **文字精簡繁中**：選單、toast、對話框都是一句話講完，技術詞（PNG、GPU）保留原文。
-- **每個會改文件的入口先落地進行中的編輯**：選單走 `MainWindow.RunCommand`／`CommitPending`，圖層面板走 `LayersPanel.CommitPending`（做完才收的話，浮動內容落地時圖層已經不在了）。畫布上拖到一半的手勢在 undo／redo 前先 `EndActiveGesture`。守門：`LayersPanelPendingEditTests`。
+- **每個會改文件的入口先落地進行中的編輯**：選單走 `MainWindow.RunCommand`／`CommitPending`，圖層面板走 `LayersPanel.CommitPending`（做完才收的話，浮動內容落地時圖層已經不在了）。畫布上拖到一半的手勢在 undo／redo 前先 `EndActiveGesture`。離開移動工具的落地守在 `EditorSession.ActiveTool`（切回分頁時換工具也會走到，不能只看按了哪個按鈕）；關檔前問 `OpenDocument.HasUnsavedChanges()` 而不是 `IsDirty`（還沒落地的變形不在歷史裡）。守門：`LayersPanelPendingEditTests`、`DeferredStampTests`、`OpenDocumentTests`。
 - **背景作業期間擋輸入看 `ProgressDialog.IsRunning`**：進度視窗 150ms 後才出來，這段空檔鍵盤、畫布按下、指令、存檔都要先看它。
 - **自動備份在 `Services/Recovery`**（`MainWindow.Recovery`）：有變動的文件每三分鐘存一份到 `%AppData%\MinePainter\Recovery`，存檔、關分頁、正常關閉時刪掉；啟動時還在＝上次沒正常關閉，開回來並 `MarkUnsaved`。
 - **使用者設定都在 `Services/AppSettings`**，改完 `Save()`；不要各自存檔。
