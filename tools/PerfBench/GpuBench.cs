@@ -2,6 +2,7 @@ using System.Diagnostics;
 using MinePainter.App.Rendering;
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.Compositing;
+using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
@@ -176,10 +177,12 @@ internal static class GpuBench
         using var onGpu = new GpuLayerRenderer();
         var content = 0L;
 
+        var session = s;
+
         void Draw(GpuLayerRenderer renderer, SKSurface target, GRContext? context, double scale, long budget)
         {
             target.Canvas.Clear(SKColors.Transparent);
-            renderer.DrawFrame(target.Canvas, s, new SKSize(W, H), new ViewportTransform(scale, 13, 7), content, context,
+            renderer.DrawFrame(target.Canvas, session, new SKSize(W, H), new ViewportTransform(scale, 13, 7), content, context,
                 _ => throw new InvalidOperationException("Unexpected CPU fallback: " + renderer.LastError), budget);
         }
 
@@ -190,7 +193,9 @@ internal static class GpuBench
             do Draw(onGpu, screen, gpu.Context, scale, GpuLayerRenderer.UploadBudgetBytes / 6);
             while (onGpu.NeedsAnotherFrame && ++frames < 100);
             gpu.Finish();
-            using (var onCpu = new GpuLayerRenderer()) Draw(onCpu, memory, null, scale, long.MaxValue);
+            using (var onCpu = new GpuLayerRenderer())
+                do Draw(onCpu, memory, null, scale, long.MaxValue);
+                while (onCpu.NeedsAnotherFrame);
             using var a = Pixels(screen);
             using var b = Pixels(memory);
             var x = a.GetPixelSpan();
@@ -226,6 +231,22 @@ internal static class GpuBench
         s.Brush.OnPointerMove(At(300, 1200), s);
         Check("stroke continued 45%", 0.45);
         s.Brush.OnPointerUp(At(300, 1200), s);
+
+        // 剛換過效果、正式的還沒算好：畫面自己套的色彩濾鏡，和只蓋住一部分的代理（外面那一圈用反向裁切）
+        using var live = new EditorSession(ImageCodec.CreateBlankDocument(2000, 1400, SKColors.Transparent)) { LiveElementRendering = true };
+        session = live;
+        var layer = (RasterLayer)live.Document.ActiveLayer!;
+        using (var pixmap = photo.PeekPixels())
+            lock (live.Document.SyncRoot) layer.Surface.CopyFrom(pixmap, new SKPointI(210, 150));
+        layer.InvalidateAll();
+        live.Compositor.SetVisibleTiles(new SKRectI(0, 0, 3, 2), GpuLayerRenderer.LodLevelFor(0.45));
+        Check("before the effect 45%", 0.45);
+        using var preview = new LayerEffectPreview(live, layer,
+            LayerEffect.Create(new ObjectOutlineEffect { Width = 24, Color = SKColors.Gold }), isNew: true);
+        if (!SpinWait.SpinUntil(() => layer.FxCache.Proxy != null, 10_000)) throw new InvalidOperationException("No effect preview");
+        Check("outline preview 45%", 0.45);
+        preview.Preview(new AdjustmentEffect(new HueSaturationAdjustment(Hue: 70)), CancellationToken.None);
+        Check("colour preview 45%", 0.45);
 
         static SKBitmap Pixels(SKSurface surface)
         {

@@ -194,6 +194,7 @@ public sealed partial class LargeImagePerf
         Measure(s, $"{op}：確定", () => preview.Commit(at(changes + single)), Wait.Canvas);
 
         using var again = new LayerEffectPreview(s, layer, preview.Entry, isNew: false);
+        if (_record) GC.Collect(); // 上面那份正式結果留下的上百 MB 先收掉：要看的是拖曳自己會不會讓人頓一下
         using (var probe = new LockProbe(doc))
         {
             for (var i = 0; i < changes * 16 / StepIntervalMs; i++)
@@ -201,9 +202,10 @@ public sealed partial class LargeImagePerf
                 Step(i, again);
                 Thread.Sleep(_record ? StepIntervalMs : 0);
             }
+            Write($"{op}：拖曳期間最久頓多久", probe.Worst);
             again.Commit(at(0));
             WaitForEffects(s);
-            Write($"{op}：拖曳與確定期間等文件鎖最久", Ms(probe.Worst));
+            Write($"{op}：拖曳與確定期間最久頓多久", probe.Worst);
         }
 
         void Step(int step, LayerEffectPreview dialog)
@@ -268,7 +270,7 @@ public sealed partial class LargeImagePerf
 
         using var probe = new LockProbe(doc);
         Measure(s, "烙印「外框」", () => Must(LayerEffectCommands.Bake(s, layer), "沒有效果可以烙印"), Wait.Canvas);
-        Write("烙印「外框」：等文件鎖最久", Ms(probe.Worst));
+        Write("烙印「外框」：最久頓多久", probe.Worst);
     }
 
     /// <summary>畫面上看得到的，是不是就是現在這份參數（正式結果或預覽都算）。</summary>
@@ -292,35 +294,64 @@ public sealed partial class LargeImagePerf
         {
             Must(sw.ElapsedMilliseconds < CanvasTimeoutMs, "畫面一直跟不上參數");
             Frame(s);
-            Thread.SpinWait(2000); // 不用 Sleep(1)：一睡就是 15 ms，量不出 50 ms 以內的差別
+            Spin(0.05);
         }
         return sw.Elapsed.TotalMilliseconds;
     }
 
-    /// <summary>另一條執行緒一直試著拿文件鎖，記下最久等了多久：使用者這時候動滑鼠，就是頓這麼久。</summary>
+    /// <summary>
+    /// 原地轉一下。不能 Sleep：一睡就是 15 ms。也不用很長的 Thread.SpinWait：轉的時候 GC 停不住這條執行緒，
+    /// 量到的停頓會有一段是量測自己造成的。
+    /// </summary>
+    private static void Spin(double ms)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < ms) { }
+    }
+
+    /// <summary>
+    /// 另一條執行緒一直試著拿文件鎖，記下最久隔了多久才又拿到一次：使用者這時候動滑鼠，就是頓這麼久。
+    /// GC 把大家停住的時間也一起記：那不是誰握著鎖不放。
+    /// </summary>
     private sealed class LockProbe : IDisposable
     {
         private readonly Thread _thread;
+        private readonly (int All, int Full, TimeSpan Paused) _before = Collected();
         private volatile bool _stop;
-        private double _worst;
+        private volatile string _worst = Ms(0);
 
-        public double Worst => Volatile.Read(ref _worst);
+        public string Worst
+        {
+            get
+            {
+                var now = Collected();
+                return $"{_worst}；GC {now.All - _before.All} 次（第 2 代 {now.Full - _before.Full} 次）、" +
+                       $"合計 {Ms((now.Paused - _before.Paused).TotalMilliseconds)}";
+            }
+        }
 
         public LockProbe(Document doc)
         {
             _thread = new Thread(() =>
             {
+                var worst = 0.0;
                 while (!_stop)
                 {
+                    var paused = GC.GetTotalPauseDuration();
                     var asked = Stopwatch.GetTimestamp();
+                    Spin(0.5); // 也算在裡面：GC 多半是在這時候停住大家的
                     lock (doc.SyncRoot) { }
                     var waited = Stopwatch.GetElapsedTime(asked).TotalMilliseconds;
-                    if (waited > _worst) Volatile.Write(ref _worst, waited);
-                    Thread.SpinWait(20_000);
+                    if (waited <= worst) continue;
+                    worst = waited;
+                    _worst = $"{Ms(waited)}（其中 GC {Ms((GC.GetTotalPauseDuration() - paused).TotalMilliseconds)}）";
                 }
             }) { IsBackground = true, Priority = ThreadPriority.Highest }; // 要量的是鎖，不是自己排不到 CPU
             _thread.Start();
         }
+
+        private static (int All, int Full, TimeSpan Paused) Collected() =>
+            (GC.CollectionCount(0), GC.CollectionCount(2), GC.GetTotalPauseDuration());
 
         public void Dispose()
         {
