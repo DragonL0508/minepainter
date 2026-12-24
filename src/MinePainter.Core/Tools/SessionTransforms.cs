@@ -50,21 +50,36 @@ internal sealed class SessionTransforms(EditorSession session)
         CommitFloating();
         if (Document.ActiveLayer is not { } target) return null;
 
-        // 這些圖層還留著原始高清那份 → 從它續接（縮小落地後再拉大不糊，隔多久都一樣）
-        TransformSession? session = null;
-        if (BuildResumeFromLayers(target) is { } resume)
-            session = TransformSession.Resume(Document, target, resume);
-        if (session == null)
+        if (Open(target, out var reason) is not { } session)
         {
-            session = TransformSession.Begin(Document, target, out var reason);
-            if (session == null)
-            {
-                if (reason != null) Notify(reason);
-                return null;
-            }
+            if (reason != null) Notify(reason);
+            return null;
         }
         Transform = session;
         return session;
+    }
+
+    private TransformSession? Open(LayerNode target, out string? reason)
+    {
+        // 這些圖層還留著原始高清那份 → 從它續接（縮小落地後再拉大不糊，隔多久都一樣）
+        reason = null;
+        if (BuildResumeFromLayers(target) is { } resume &&
+            TransformSession.Resume(Document, target, resume) is { } resumed) return resumed;
+        return TransformSession.Begin(Document, target, out reason);
+    }
+
+    /// <summary>
+    /// 一次做完的變形（自動對位）：開始、把框照 <paramref name="map"/> 移過去、落地成一步 undo。
+    /// 不掛上 <see cref="Transform"/>（畫布上不會閃出變形框），所以背景執行緒也能呼叫；不可握著 Document.SyncRoot。
+    /// 選取框在同一步收掉：它還框在舊位置，留著的話接著一拖只會提起落在框裡的那一塊，內容被撕成兩半。
+    /// </summary>
+    /// <param name="map">文件座標的縮放與平移，不能帶旋轉。</param>
+    public bool TransformOnce(LayerNode target, SKMatrix map, string label)
+    {
+        if (Open(target, out _) is not { } t) return false;
+        t.TargetRect = map.MapRect(t.TargetRect);
+        Commit(t, label, dropped: session.Selection);
+        return true;
     }
 
     /// <summary>目標底下所有點陣圖層（群組＝所有子孫）。</summary>
@@ -207,8 +222,14 @@ internal sealed class SessionTransforms(EditorSession session)
     /// <summary>把變形結果烙進圖層並記單一步 undo；恰好回到原狀時無損還原、不記步驟。</summary>
     public void CommitTransform()
     {
-        var t = Transform;
-        if (t == null) return;
+        if (Transform is not { } t) return;
+        Commit(t, t.IsGroup ? "變形群組" : "變形圖層");
+        RefreshSelectionHandles();
+    }
+
+    /// <param name="dropped">要跟著在同一步收掉的選取。</param>
+    private void Commit(TransformSession t, string label, SelectionMask? dropped = null)
+    {
         // 把手還拖著就落地（Enter、工具快捷鍵、Ctrl+Z）：手勢期間圖層像素是清空的、畫面由預覽圖代替，
         // 不先結束手勢的話 BuildCommit 什麼都蓋不回去，記下來的那一步等於「清空圖層」
         if (t.GestureActive) t.EndGesture();
@@ -222,15 +243,26 @@ internal sealed class SessionTransforms(EditorSession session)
         else
         {
             // 最後這一章也可能算不出來（記憶體不夠）：成功了才放掉 session，不然丟出例外時變形就跟著不見
-            var entry = t.BuildCommit(t.IsGroup ? "變形群組" : "變形圖層");
+            var entry = t.BuildCommit(label);
             Transform = null;
             var sourcesBefore = t.SourcesBeforeCommit();
             // 把原始高清掛回各圖層：之後對同一目標再變形就從它重取樣（存檔也存這一份）
             t.PublishPixelSources();
-            if (entry != null) History.Push(t.WithSourceSwap(entry, sourcesBefore));
+            if (entry != null)
+            {
+                entry = t.WithSourceSwap(entry, sourcesBefore);
+                if (dropped != null)
+                {
+                    session.ApplySelection(null);
+                    entry = new CompositeHistoryEntry(label, entry, new ActionHistoryEntry(label, SKRectI.Empty,
+                        undo: _ => session.ApplySelection(dropped),
+                        redo: _ => session.ApplySelection(null),
+                        memoryCost: SelectionCommands.HeldMask(dropped, null)));
+                }
+                History.Push(entry);
+            }
         }
         t.DisposeDeferred(Compositor); // render thread 可能還在畫覆疊影像
-        RefreshSelectionHandles();
     }
 
     /// <summary>放棄變形，無損還原開始時的像素與文字物件（Esc）。</summary>

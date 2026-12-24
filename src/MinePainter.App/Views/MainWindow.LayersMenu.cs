@@ -111,6 +111,29 @@ public partial class MainWindow
         });
 
     /// <summary>
+    /// 自動對位：去過背的圖疊回下面那張（縮放過的）同一張圖上。貼上的還浮動著就只換它的位置，
+    /// 之後仍然可以微調或按 Esc；沒有浮動內容則變形作用中的圖層（單一步 undo）。
+    /// </summary>
+    private async void OnAutoAlignClicked(object? sender, RoutedEventArgs e)
+    {
+        Canvas.FinishGestures(); // 還拖著就按快捷鍵：不先放開，下一次移動會把它拉回原處
+        if (ProgressDialog.IsRunning) return;
+        // 有浮動內容時不走 CommitPending：它會讓正要對位的那塊落地
+        var session = Canvas.Session?.Floating != null ? Canvas.Session : CommitPending();
+        if (session == null) return;
+        using var align = AutoAlign.Begin(session, out var reason);
+        if (align == null)
+        {
+            Toasts.Show(reason);
+            return;
+        }
+        if (!await RunWithProgressAsync("自動對位", _ => align.Run())) return;
+        Toasts.Show(align.Land() ? "已對位到下方影像" : "找不到對得上的位置");
+        _layersContent.Refresh();
+        RefreshUiState();
+    }
+
+    /// <summary>
     /// 分離選取的文字：正在畫布上編輯文字、且框選了一段 → 先落地這次編輯，再把那一段拆成獨立圖層
     /// （前／中／後收進一個群組，像素位置不變）。
     /// 這是我們對「一段文字多種樣式」的作法：不做混合樣式，改用分開的圖層各自調（使用者 2026-09-06 明示）。

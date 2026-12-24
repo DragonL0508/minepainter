@@ -20,6 +20,7 @@ using IEffect = MinePainter.Core.Effects.IEffect;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using MinePainter.Core.Vectors;
@@ -349,10 +350,12 @@ public partial class MainWindow
         RefreshUiState();
     }
 
-    // ---- 選取框旁的小按鈕（進階文字設定／角度重置） ----
+    // ---- 選取框旁的小按鈕（進階文字設定／角度重置／自動對位） ----
 
     private Border _frameActions = null!;
     private Button _frameResetButton = null!;
+    private Button _frameAlignButton = null!;
+    private FloatingSelection? _frameAlignCheckedFor;
     private Button _frameSplitButton = null!;
     private Rect _frameActionsLast = default;
 
@@ -365,6 +368,10 @@ public partial class MainWindow
     {
         _frameResetButton = FrameActionButton(MaterialIconKind.Restore, "重置角度與比例（轉回 0°、回到原始比例）");
         _frameResetButton.Click += (_, _) => ResetFrameTransform();
+        // 只在「貼上的圖還浮動著，而且下面有影像」時出現
+        _frameAlignButton = FrameActionButton(MaterialIconKind.Magnet, "自動對位到下方影像（下面有同一張圖時，自動縮放、疊到重合的位置）");
+        _frameAlignButton.IsVisible = false;
+        _frameAlignButton.Click += (_, _) => OnAutoAlignClicked(null, new RoutedEventArgs());
         // 只在「編輯文字且框選了一段」時出現：把那一段拆成獨立的文字圖層（前／中／後收進群組）各自改樣式
         _frameSplitButton = FrameActionButton(MaterialIconKind.ContentCut, "分離選取的文字成獨立圖層（前／中／後收進一個群組，位置不變）");
         _frameSplitButton.IsVisible = false;
@@ -382,7 +389,7 @@ public partial class MainWindow
             {
                 Orientation = Avalonia.Layout.Orientation.Horizontal,
                 Spacing = 1,
-                Children = { _frameResetButton, _frameSplitButton },
+                Children = { _frameResetButton, _frameAlignButton, _frameSplitButton },
             },
         };
         EditHost.Children.Add(_frameActions);
@@ -414,6 +421,11 @@ public partial class MainWindow
             return;
         }
 
+        if (session.Floating != _frameAlignCheckedFor) // 一塊浮動內容只問一次：每幀都問等於每幀去搶文件鎖
+        {
+            _frameAlignCheckedFor = session.Floating;
+            _frameAlignButton.IsVisible = AutoAlign.CanAlignPasted(session);
+        }
         _frameResetButton.IsEnabled = session.CanResetTransform;
         _frameResetButton.Opacity = _frameResetButton.IsEnabled ? 1.0 : 0.4;
         _frameSplitButton.IsVisible = _canvasEditBox is { } editBox && editBox.SelectionStart != editBox.SelectionEnd;

@@ -85,6 +85,7 @@ public partial class MainWindow
         _shortcutActions["layer.transformFree"] = () => BeginTransformFromMenu(TransformMode.Free);
         _shortcutActions["layer.transformPerspective"] = () => BeginTransformFromMenu(TransformMode.Perspective);
         _shortcutActions["layer.transformDistort"] = () => BeginTransformFromMenu(TransformMode.Warp);
+        _shortcutActions["layer.autoAlign"] = () => OnAutoAlignClicked(null, new RoutedEventArgs());
 
         _shortcutActions["image.resize"] = () => OnResizeImageClicked(null, new RoutedEventArgs());
         _shortcutActions["image.canvasSize"] = () => OnCanvasSizeClicked(null, new RoutedEventArgs());

@@ -85,6 +85,7 @@ public static class ShortcutMap
         new("layer.transformFree", "圖層", "自由變形", new KeyGesture(Key.T, KeyModifiers.Control)),
         new("layer.transformPerspective", "圖層", "透視變形", null),
         new("layer.transformDistort", "圖層", "扭曲變形", null),
+        new("layer.autoAlign", "圖層", "自動對位到下方影像", null),
 
         new("gadget.youtubePreview", "小工具", "YouTube 縮圖預覽", null),
         new("gadget.minecraftGlint", "小工具", "Minecraft 附魔效果", null),

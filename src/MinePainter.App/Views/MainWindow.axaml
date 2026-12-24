@@ -207,6 +207,10 @@
                 <MenuItem.Icon><mi:MaterialIcon Kind="VectorCurve" Width="16" Height="16" /></MenuItem.Icon>
               </MenuItem>
             </MenuItem>
+            <MenuItem Header="自動對位到下方影像(_A)" Click="OnAutoAlignClicked" Tag="layer.autoAlign"
+                      ToolTip.Tip="去過背的圖自動縮放、搬到跟下面同一張圖重合的位置（下面那張可以縮放過、被文字蓋住一部分）">
+              <MenuItem.Icon><mi:MaterialIcon Kind="Magnet" Width="16" Height="16" /></MenuItem.Icon>
+            </MenuItem>
             <Separator />
             <MenuItem Header="AI 去背(_B)" Click="OnRemoveBackgroundClicked" Tag="layer.removeBackground">
               <MenuItem.Icon><mi:MaterialIcon Kind="AutoFix" Width="16" Height="16" /></MenuItem.Icon>

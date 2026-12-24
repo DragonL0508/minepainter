@@ -269,6 +269,9 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>取消變形，還原原始像素與物件。</summary>
     public void CancelTransform() => _transforms.CancelTransform();
 
+    /// <inheritdoc cref="SessionTransforms.TransformOnce"/>
+    internal bool TransformOnce(LayerNode target, SKMatrix map, string label) => _transforms.TransformOnce(target, map, label);
+
     /// <summary>
     /// 改由 render thread 直接覆疊呈現的浮動內容（null＝交給合成器逐格畫）。
     ///

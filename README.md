@@ -39,6 +39,13 @@ Windows 10 / 11 64 位元。
 圖裡有好幾個東西、只想留其中一個時，先框選它再去背。
 哪裡被多去掉了，用橡皮擦按住 Alt 刷回來；之後畫過、調過顏色也能刷，刷到的地方會變回去背前的樣子。縮放或旋轉過就不行，要先補再縮放。
 
+## 自動對位
+
+圖層 → 自動對位到下方影像。原圖已經縮放、搬過、蓋上文字了，才想把去背的主體疊回去時用：它會自己縮到一樣大、搬到重合的位置。
+剛貼上的圖，選取框旁邊也有同一顆按鈕（磁鐵）；對完還浮動著，可以再微調，按 Esc 是取消貼上。已經變成圖層的，先點那個圖層再用選單。
+下面有兩份同樣的圖（例如放大模糊墊底，上面再疊一張清楚的），對的是上面那份。
+只認等比縮放和移動。轉過、翻面過、拉變形過，或下面根本沒有那張圖，會說找不到，不會亂放。
+
 ## 開發
 
 .NET 8 + Avalonia 11.3 + SkiaSharp 2.88。只出 Windows x64。
@@ -107,6 +114,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 21. **選取（`SelectionMask`）建好就不再改。** 要改就算一份新的（寫它的遮罩會丟例外）：沒變的格在新舊兩份、復原紀錄、效果遮罩之間共用，而且任何執行緒不取鎖就在讀。搬選取、拉把手的途中只發布 `EditorSession.SelectionPreview`（手勢開始那份＋矩陣），放開才一次變形到位、記一步 undo —— 每一步都重算的話，相片上的魔術棒選取一步要 0.4 秒。守門：`SelectionMaskTests`、`SelectionGestureTests`、`FloodFillReferenceTests`。
     **選取在畫面上的樣子（螞蟻線、淡藍底、形狀預覽的裁切）只走 `Rendering/SelectionOverlay`**：以螢幕解析度算成一張影像，視埠或選取變了才重算。不要把選取描成路徑，零碎的選取有幾十萬個轉角，留在畫面上每一幀光重描就要 60 ms 以上。條紋是斜的，往「/」走的邊跟它平行、會整段同色一起閃，那幾格換成反方向的條紋（`SelectionRaster.SlashCells`）；矩形的邊永遠不換。守門：`SelectionRasterTests`、`SelectionOverlayTests`、`PerfBench --gpu`。
     **算很久的事走 `EditorSession.RunInBackground`**（App 接上進度視窗；沒接就當場做完）：鎖內只借走 tile，算完才回介面執行緒換上結果。還沒落地就復原＝取消它（工作要收 `CancellationToken`）；重做與歷史跳轉在它落地前一律不做，不然退回去的步驟會跟著重做一起被清掉、再也回不來。物件選取是第一個，守門：`GrabCutTests`、`BackgroundJobInputTests`。
+22. **自動對位（`Tools/AutoAlign*`）寧可說找不到，也不能放錯。** 下面那層還留著原圖（`LayerPixelSource`）就照它的矩陣擺，影像只用來確認；沒有才在看得見的合成上搜（邊緣方向的相關 → 逐層收斂，還在大步移動的不採信），合成上認不出來最後才到原圖上搜。同一張圖有兩份時對最上面那份，它有沒有留原圖都一樣。及格線 `AutoAlignSolver.Needed` 是拿互不相干的圖兩兩量出來的，要動它、動比對的東西都得重量一次。浮動內容只換 `TargetRect`、不記 undo；圖層走 `SessionTransforms.TransformOnce`：一步 undo、原圖留著，還框在舊位置的選取一起收掉。守門：`AutoAlignTests`。
 12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。離開鎖之後還要讀原始像素的（存檔、匯出）先 `LayerPixelSource.HoldPixels()` 再進鎖抓來源：期間被丟掉的來源延後到沒人用了才釋放。守門：`MppPixelsTests`。
 
 ### UI 一致性
