@@ -72,19 +72,30 @@ public sealed class LayerPixelSource : IDisposable
         var delta = new SKPointI(layerOffset.X - BaseOffset.X, layerOffset.Y - BaseOffset.Y);
         var matrix = SKMatrix.Concat(docMap, SKMatrix.Concat(SKMatrix.CreateTranslation(delta.X, delta.Y), Matrix));
         matrix = SKMatrix.Concat(SKMatrix.CreateTranslation(-newBaseOffset.X, -newBaseOffset.Y), matrix);
-        var target = TargetRect;
-        target.Offset(delta.X, delta.Y);
-        target = docMap.MapRect(target).Standardized;
-        target.Offset(-newBaseOffset.X, -newBaseOffset.Y);
+        // 框＝矩形繞自己的中心轉 RotationDeg 度，長寬要拿框自己的兩條邊去映射。拿外接矩形的話，
+        // 轉 90° 時長寬已經對調、角度又加 90°，等於轉了兩次：之後的變形框會是一塊跟內容對不上的方形
+        var axes = SKMatrix.CreateRotationDegrees(RotationDeg);
+        var width = docMap.MapVector(axes.MapVector(TargetRect.Width, 0)).Length;
+        var height = docMap.MapVector(axes.MapVector(0, TargetRect.Height)).Length;
+        var original = OriginalSize;
 
-        // 鏡射會把框的角度反過來；旋轉直接加上映射本身的角度
+        // 鏡射會把框的角度反過來。映射本身的 90° 換成長寬對調，不加在角度上：沒轉過的圖層才會繼續是沒轉過的框
         var det = docMap.ScaleX * docMap.ScaleY - docMap.SkewX * docMap.SkewY;
         var turn = MathF.Atan2(docMap.SkewY, docMap.ScaleX) * 180f / MathF.PI;
-        var rotation = (det < 0 ? -RotationDeg : RotationDeg) + turn;
+        var quarters = (int)MathF.Round(turn / 90f);
+        var rotation = (det < 0 ? -RotationDeg : RotationDeg) + turn - quarters * 90f;
+        if (quarters % 2 != 0)
+        {
+            (width, height) = (height, width);
+            original = new SKSize(original.Height, original.Width);
+        }
+        var center = docMap.MapPoint(TargetRect.MidX + delta.X, TargetRect.MidY + delta.Y);
+        var target = SKRect.Create(center.X - width / 2f - newBaseOffset.X, center.Y - height / 2f - newBaseOffset.Y,
+            width, height);
 
         var owner = !_detached;
         Detach();
-        var result = new LayerPixelSource(Pixels, Bounds, matrix, newBaseOffset, target, rotation, OriginalSize, 0);
+        var result = new LayerPixelSource(Pixels, Bounds, matrix, newBaseOffset, target, rotation, original, 0);
         if (!owner) result.Detach();
         return result;
     }

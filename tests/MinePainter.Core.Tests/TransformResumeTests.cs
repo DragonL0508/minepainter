@@ -116,6 +116,41 @@ public class TransformResumeTests
         Assert.Equal(0, Px(layer, 840, 140).Alpha);
     }
 
+    [Theory]
+    [InlineData(GeometryOp.Rotate90CW, 0f)]
+    [InlineData(GeometryOp.Rotate90CCW, 30f)]
+    [InlineData(GeometryOp.Rotate180, 30f)]
+    [InlineData(GeometryOp.FlipHorizontal, 0f)]
+    [InlineData(GeometryOp.FlipVertical, 30f)]
+    public void 整張影像轉過或翻過之後再變形_框還是貼著內容(GeometryOp op, float rotation)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(800, 600, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        lock (session.Document.SyncRoot) layer.Surface.Fill(new SKRectI(100, 200, 500, 300), SKColors.Red);
+        session.ActiveTool = session.Move;
+        var first = session.BeginTransform()!;
+        first.TargetRect = SKRect.Create(200, 250, 200, 50); // 400×100 縮成一半
+        first.RotationDeg = rotation;
+        first.Apply(preview: false);
+        session.CommitTransform();
+        DocumentCommands.ApplyGeometry(session, op, "轉");
+
+        var t = session.BeginTransform()!;
+        Assert.True(t.IsResumed);
+        var frame = SKMatrix.CreateRotationDegrees(t.RotationDeg, t.TargetRect.MidX, t.TargetRect.MidY).MapRect(t.TargetRect);
+        SKRect content;
+        lock (session.Document.SyncRoot) content = layer.Surface.ExactContentBounds();
+        content.Offset(layer.Offset.X, layer.Offset.Y);
+        Assert.InRange(frame.Left - content.Left, -2f, 2f);
+        Assert.InRange(frame.Top - content.Top, -2f, 2f);
+        Assert.InRange(frame.Right - content.Right, -2f, 2f);
+        Assert.InRange(frame.Bottom - content.Bottom, -2f, 2f);
+
+        Assert.Equal(rotation, Math.Abs(t.RotationDeg), 1f); // 沒轉過的圖層，框上不該冒出 90° 或 180°
+        var sideways = op is GeometryOp.Rotate90CW or GeometryOp.Rotate90CCW;
+        Assert.Equal(sideways ? 0.25f : 4f, t.ResetSize.Width / t.ResetSize.Height, 0.05f); // Shift 等比要對得上
+    }
+
     [Fact]
     public void 轉一下又轉回來再搬走_原始高清還在()
     {
