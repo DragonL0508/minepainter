@@ -15,8 +15,11 @@ namespace MinePainter.Core.Tests;
 /// </summary>
 public class MemoryFootprintTests
 {
-    /// <summary>等到整份文件都合成完（沒有格子在排隊），之後 worker 就是閒著的。</summary>
-    private static void WaitForFullComposite(Compositor compositor, Document doc, int timeoutMs = 3000)
+    /// <summary>
+    /// 等到整份文件都合成完（沒有格子在排隊），之後 worker 就是閒著的。
+    /// 逾時放寬 —— 驗的是快取有沒有放掉，不是機器多快（CI 的機器偶爾整台停上五秒，2026-12-24）。
+    /// </summary>
+    private static void WaitForFullComposite(Compositor compositor, Document doc, int timeoutMs = 30000)
     {
         var tiles = TileIndex.CoveringRect(doc.Bounds).ToList();
         var deadline = Environment.TickCount64 + timeoutMs;
