@@ -14,49 +14,49 @@ internal sealed record ToolVariant(string Key, MaterialIconKind Icon, string Tip
 public sealed class ToolsPanelContent : UserControl
 {
     /// <summary>
-    /// 分組（組間畫一條分隔線）→ 一格 → 這一格的變體。面板是雙欄，每組內成對排：
-    /// 移動與選取 → 畫與擦、填色取色 → 物件（形狀、文字、路徑）。
+    /// 面板上的格子，由左到右、由上到下（雙欄）；每一格列出它的變體。
     ///
-    /// 做同一件事的工具併成一格（使用者 2026-12-24：面板太亂）：矩形／橢圓／套索／魔術棒都是「選取」，
-    /// 移動／移動選取範圍、筆刷／鉛筆、橡皮擦／去背筆、形狀／直線、鋼筆／節點同理。一格只佔一顆鈕，圖示是上次用的那一種；
-    /// 變體在工具選項列最前面切換（形狀用它自己的下拉），快捷鍵照舊各自直達。
+    /// 位置照 paint.net 的工具視窗排（使用者 2026-12-24）：左欄由上而下是選取類（矩形／橢圓、套索、魔術棒），
+    /// 右欄對著的是移動類（移動、移動選取範圍），接著才是填色、畫與擦、取色、文字、形狀。
+    /// 工具之間不畫分隔線。
+    ///
+    /// 真的只是「同一個工具換個樣子」的才併成一格：矩形／橢圓選取、筆刷／鉛筆、橡皮擦／去背筆、
+    /// 形狀／直線、鋼筆／節點。一格只佔一顆鈕，圖示是上次用的那一種；變體在工具選項列最前面切換
+    /// （形狀用它自己的下拉），快捷鍵照舊各自直達。套索、魔術棒、移動選取範圍各自一顆（併進去太難找）。
     /// </summary>
-    private static readonly ToolVariant[][][] Groups =
+    private static readonly ToolVariant[][] Tools =
     [
         [
-            [
-                new("move", MaterialIconKind.CursorMove, "移動 (M)"),
-                new("moveselection", MaterialIconKind.SelectDrag, "移動選取範圍 (Shift+M)：只搬選取框，像素不動；Shift 鎖水平／垂直，拉框上的把手改大小"),
-            ],
-            [
-                new("rectselect", MaterialIconKind.Select, "矩形選取 (S)：Shift 加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
-                new("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖出外接矩形；Shift 加選、Alt（或 Ctrl）減選"),
-                new("lasso", MaterialIconKind.Lasso, "套索選取 (L)：Shift 加選、Alt（或 Ctrl）減選"),
-                new("wand", MaterialIconKind.MagicStaff, "魔術棒 (W)：Shift 加選、Alt（或 Ctrl）減選"),
-            ],
+            new("rectselect", MaterialIconKind.Select, "矩形選取 (S)：Shift 加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
+            new("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖出外接矩形；Shift 加選、Alt（或 Ctrl）減選"),
+        ],
+        [new("move", MaterialIconKind.CursorMove, "移動 (M)")],
+
+        [new("lasso", MaterialIconKind.Lasso, "套索選取 (L)：Shift 加選、Alt（或 Ctrl）減選")],
+        [new("moveselection", MaterialIconKind.SelectDrag, "移動選取範圍 (Shift+M)：只搬選取框，像素不動；Shift 鎖水平／垂直，拉框上的把手改大小")],
+
+        [new("wand", MaterialIconKind.MagicStaff, "魔術棒 (W)：Shift 加選、Alt（或 Ctrl）減選")],
+        [new("fill", MaterialIconKind.FormatColorFill, "油漆桶 (F)")],
+
+        [
+            new("brush", MaterialIconKind.Brush, "筆刷 (B)：柔邊、抗鋸齒；按住 Alt＝暫時變成橡皮擦"),
+            new("pencil", MaterialIconKind.Pencil, "鉛筆 (N)：硬邊、無抗鋸齒的方形筆尖（像素繪圖）；按住 Alt＝暫時變成橡皮擦"),
         ],
         [
-            [
-                new("brush", MaterialIconKind.Brush, "筆刷 (B)：柔邊、抗鋸齒；按住 Alt＝暫時變成橡皮擦"),
-                new("pencil", MaterialIconKind.Pencil, "鉛筆 (N)：硬邊、無抗鋸齒的方形筆尖（像素繪圖）；按住 Alt＝暫時變成橡皮擦"),
-            ],
-            [
-                new("eraser", MaterialIconKind.Eraser, "橡皮擦 (E)：按住 Alt＝反向，刷回擦除／AI 去背之前的樣子"),
-                new("bgeraser", MaterialIconKind.EraserVariant, "去背筆 (Shift+E)：擦掉與筆刷中心相近的顏色，物件留下；按住 Alt＝刷回擦除／AI 去背之前的樣子"),
-            ],
-            [new("fill", MaterialIconKind.FormatColorFill, "油漆桶 (F)")],
-            [new("eyedropper", MaterialIconKind.Eyedropper, "滴管 (I)")],
+            new("eraser", MaterialIconKind.Eraser, "橡皮擦 (E)：按住 Alt＝反向，刷回擦除／AI 去背之前的樣子"),
+            new("bgeraser", MaterialIconKind.EraserVariant, "去背筆 (Shift+E)：擦掉與筆刷中心相近的顏色，物件留下；按住 Alt＝刷回擦除／AI 去背之前的樣子"),
+        ],
+
+        [new("eyedropper", MaterialIconKind.Eyedropper, "滴管 (I)")],
+        [new("text", MaterialIconKind.FormatText, "文字 (T)")],
+
+        [
+            new("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓／三角形"),
+            new("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
         ],
         [
-            [
-                new("shape", MaterialIconKind.ShapeOutline, "形狀 (O)：矩形／橢圓／三角形"),
-                new("line", MaterialIconKind.VectorLine, "直線 (U)：拖曳畫線，Shift 吸附 15°"),
-            ],
-            [new("text", MaterialIconKind.FormatText, "文字 (T)")],
-            [
-                new("pen", MaterialIconKind.VectorBezier, "鋼筆 (P)：點一下加角點、按住拖曳拉出曲線、點回起點封閉；Enter 轉為選取、Backspace 退一點、Esc 清除"),
-                new("node", MaterialIconKind.VectorPoint, "節點 (A)：拉輪廓的錨點改字形（先「圖層 → 文字轉為路徑」）；點選或框選錨點再拖曳，Shift 加選／鎖水平垂直，拖把手調曲線"),
-            ],
+            new("pen", MaterialIconKind.VectorBezier, "鋼筆 (P)：點一下加角點、按住拖曳拉出曲線、點回起點封閉；Enter 轉為選取、Backspace 退一點、Esc 清除"),
+            new("node", MaterialIconKind.VectorPoint, "節點 (A)：拉輪廓的錨點改字形（先「圖層 → 文字轉為路徑」）；點選或框選錨點再拖曳，Shift 加選／鎖水平垂直，拖把手調曲線"),
         ],
     ];
 
@@ -71,7 +71,7 @@ public sealed class ToolsPanelContent : UserControl
 
     /// <summary>這個工具所在那一格的全部變體（同一格永遠回同一個陣列）；不在面板上的回空的。</summary>
     internal static IReadOnlyList<ToolVariant> VariantsOf(string key) =>
-        Groups.SelectMany(g => g).Concat(Extras).FirstOrDefault(slot => slot.Any(v => v.Key == key)) ?? [];
+        Tools.Concat(Extras).FirstOrDefault(slot => slot.Any(v => v.Key == key)) ?? [];
 
     /// <summary>面板上的一顆鈕＝一格工具；Current 是上次用的那一種，點這顆鈕就回到它。</summary>
     private sealed class Slot(ToolVariant[] variants)
@@ -103,13 +103,9 @@ public sealed class ToolsPanelContent : UserControl
     public ToolsPanelContent()
     {
         var stack = new StackPanel { Orientation = Orientation.Vertical };
-        for (var g = 0; g < Groups.Length; g++)
-        {
-            if (g > 0) stack.Children.Add(Separator());
-            var grid = new UniformGrid { Columns = 2 };
-            foreach (var variants in Groups[g]) grid.Children.Add(BuildButton(variants));
-            stack.Children.Add(grid);
-        }
+        var grid = new UniformGrid { Columns = 2 };
+        foreach (var variants in Tools) grid.Children.Add(BuildButton(variants));
+        stack.Children.Add(grid);
 
         foreach (var variants in Extras) _extraGrid.Children.Add(BuildButton(variants));
         _extraToggle = new Button
@@ -124,7 +120,7 @@ public sealed class ToolsPanelContent : UserControl
             BorderThickness = new Thickness(0),
         };
         _extraToggle.Click += (_, _) => SetExtrasVisible(!_extraGrid.IsVisible, save: true);
-        stack.Children.Add(Separator());
+        stack.Children.Add(Separator()); // 只剩這一條：底下是收得起來的「更多工具」，不是工具分類
         stack.Children.Add(_extraGrid);
         stack.Children.Add(_extraToggle);
         SetExtrasVisible(Services.AppSettings.Instance.ShowExtraTools, save: false);

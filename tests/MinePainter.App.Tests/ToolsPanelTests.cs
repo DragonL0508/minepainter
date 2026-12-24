@@ -28,7 +28,11 @@ public class ToolsPanelTests
             Assert.Contains(ToolsPanelContent.VariantsOf(key), v => v.Key == key);
             Assert.NotNull(panel.ButtonFor(key));
         }
-        Assert.Same(panel.ButtonFor("rectselect"), panel.ButtonFor("wand"));
+        Assert.Same(panel.ButtonFor("rectselect"), panel.ButtonFor("ellipseselect"));
+        // 套索、魔術棒、移動選取範圍各自一顆（使用者 2026-12-24：併進去太難找）
+        Assert.NotSame(panel.ButtonFor("rectselect"), panel.ButtonFor("wand"));
+        Assert.NotSame(panel.ButtonFor("rectselect"), panel.ButtonFor("lasso"));
+        Assert.NotSame(panel.ButtonFor("move"), panel.ButtonFor("moveselection"));
         Assert.Same(panel.ButtonFor("pen"), panel.ButtonFor("node"));
     }
 
@@ -40,9 +44,9 @@ public class ToolsPanelTests
         string? selected = null;
         panel.ToolSelected += key => selected = key;
 
-        panel.SetActive("lasso");
+        panel.SetActive("ellipseselect");
         panel.SetActive("brush");
         panel.ButtonFor("rectselect")!.IsChecked = true;
-        Assert.Equal("lasso", selected);
+        Assert.Equal("ellipseselect", selected);
     }
 }
