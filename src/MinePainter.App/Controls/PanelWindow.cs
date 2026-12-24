@@ -35,6 +35,7 @@ public sealed class PanelWindow : Window
     private bool _closing;
     private bool _cancelHide;
     private readonly Border _root;
+    private readonly Border _host;
 
     /// <summary>使用者關閉（隱藏）面板時發出，供開關按鈕同步。</summary>
     public event Action? CloseRequested;
@@ -108,6 +109,7 @@ public sealed class PanelWindow : Window
         header.Cursor = new Cursor(StandardCursorType.SizeAll);
 
         DockPanel.SetDock(header, Dock.Top);
+        _host = new Border { Padding = new Thickness(6), Child = content };
         _root = new Border
         {
             Background = AppTheme.PanelBrush,
@@ -119,7 +121,7 @@ public sealed class PanelWindow : Window
                 Children =
                 {
                     header,
-                    new Border { Padding = new Thickness(6), Child = content },
+                    _host,
                 },
             },
         };
@@ -211,6 +213,7 @@ public sealed class PanelWindow : Window
     {
         base.OnClosed(e);
         IsClosed = true;
+        _host.Child = null; // 內容是常駐的：不放開它，重建的那個面板裝不進去
     }
 
     /// <summary>已經真的關掉（不可再 Show，需重建）。</summary>

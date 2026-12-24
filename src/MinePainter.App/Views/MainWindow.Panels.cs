@@ -141,10 +141,11 @@ public partial class MainWindow
     /// 面板會不見的路徑不只一條（退場動畫中途又被 Show、被框架連帶關掉、位置跑到所有螢幕之外…），
     /// 與其逐一追，不如以開關為真相來源定期對齊 —— 使用者不該需要「點兩下」才把面板叫回來。
     /// 關閉前還在問要不要存檔時先暫停：那時把面板重建回來會搶走對話框的焦點。
+    /// 真的在關了也不管：面板先收，焦點因此回到主視窗、又走到這裡，重建的話關到一半就當掉。
     /// </summary>
     private void EnsurePanelsVisible()
     {
-        if (!_panelsPlaced || !IsVisible || _closing.Asking ||
+        if (!_panelsPlaced || !IsVisible || _closing.Asking || WindowAnimator.IsShuttingDown ||
             WindowState == WindowState.Minimized)
         {
             return;
