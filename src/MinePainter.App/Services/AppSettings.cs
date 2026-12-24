@@ -37,6 +37,9 @@ public sealed class AppSettings
     /// <summary>打字預設字體（null＝微軟正黑，沒裝就退內嵌的 Noto Sans TC）。</summary>
     public string? DefaultFontFamily { get; set; }
 
+    /// <summary>打字預設字重（400＝Regular）。字型沒有這一檔時落在最接近的那一檔。</summary>
+    public int DefaultFontWeight { get; set; } = 400;
+
     /// <summary>工具面板最下面「更多工具」那一區有沒有展開（不常用的工具，預設收起）。</summary>
     public bool ShowExtraTools { get; set; }
 

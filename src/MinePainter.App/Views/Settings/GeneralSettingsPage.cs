@@ -75,7 +75,7 @@ public sealed class GeneralSettingsPage : SettingsPage
         });
     }
 
-    /// <summary>打字預設字體：文字工具一開始用的字型（工具列之後怎麼換都不會改到這個設定）。</summary>
+    /// <summary>打字預設字體與字重：文字工具一開始用的字型（工具列之後怎麼換都不會改到這個設定）。</summary>
     private static Control BuildDefaultFontRow(AppSettings settings)
     {
         var combo = new ComboBox
@@ -87,9 +87,38 @@ public sealed class GeneralSettingsPage : SettingsPage
             ItemsSource = FontCatalog.Families,
             SelectedItem = FontCatalog.DefaultFamily,
         };
+        // 字重／變種（Regular、Bold、Black、Thin…）：清單跟著家族換；只有一檔的字型沒得選，整個收起來
+        var styleCombo = new ComboBox { FontSize = 12, Width = 120, MaxDropDownHeight = 300 };
+        ToolTip.SetTip(styleCombo, "字重／變種（如 Light、Black）");
+        var styles = Array.Empty<FontStyleOption>();
+        var filling = false;
+        void FillStyles(string family)
+        {
+            filling = true; // 重填時的 SelectionChanged 不是使用者選的，不能寫回設定
+            styles = FontCatalog.StylesFor(family);
+            styleCombo.ItemsSource = styles.Select(s => s.Name).ToArray();
+            var best = 0;
+            for (var i = 1; i < styles.Length; i++)
+            {
+                if (Math.Abs(styles[i].Weight - settings.DefaultFontWeight) <
+                    Math.Abs(styles[best].Weight - settings.DefaultFontWeight)) best = i;
+            }
+            styleCombo.SelectedIndex = styles.Length > 0 ? best : -1;
+            styleCombo.IsVisible = styles.Length > 1;
+            filling = false;
+        }
+        FillStyles(FontCatalog.DefaultFamily);
+
         combo.SelectionChanged += (_, _) =>
         {
-            if (combo.SelectedItem is string family) settings.DefaultFontFamily = family;
+            if (combo.SelectedItem is not string family) return;
+            settings.DefaultFontFamily = family;
+            FillStyles(family);
+        };
+        styleCombo.SelectionChanged += (_, _) =>
+        {
+            var index = styleCombo.SelectedIndex;
+            if (!filling && index >= 0 && index < styles.Length) settings.DefaultFontWeight = styles[index].Weight;
         };
         return new StackPanel
         {
@@ -99,6 +128,7 @@ public sealed class GeneralSettingsPage : SettingsPage
             {
                 new TextBlock { Text = "打字預設字體：", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
                 combo,
+                styleCombo,
             },
         };
     }

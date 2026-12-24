@@ -47,7 +47,7 @@ public partial class MainWindow
         FontFamilyCombo.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
         if (FontFamilyCombo.SelectedItem is string picked && Canvas.Session is { } textSession)
             textSession.Text.FontFamily = picked;
-        RepopulateFontStyles(FontFamilyCombo.SelectedItem as string ?? "", 400);
+        RepopulateFontStyles(FontFamilyCombo.SelectedItem as string ?? "", Services.AppSettings.Instance.DefaultFontWeight);
         // 程式跑著時裝了新字型：清單重填、選取維持原字型（使用者 2026-09-07：不用重開就要讀得到新字體）
         Services.FontCatalog.Changed += () =>
         {
