@@ -1,4 +1,5 @@
 using MinePainter.Core.AI;
+using MinePainter.Core.Effects;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
@@ -16,7 +17,7 @@ public static class ObjectSelector
 {
     /// <summary>
     /// 在 layer 上、以 shape（doc 座標）為初始範圍找主體。找不到（圈內沒有內容或全被判成背景）回 null。
-    /// 呼叫端要持 doc.SyncRoot。
+    /// 圈 2400×1800 就要一秒多：在背景執行緒呼叫，而且不要握著 Document.SyncRoot（這裡只在拍像素快照的瞬間取它）。
     /// </summary>
     public static SelectionMask? Select(RasterLayer layer, SelectionMask shape, SKRectI docBounds,
         CancellationToken ct = default)
@@ -32,25 +33,26 @@ public static class ObjectSelector
             docBounds);
         var w = region.Width; var h = region.Height;
 
-        // doc 座標 → 圖層座標
-        var layerRect = new SKRectI(region.Left - layer.Offset.X, region.Top - layer.Offset.Y,
-            region.Right - layer.Offset.X, region.Bottom - layer.Offset.Y);
         // 找的是「畫面上看到的」物件：有效果堆疊就讀算好的那份（呼叫端先 RenderLayerNow），
         // 不然套了變形效果的圖層會選到還沒變形的位置（2026-09-17 使用者回報）
-        var pixels = BackgroundRemovalCommand.ReadRegion(layer.DisplaySurface, layerRect);
+        using var frozen = new TileSurface();
+        var layerRect = region;
+        lock (layer.Document?.SyncRoot ?? layer)
+        {
+            layerRect.Offset(-layer.Offset.X, -layer.Offset.Y);
+            foreach (var idx in TileIndex.CoveringRect(layerRect))
+                frozen.RestoreTile(idx, layer.DisplaySurface.GetTileForRead(idx));
+        }
+        var pixels = BackgroundRemovalCommand.ReadRegion(frozen, layerRect);
 
-        var coverage = new byte[w * h];
+        var coverage = LayerEffectRenderer.ReadMask(shape.Mask, region, SKPointI.Empty);
         var trimap = new byte[w * h];
         var anyContent = false;
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
+        for (var i = 0; i < trimap.Length; i++)
         {
-            var i = y * w + x;
-            var c = shape.CoverageAt(region.Left + x, region.Top + y);
-            coverage[i] = c;
-            var opaque = pixels[i] >> 24 != 0;
-            trimap[i] = c >= 128 && opaque ? GrabCut.ProbableForeground : GrabCut.Background;
-            if (c >= 128 && opaque) anyContent = true;
+            if (coverage[i] < 128 || pixels[i] >> 24 == 0) continue; // 其餘是 GrabCut.Background
+            trimap[i] = GrabCut.ProbableForeground;
+            anyContent = true;
         }
         if (!anyContent) return null;
 
@@ -67,29 +69,16 @@ public static class ObjectSelector
         for (var i = 0; i < mask.Length; i++)
             if (coverage[i] != 255) mask[i] = (byte)(mask[i] * coverage[i] / 255);
 
-        var surface = new MaskSurface();
-        var any = false;
-        foreach (var idx in TileIndex.CoveringRect(region))
+        var selection = SelectionMask.Build(region, idx =>
         {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, region);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            MaskTile? tile = null;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var row = (y - region.Top) * w;
-                for (var x = inter.Left; x < inter.Right; x++)
-                {
-                    var m = mask[row + (x - region.Left)];
-                    if (m == 0) continue;
-                    tile ??= surface.GetForWrite(idx);
-                    tile.Alpha[(y - tileRect.Top) * MaskTile.Size + (x - tileRect.Left)] = m;
-                    any = true;
-                }
-            }
-        }
-        if (!any) return null;
-        surface.ExtendBounds(region);
-        return SelectionMask.FromMaskSurface(surface);
+            var cell = idx.ToPixelRect();
+            var part = SKRectI.Intersect(cell, region);
+            var alpha = new byte[MaskTile.Size * MaskTile.Size];
+            for (var y = part.Top; y < part.Bottom; y++)
+                mask.AsSpan((y - region.Top) * w + (part.Left - region.Left), part.Width)
+                    .CopyTo(alpha.AsSpan((y - cell.Top) * MaskTile.Size + (part.Left - cell.Left)));
+            return MaskTile.Compact(alpha);
+        });
+        return selection.IsEmpty ? null : selection;
     }
 }

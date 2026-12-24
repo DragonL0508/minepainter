@@ -170,31 +170,37 @@ public sealed class RectangleSelectTool : ITool
     internal static void Apply(EditorSession session, SKPath path, ToolModifiers mods,
         SelectionMask? original, string label)
     {
-        // 物件選取讀的是算好的效果（見 ObjectSelector）：先確定它是最新的。要在鎖外 —— 它會等 worker 寫回
-        if (session.ObjectSelect && session.Document.ActiveLayer is RasterLayer { HasActiveEffects: true } fxLayer)
-            Effects.LayerEffectRenderer.RenderLayerNow(session.Document, fxLayer);
-
-        SelectionMask incoming;
-        lock (session.Document.SyncRoot)
+        var shape = SelectionMask.FromPath(path, session.Document.Bounds);
+        if (!session.ObjectSelect || shape.IsEmpty || session.Document.ActiveLayer is not RasterLayer layer)
         {
-            incoming = SelectionMask.FromPath(path, session.Document.Bounds);
-            // 物件選取：圈出來的形狀只是初始範圍，真正的選取是圈內找到的主體
-            if (session.ObjectSelect && session.Document.ActiveLayer is RasterLayer layer && !incoming.IsEmpty)
-            {
-                var found = ObjectSelector.Select(layer, incoming, session.Document.Bounds);
-                if (found == null)
-                {
-                    session.Notify("圈選範圍內找不到物件");
-                    SelectionCommands.SetSelection(session, original, original, "取消選取");
-                    return;
-                }
-                incoming = found;
-                label = "物件選取";
-            }
+            Finish(shape, label);
+            return;
         }
+
+        // 物件選取：圈出來的形狀只是初始範圍，真正的選取是圈內找到的主體
+        SelectionMask? found = null;
+        session.RunInBackground("物件選取", () =>
+        {
+            // 讀的是算好的效果（見 ObjectSelector）：先確定它是最新的
+            if (layer.HasActiveEffects) Effects.LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+            found = ObjectSelector.Select(layer, shape, session.Document.Bounds);
+        }, succeeded =>
+        {
+            if (found != null)
+            {
+                Finish(found, "物件選取");
+                return;
+            }
+            if (succeeded) session.Notify("圈選範圍內找不到物件");
+            SelectionCommands.SetSelection(session, original, original, "取消選取");
+        });
+
         // Replace 模式在 down 時已把 session.Selection 清掉，combine 以 original 為基準
-        var combined = SelectionMask.Combine(original, incoming, SelectionCommands.ModeFrom(mods));
-        SelectionCommands.SetSelection(session, original, combined is { IsEmpty: true } ? null : combined, label);
+        void Finish(SelectionMask incoming, string name)
+        {
+            var combined = SelectionMask.Combine(original, incoming, SelectionCommands.ModeFrom(mods));
+            SelectionCommands.SetSelection(session, original, combined is { IsEmpty: true } ? null : combined, name);
+        }
     }
 }
 

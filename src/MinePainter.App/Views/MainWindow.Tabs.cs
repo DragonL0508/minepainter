@@ -65,6 +65,11 @@ public partial class MainWindow
         // 註冊成 IPendingEdit，undo/redo/指令/存檔就都會自動先落地它
         session.RegisterPendingEdit(new CanvasTextPendingEdit(this));
         session.Notified += msg => Avalonia.Threading.Dispatcher.UIThread.Post(() => Toasts.Show(msg));
+        session.BackgroundRunner = async (title, work, finish) =>
+        {
+            finish(await RunWithProgressAsync(title, _ => work()));
+            RefreshUiState();
+        };
 
         var tab = new DocumentTabView { Document = document };
         // OpenDocument 的事件不保證在 UI 執行緒，丟回來是這裡的責任

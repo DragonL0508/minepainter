@@ -112,7 +112,19 @@ public sealed partial class LargeImagePerf
             ((RasterLayer)s.Document.ActiveLayer!).Surface.Fill(
                 new SKRectI((int)from.X, (int)from.Y, (int)to.X, (int)to.Y), new SKColor(20, 40, 230));
         s.ObjectSelect = true;
+        // 照 App 的做法在背景算（MainWindow 接的是進度視窗），這條執行緒＝介面執行緒
+        Action finish = () => { };
+        s.BackgroundRunner = (_, work, done) =>
+        {
+            var task = Task.Run(work);
+            finish = () =>
+            {
+                task.Wait();
+                done(true);
+            };
+        };
         Drag(s, "物件選取 2400×1800", s.RectSelect, P(2800, 1400), P(5200, 3200), 20);
+        Measure(s, "物件選取 2400×1800：背景找到主體、換上選取", () => finish());
         NoteSelection(s, "物件選取之後");
     }
 

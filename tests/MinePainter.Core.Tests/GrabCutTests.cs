@@ -220,6 +220,48 @@ public class GrabCutTests
         Assert.Equal(255, session.Selection!.CoverageAt(60, 60));
     }
 
+    /// <summary>大張相片上找主體要一秒以上：放開就回來、在背景算，算好才換選取；算不出來（記憶體不夠）把原本的選取還回去。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RectSelect_ObjectSelect_在背景算_算好才換選取(bool succeeds)
+    {
+        const int w = 256, h = 256;
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(w, h, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        lock (session.Document.SyncRoot) WritePixels(layer, NoisyScene(w, h, new SKPoint(128, 128), 50), w, h);
+        void Drag(float from, float to)
+        {
+            session.RectSelect.OnPointerDown(new ToolPointerEvent(new SKPoint(from, from), 1f), session);
+            session.RectSelect.OnPointerUp(new ToolPointerEvent(new SKPoint(to, to), 1f), session);
+        }
+        Drag(5, 40);
+        var original = session.Selection;
+        Assert.NotNull(original);
+
+        Action? work = null;
+        Action<bool>? finish = null;
+        session.BackgroundRunner = (_, run, done) => (work, finish) = (run, done);
+        session.ObjectSelect = true;
+        Drag(50, 210);
+        Assert.NotNull(work);
+        Assert.Null(session.Selection); // 一般框選在按下時就收掉舊的，新的還沒算好
+
+        if (succeeds) work!();
+        finish!(succeeds);
+        if (!succeeds)
+        {
+            Assert.Same(original, session.Selection);
+            Assert.Equal("矩形選取", session.History.UndoLabel);
+            return;
+        }
+        Assert.Equal(255, session.Selection!.CoverageAt(128, 128));
+        Assert.Equal(0, session.Selection.CoverageAt(60, 60));
+        Assert.Equal("物件選取", session.History.UndoLabel);
+        session.Undo();
+        Assert.Same(original, session.Selection);
+    }
+
     /// <summary>框到全透明的地方：沒有物件，選取維持原狀（不會留下空框）。</summary>
     [Fact]
     public void RectSelect_ObjectSelect_NothingThere_KeepsNoSelection()

@@ -104,6 +104,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 20. **寫使用者的檔案一律 `IO/AtomicFile.Write`**（寫到同資料夾暫存檔，成功才蓋過去）；直接 `File.Create` 會先清空舊檔，寫到一半失敗專案就沒了。守門：`AtomicFileTests`。
 21. **選取（`SelectionMask`）建好就不再改。** 要改就算一份新的（寫它的遮罩會丟例外）：沒變的格在新舊兩份、復原紀錄、效果遮罩之間共用，而且任何執行緒不取鎖就在讀。搬選取、拉把手的途中只發布 `EditorSession.SelectionPreview`（手勢開始那份＋矩陣），放開才一次變形到位、記一步 undo —— 每一步都重算的話，相片上的魔術棒選取一步要 0.4 秒。守門：`SelectionMaskTests`、`SelectionGestureTests`、`FloodFillReferenceTests`。
     **選取在畫面上的樣子（螞蟻線、淡藍底、形狀預覽的裁切）只走 `Rendering/SelectionOverlay`**：以螢幕解析度算成一張影像，視埠或選取變了才重算。不要把選取描成路徑，零碎的選取有幾十萬個轉角，留在畫面上每一幀光重描就要 60 ms 以上。守門：`SelectionRasterTests`、`SelectionOverlayTests`、`PerfBench --gpu`。
+    **算很久的事走 `EditorSession.RunInBackground`**（App 接上進度視窗；沒接就當場做完）：鎖內只借走 tile，算完才回介面執行緒換上結果。物件選取是第一個，守門：`GrabCutTests`。
 12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。
 
 ### UI 一致性

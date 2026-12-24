@@ -374,6 +374,23 @@ public sealed partial class EditorSession : IDisposable
 
     public void Notify(string message) => Notified?.Invoke(message);
 
+    /// <summary>
+    /// 會算很久的事（標題、在背景跑的工作、回到介面執行緒的收尾）交給介面跑，期間由它擋住其他操作、顯示進度。
+    /// 收尾的參數＝工作有沒有成功。沒接（測試）就當場做完。
+    /// </summary>
+    public Action<string, Action, Action<bool>>? BackgroundRunner { get; set; }
+
+    internal void RunInBackground(string title, Action work, Action<bool> finish)
+    {
+        if (BackgroundRunner is { } run)
+        {
+            run(title, work, finish);
+            return;
+        }
+        work();
+        finish(true);
+    }
+
     private readonly List<IPendingEdit> _pendingEdits = new();
 
     /// <summary>
