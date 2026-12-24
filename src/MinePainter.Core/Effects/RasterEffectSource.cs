@@ -23,6 +23,9 @@ internal sealed class RasterEffectSource : IDisposable
         return new RasterEffectSource(layer.Surface.Snapshot(region), elements, region, layer.Offset);
     }
 
+    /// <summary>來源那一格的底圖（不含物件）；null＝全透明。</summary>
+    public Tile? GetTile(TileIndex idx) => _tiles.GetTile(idx);
+
     /// <summary>只讀取已固定的來源，不存取仍在編輯中的圖層。</summary>
     public unsafe uint[] Read(CancellationToken ct)
     {

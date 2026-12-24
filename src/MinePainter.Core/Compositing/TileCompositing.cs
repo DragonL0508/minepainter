@@ -9,38 +9,27 @@ namespace MinePainter.Core.Compositing;
 /// <summary>同步圖層像素合成；呼叫端持有文件鎖，排程與影像回收由 Compositor 管理。</summary>
 internal static partial class TileCompositing
 {
-    internal static unsafe uint[] ReadGroupPixelsLocked(GroupLayer group, SKRectI docRect,
+    /// <summary>
+    /// 把這一組合成起來的樣子寫進一塊緩衝（premul BGRA）；範圍內每個像素都會寫到。
+    /// 格與格獨立，分給合成執行緒一起做 —— 浮動內容與拆離圖層由呼叫端先解析好，body 不能取鎖。
+    /// </summary>
+    internal static void ReadGroupPixelsLocked(GroupLayer group, SKRectI docRect, IntPtr destination, int rowBytes,
         StrokeBuffer? strokeBuffer, Selections.FloatingSelection? floating,
         (Guid? Id, bool IncludesElements) detachedLayer)
     {
-        var pixels = new uint[Math.Max(0, docRect.Width * docRect.Height)];
-        if (docRect.Width <= 0 || docRect.Height <= 0) return pixels;
-
-        fixed (uint* ptr = pixels)
+        var cells = TileIndex.CoveringRect(docRect).ToArray();
+        CompositeWorkers.Run(cells.Length, i =>
         {
-            var info = new SKImageInfo(docRect.Width, docRect.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var surface = SKSurface.Create(info, (IntPtr)ptr, docRect.Width * 4);
-            if (surface == null) return pixels;
+            var tileRect = cells[i].ToPixelRect();
+            var inter = SKRectI.Intersect(tileRect, docRect);
+            using var surface = SKSurface.Create(Tile.Info) ?? throw new InsufficientMemoryException("配不出合成用的畫布。");
             surface.Canvas.Clear(SKColors.Transparent);
-
-            // CompositeGroup 的 canvas 原點＝tileRect 左上，所以一格一格畫；
-            // 效果的計算範圍通常比一格大很多，這裡就是「把這塊重新合成一次」的成本。
-            foreach (var idx in TileIndex.CoveringRect(docRect))
-            {
-                var tileRect = idx.ToPixelRect();
-                var inter = SKRectI.Intersect(tileRect, docRect);
-                if (inter.Width <= 0 || inter.Height <= 0) continue;
-                using var tileSurface = SKSurface.Create(Tile.Info);
-                if (tileSurface == null) continue;
-                tileSurface.Canvas.Clear(SKColors.Transparent);
-                if (!CompositeGroup(group, tileSurface, tileRect, strokeBuffer, floating, detachedLayer)) continue;
-                tileSurface.Canvas.Flush();
-                using var img = tileSurface.Snapshot();
-                surface.Canvas.DrawImage(img, tileRect.Left - docRect.Left, tileRect.Top - docRect.Top);
-            }
+            CompositeGroup(group, surface, tileRect, strokeBuffer, floating, detachedLayer);
             surface.Canvas.Flush();
-        }
-        return pixels;
+            var offset = (long)(inter.Top - docRect.Top) * rowBytes + (inter.Left - docRect.Left) * (long)sizeof(uint);
+            surface.ReadPixels(new SKImageInfo(inter.Width, inter.Height, SKColorType.Bgra8888, SKAlphaType.Premul),
+                destination + (nint)offset, rowBytes, inter.Left - tileRect.Left, inter.Top - tileRect.Top);
+        });
     }
 
     /// <summary>整張合成一批做幾格。執行緒是大家共用的，一次整張丟進去，畫面自己的合成就排不進來。</summary>

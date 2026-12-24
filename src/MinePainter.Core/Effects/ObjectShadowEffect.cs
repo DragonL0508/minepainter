@@ -80,8 +80,9 @@ public sealed record ObjectShadowEffect : IEffect
         var alpha = new byte[w * h];
         var src = ctx.Src;
         var offsets = ExtrusionOffsets(offsetX, offsetY, thickness);
+        var options = new ParallelOptions { CancellationToken = ctx.Cancellation };
         // 每列只由一條執行緒寫（取最大值與位移的順序無關）：厚度大時是幾十趟整片掃描，單執行緒會卡
-        Parallel.For(0, h, y =>
+        Parallel.For(0, h, options, y =>
         {
             var row = y * w;
             for (var k = 0; k < offsets.Count; k++)
@@ -103,7 +104,7 @@ public sealed record ObjectShadowEffect : IEffect
         {
             // 外擴：分離的最大值濾波（水平 + 垂直）
             var tmp = new byte[w * h];
-            Parallel.For(0, h, y =>
+            Parallel.For(0, h, options, y =>
             {
                 for (var x = 0; x < w; x++)
                 {
@@ -117,7 +118,7 @@ public sealed record ObjectShadowEffect : IEffect
                     tmp[y * w + x] = m;
                 }
             });
-            Parallel.For(0, h, y =>
+            Parallel.For(0, h, options, y =>
             {
                 for (var x = 0; x < w; x++)
                 {

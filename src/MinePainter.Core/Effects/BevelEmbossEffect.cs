@@ -83,7 +83,7 @@ public sealed record BevelEmbossEffect : IEffect
         var h = ctx.Height + pad * 2;
 
         var height = HeightField(ctx, pad, size);
-        if (soften > 0) height = DistanceTransform.BoxBlur(DistanceTransform.BoxBlur(height, w, h, soften), w, h, soften);
+        if (soften > 0) height = DistanceTransform.BoxBlur(DistanceTransform.BoxBlur(height, w, h, soften, ctx.Cancellation), w, h, soften, ctx.Cancellation);
 
         // 光源向量（螢幕座標 y 往下）：方位角逆時針、高度角抬起
         var az = ctx.FollowedAngleCcw(Angle, RelativeToObject) * MathF.PI / 180f;

@@ -24,8 +24,8 @@ namespace MinePainter.Core.Tests.Perf;
 ///
 /// 數字怎麼讀：
 /// 　• 單項＝在呼叫端（App 裡就是 UI 執行緒）同步跑完的毫秒數，也就是使用者感受到的那一下卡頓。
-/// 　• 「→畫布合成完成」＝從開始到效果算完、合成器把髒格全部合成完。含合成器對剛改過的格子的
-/// 　　冷卻時間（Compositor.DirtyCoolDownMs）。App 的 GPU 圖層路徑不看合成結果，所以這是上界。
+/// 　• 「→畫布合成完成」＝從開始到畫面要看的都好了：效果算完、背景重取樣換進圖層。跟 App 一樣開著
+/// 　　「有人要才合成」（Compositor.OnDemand），整份文件重新合成只有「合成器」領域在量。
 /// 　• 「→背景處理期間等文件鎖最久」＝等合成的那段時間裡，這條執行緒拿 Document.SyncRoot 最久等了多久
 /// 　　（約每 15 ms 試一次，超過 8 ms 才寫）。工作搬到背景之後，卡頓會從「單項」搬到這一行。
 /// 　• 連續手勢每一步各量一次，寫「步數、平均、p95、最大」。
@@ -121,7 +121,7 @@ public sealed partial class LargeImagePerf
         (_w, _h, _record) = (FullSize.Width, FullSize.Height, true);
         WriteLine($"# {area} | {Configuration} | {_w}x{_h} | ProcessorCount={Environment.ProcessorCount} | " +
                   $".NET {Environment.Version} | {DateTime.Now:yyyy-MM-dd HH:mm} | 單項＝呼叫端同步毫秒；" +
-                  $"「→畫布合成完成」含合成器冷卻 {Compositor.DirtyCoolDownMs} ms；手勢每步間隔 {StepIntervalMs} ms；" +
+                  $"像素剛改過的地方冷卻 {Compositor.DirtyCoolDownMs} ms 才重算效果；手勢每步間隔 {StepIntervalMs} ms；" +
                   $"操作名稱裡的座標與尺寸以 {RefW}x{RefH} 為準");
         Scene(body);
     }
@@ -385,6 +385,7 @@ public sealed partial class LargeImagePerf
     {
         // App 一律開著 GPU 圖層渲染（CanvasView.SetSession）：覆疊與殘影什麼時候交還，是跟著它走的
         var s = new EditorSession(doc) { LiveElementRendering = true, DeferStamping = true };
+        s.Compositor.OnDemand = true; // 同上：畫面不看合成結果，沒有人要的格就不合成
         s.Move.ViewScale = ViewScale;
         s.Move.HandleTolerance = HandleTolerance;
         return s;

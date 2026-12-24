@@ -40,7 +40,7 @@ public class LayerEffectStackTests
     /// 看得到的圖層先算（GIMP 的 priority rect）：畫面外的圖層照樣會算，只是排在後面。
     /// </summary>
     [Fact]
-    public void RenderPending_ComputesLayersInsideThePriorityRectFirst()
+    public void RenderNext_ComputesLayersInsideThePriorityRectFirst()
     {
         using var doc = ImageCodec.CreateBlankDocument(1024, 512, SKColors.Transparent);
 
@@ -66,7 +66,7 @@ public class LayerEffectStackTests
         LayerEffectRenderer.LayerRendered += OnRendered;
         try
         {
-            LayerEffectRenderer.RenderPending(doc, priority: new SKRectI(0, 0, 256, 512));
+            while (LayerEffectRenderer.RenderNext(doc, priority: new SKRectI(0, 0, 256, 512)) == 0) { }
         }
         finally
         {

@@ -159,12 +159,17 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         var docT = Math.Max(0, (0 - _viewport.OffsetY) * invS);
         var docR = Math.Min(_docWidth, (Bounds.Width - _viewport.OffsetX) * invS);
         var docB = Math.Min(_docHeight, (Bounds.Height - _viewport.OffsetY) * invS);
+        var c0 = Math.Clamp((int)(docL / Tile.Size), 0, _compositor.TileCols - 1);
+        var r0 = Math.Clamp((int)(docT / Tile.Size), 0, _compositor.TileRows - 1);
+        var c1 = Math.Clamp((int)((docR - 1) / Tile.Size), 0, _compositor.TileCols - 1);
+        var r1 = Math.Clamp((int)((docB - 1) / Tile.Size), 0, _compositor.TileRows - 1);
 
         // GPU 路徑：直接走圖層樹，效果交給 Skia 濾鏡。處理不了就 false，照舊走下面的 tile。
         var gpuDrew = false;
         var deviceScale = DeviceScale(canvas);
         if (docR > docL && docB > docT)
         {
+            _compositor.SetVisibleTiles(new SKRectI(c0, r0, c1, r1)); // 不看合成結果也要報：效果先算看得到的
             var visible = new SKRectI((int)docL, (int)docT, (int)Math.Ceiling(docR), (int)Math.Ceiling(docB));
             var lockStart = frameClock.Elapsed.TotalMilliseconds;
             lock (_session.Document.SyncRoot)
@@ -172,17 +177,11 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
                 lockWaitMs = frameClock.Elapsed.TotalMilliseconds - lockStart;
                 gpuDrew = _gpuRenderer.TryDraw(canvas, _session, visible, deviceScale, lease.GrContext);
             }
+            _compositor.OnDemand = gpuDrew;
         }
 
         if (!gpuDrew && docR > docL && docB > docT)
         {
-            var c0 = Math.Clamp((int)(docL / Tile.Size), 0, _compositor.TileCols - 1);
-            var r0 = Math.Clamp((int)(docT / Tile.Size), 0, _compositor.TileRows - 1);
-            var c1 = Math.Clamp((int)((docR - 1) / Tile.Size), 0, _compositor.TileCols - 1);
-            var r1 = Math.Clamp((int)((docB - 1) / Tile.Size), 0, _compositor.TileRows - 1);
-
-            _compositor.SetVisibleTiles(new SKRectI(c0, r0, c1, r1));
-
             var quality = QualityFor(_viewport.Scale);
             using var tilePaint = new SKPaint { FilterQuality = quality };
 

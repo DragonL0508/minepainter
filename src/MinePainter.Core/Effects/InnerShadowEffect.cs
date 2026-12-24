@@ -67,7 +67,7 @@ public sealed record InnerShadowEffect : IEffect
         // 位移後的形狀（畫布外／來源外視為透明）
         var shifted = new byte[w * h];
         var source = ctx.Src;
-        Parallel.For(0, h, y =>
+        Parallel.For(0, h, new ParallelOptions { CancellationToken = ctx.Cancellation }, y =>
         {
             for (var x = 0; x < w; x++)
             {
@@ -76,7 +76,7 @@ public sealed record InnerShadowEffect : IEffect
                 shifted[y * w + x] = (uint)sx < (uint)w && (uint)sy < (uint)h ? (byte)A(source[sy * w + sx]) : (byte)0;
             }
         });
-        if (choke > 0) shifted = Erode(shifted, w, h, choke);
+        if (choke > 0) shifted = Erode(shifted, w, h, choke, ctx.Cancellation);
 
         // 陰影 = 原形狀 ∧ ¬位移形狀，上色後模糊
         var shadow = new uint[w * h];
@@ -111,11 +111,12 @@ public sealed record InnerShadowEffect : IEffect
     }
 
     /// <summary>分離的最小值濾波（水平 + 垂直），把形狀往內縮 r 格。</summary>
-    internal static byte[] Erode(byte[] alpha, int w, int h, int r)
+    internal static byte[] Erode(byte[] alpha, int w, int h, int r, CancellationToken ct)
     {
         var tmp = new byte[w * h];
         var dst = new byte[w * h];
-        Parallel.For(0, h, y =>
+        var options = new ParallelOptions { CancellationToken = ct };
+        Parallel.For(0, h, options, y =>
         {
             for (var x = 0; x < w; x++)
             {
@@ -129,7 +130,7 @@ public sealed record InnerShadowEffect : IEffect
                 tmp[y * w + x] = m;
             }
         });
-        Parallel.For(0, h, y =>
+        Parallel.For(0, h, options, y =>
         {
             for (var x = 0; x < w; x++)
             {

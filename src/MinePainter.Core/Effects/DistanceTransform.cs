@@ -29,8 +29,8 @@ internal static class DistanceTransform
         {
             for (var x = 0; x < w; x++)
                 d[y * w + x] = SeedFromCoverage(A(ctx.SrcOrTransparent(x - pad, y - pad)));
-        });
-        Propagate(d, w, h);
+        }, ctx.Cancellation);
+        Propagate(d, w, h, ctx.Cancellation);
         return d;
     }
 
@@ -45,12 +45,13 @@ internal static class DistanceTransform
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
         var n = w * h;
+        var ct = ctx.Cancellation;
         // 膨脹：離邊緣 ≤ r 的都算形狀；接著算「到膨脹形狀之外」的距離。
         // 邊界不二值化：以「在膨脹形狀之外的程度」當覆蓋率（一格內的線性過渡），種子偏移同 FromAlpha。
         var toOutside = new float[n];
         for (var i = 0; i < n; i++)
             toOutside[i] = SeedFromCoverage((int)MathF.Round(Math.Clamp(dist[i] - r + 0.5f, 0f, 1f) * 255));
-        Propagate(toOutside, w, h);
+        Propagate(toOutside, w, h, ct);
         // 侵蝕：離外側 > r 的才留下 = 閉運算結果（一格內線性覆蓋率）
         var coverage = new float[n];
         for (var i = 0; i < n; i++)
@@ -60,21 +61,21 @@ internal static class DistanceTransform
         // 再做一次尺度 r 的低通：覆蓋率用半徑 r 的方框模糊，再以 (2r+1) 倍增益拉回一格寬的過渡
         //（直邊經方框模糊是寬 2r+1 的線性斜坡，乘回去就是原邊；單一像素的凸起則被平均掉、只剩 1/(2r+1) 格）。
         // 代價：比 r 還細的筆畫會被平均到消失 —— 平滑是使用者自己開的，半徑由他決定。
-        var blurred = BoxBlur(BoxBlur(coverage, w, h, r), w, h, r); // 兩趟方框 ≈ 三角核，高頻壓得更乾淨；中心斜率仍是 1/(2r+1)
+        var blurred = BoxBlur(BoxBlur(coverage, w, h, r, ct), w, h, r, ct); // 兩趟方框 ≈ 三角核，高頻壓得更乾淨；中心斜率仍是 1/(2r+1)
         var gain = 2f * r + 1f;
         for (var i = 0; i < n; i++)
         {
             var c = Math.Clamp((blurred[i] - 0.5f) * gain + 0.5f, 0f, 1f);
             dist[i] = SeedFromCoverage((int)MathF.Round(c * 255));
         }
-        Propagate(dist, w, h);
+        Propagate(dist, w, h, ct);
 
         // 最後再把距離場本身低通一次（兩趟方框）：外框外緣是距離場的等值線，
         // 來源的殘餘小起伏在距離場裡是寬約 2√(2·width) 的淺凹凸，這一步把它們抹平。
         // 直邊的距離場是線性的、模糊後不變；離內容 < 2·半徑 的地方會混到內側的 0，
         // 所以半徑由呼叫端依外框寬度限制（外框效果傳 min(r, width/2)），外緣不受影響。
         var rd = distanceBlur < 0 ? r : distanceBlur;
-        return rd <= 0 ? dist : BoxBlur(BoxBlur(dist, w, h, rd), w, h, rd);
+        return rd <= 0 ? dist : BoxBlur(BoxBlur(dist, w, h, rd, ct), w, h, rd, ct);
     }
 
     /// <summary>
@@ -100,8 +101,8 @@ internal static class DistanceTransform
                     : ctx.SrcOrTransparent(x - pad, y - pad);
                 d[y * w + x] = SeedFromCoverage(255 - A(p)); // 種子 = 透明程度
             }
-        });
-        Propagate(d, w, h);
+        }, ctx.Cancellation);
+        Propagate(d, w, h, ctx.Cancellation);
         return d;
     }
 
@@ -127,7 +128,7 @@ internal static class DistanceTransform
                     ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
                     : ctx.SrcOrTransparent(x - pad, y - pad);
             }
-        });
+        }, ctx.Cancellation);
         return buf;
     }
 
@@ -143,7 +144,7 @@ internal static class DistanceTransform
     /// 都是 FromAlpha 的種子（值夾在 −0.5..0），所以它在物件內部量不出深度；ToTransparent 反之。
     /// 取「有內容的用到空白的距離、空白的用到內容的距離取負」，兩側就都是真正的距離。
     /// </summary>
-    public static float[] SignedFromCoverage(byte[] coverage, int w, int h)
+    public static float[] SignedFromCoverage(byte[] coverage, int w, int h, CancellationToken ct)
     {
         var n = w * h;
         var toEmpty = new float[n];
@@ -154,15 +155,15 @@ internal static class DistanceTransform
             toEmpty[i] = SeedFromCoverage(255 - c);
             toContent[i] = SeedFromCoverage(c);
         }
-        Propagate(toEmpty, w, h);
-        Propagate(toContent, w, h);
+        Propagate(toEmpty, w, h, ct);
+        Propagate(toContent, w, h, ct);
         for (var i = 0; i < n; i++)
             if (coverage[i] == 0) toEmpty[i] = -toContent[i];
         return toEmpty;
     }
 
     /// <summary>可分離的方框模糊（半徑 r，邊界取最近值），O(w·h)。羽化也拿它疊出三角核。</summary>
-    internal static float[] BoxBlur(float[] src, int w, int h, int r)
+    internal static float[] BoxBlur(float[] src, int w, int h, int r, CancellationToken ct)
     {
         var tmp = new float[w * h];
         var dst = new float[w * h];
@@ -177,7 +178,7 @@ internal static class DistanceTransform
                 tmp[row + x] = sum * inv;
                 sum += src[row + Math.Clamp(x + r + 1, 0, w - 1)] - src[row + Math.Clamp(x - r, 0, w - 1)];
             }
-        });
+        }, ct);
         ParallelFor(0, w, x => // 縱向每欄獨立
         {
             float sum = 0;
@@ -187,7 +188,7 @@ internal static class DistanceTransform
                 dst[y * w + x] = sum * inv;
                 sum += tmp[Math.Clamp(y + r + 1, 0, h - 1) * w + x] - tmp[Math.Clamp(y - r, 0, h - 1) * w + x];
             }
-        });
+        }, ct);
         return dst;
     }
 
@@ -202,7 +203,7 @@ internal static class DistanceTransform
     /// 兩趟的「每欄」與「每列」彼此獨立，所以都直接分到所有核心上跑 ——
     /// 4K 的文字外框／陰影一次要掃兩百萬個像素，單執行緒就是拖曳時那半秒的卡頓。
     /// </summary>
-    private static void Propagate(float[] d, int w, int h)
+    private static void Propagate(float[] d, int w, int h, CancellationToken ct)
     {
         var inf = (float)(w + h + 1);
         // 第一趟：每欄的垂直距離 g（種子＝0），另帶著「最近種子的偏移」gt 一路傳下去
@@ -236,7 +237,7 @@ internal static class DistanceTransform
                     gt[i] = gt[i + w];
                 }
             }
-        });
+        }, ct);
 
         // 第二趟：每列取拋物線下包絡，最後把該種子的偏移加回去（s/t/gy 是每列的暫存，各執行緒一份）
         ParallelFor(0, h, () => (S: new int[w], T: new int[w], Gy: new float[w]), (y, scratch) =>
@@ -275,23 +276,23 @@ internal static class DistanceTransform
                 d[row + u] = Math.Max(0f, MathF.Sqrt(F(u, s[q])) + gt[row + s[q]]);
                 if (u == t[q]) q--;
             }
-        });
+        }, ct);
     }
 
     /// <summary>小工作量就別開執行緒（開銷比省下的多）。</summary>
     private const int ParallelThreshold = 64;
 
-    private static void ParallelFor(int from, int to, Action<int> body)
+    private static void ParallelFor(int from, int to, Action<int> body, CancellationToken ct)
     {
         if (to - from < ParallelThreshold || Environment.ProcessorCount < 2)
         {
             for (var i = from; i < to; i++) body(i);
             return;
         }
-        System.Threading.Tasks.Parallel.For(from, to, body);
+        Parallel.For(from, to, new ParallelOptions { CancellationToken = ct }, body);
     }
 
-    private static void ParallelFor<TLocal>(int from, int to, Func<TLocal> init, Action<int, TLocal> body)
+    private static void ParallelFor<TLocal>(int from, int to, Func<TLocal> init, Action<int, TLocal> body, CancellationToken ct)
     {
         if (to - from < ParallelThreshold || Environment.ProcessorCount < 2)
         {
@@ -299,7 +300,7 @@ internal static class DistanceTransform
             for (var i = from; i < to; i++) body(i, local);
             return;
         }
-        System.Threading.Tasks.Parallel.For(from, to, init, (i, _, local) =>
+        Parallel.For(from, to, new ParallelOptions { CancellationToken = ct }, init, (i, _, local) =>
         {
             body(i, local);
             return local;

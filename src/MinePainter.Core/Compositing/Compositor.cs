@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using MinePainter.Core.Documents;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
@@ -14,10 +13,11 @@ namespace MinePainter.Core.Compositing;
 /// - render thread 每幀 TryGetTile；miss 的格自動排入佇列。
 /// - worker thread 優先合成 viewport 內的 dirty tile，完成後發 TilesReady。
 /// - 換下的舊 SKImage 進 retire 佇列，render thread 每幀 CollectRetired 延後釋放。
+/// - 效果堆疊由另外的執行緒算（Compositor.Effects.cs），快取的記憶體在 Compositor.Cache.cs。
 ///
-/// M1：只有 root 一層快取；M3 加每群組 GroupCache。
+/// 兩種模式：平常把整份文件都合成好等著看；<see cref="OnDemand"/> 時只合成有人明確要的格。
 /// </summary>
-public sealed class Compositor : IDisposable
+public sealed partial class Compositor : IDisposable
 {
     private readonly Document _document;
     private readonly StrokeBuffer? _strokeBuffer;
@@ -26,7 +26,7 @@ public sealed class Compositor : IDisposable
     /// <summary>拖曳中、已從合成結果拆下來改由畫面覆疊呈現的圖層（見 EditorSession.LayerOverlay）。</summary>
     private readonly Func<(Guid? Id, bool IncludesElements)>? _detachedProvider;
 
-    private readonly Thread[] _workers;
+    private readonly Thread _worker;
     private readonly CancellationTokenSource _cts = new();
 
     private readonly object _dirtyGate = new();
@@ -41,15 +41,6 @@ public sealed class Compositor : IDisposable
     /// 領走但還沒畫完的期間快取裡還是舊圖，這時報乾淨，畫面就會閃一下「東西不見了」。
     /// </summary>
     private readonly HashSet<TileIndex> _inFlight = new();
-
-    private readonly ConcurrentDictionary<TileIndex, SKImage?> _cache = new();
-
-    /// <summary>每格最後被用到的時間戳（LRU 淘汰用；全透明的格不計，它們不佔像素記憶體）。</summary>
-    private readonly ConcurrentDictionary<TileIndex, long> _touch = new();
-    private long _touchClock;
-
-    private readonly ConcurrentQueue<(long Gen, SKImage Image)> _retired = new();
-    private long _collectGen;
 
     // tile 格座標範圍（含端點）；worker 優先處理。畫面還沒報過範圍前是空的
     // —— 預設值 (0,0,0,0) 會被當成「左上那一格看得到」，效果與 tile 都會被排錯優先序。
@@ -68,58 +59,14 @@ public sealed class Compositor : IDisposable
     public TimeSpan RenderTime => TimeSpan.FromSeconds(
         (double)Interlocked.Read(ref _renderTicks) / System.Diagnostics.Stopwatch.Frequency);
 
-    /// <summary>診斷：目前快取著的 tile 數（含全透明格 —— 那些不佔像素記憶體）。</summary>
-    public int CachedTileCount => _cache.Count;
-
-    /// <summary>診斷：合成快取實際佔的像素記憶體（bytes）。</summary>
-    public long CachedBytes => (long)_imageTiles * Tile.BytesPerTile;
-
-    private int _imageTiles; // 非透明（＝真的佔記憶體）的格數
-
-    /// <summary>診斷：累計因為超出預算被淘汰的格數。</summary>
-    public long EvictedTiles => Interlocked.Read(ref _evicted);
-
-    private long _evicted;
-
-    /// <summary>
-    /// 合成快取的記憶體預算（bytes）。GEGL 的 tile-cache 預設吃一半的 RAM 並在超出時淘汰／落盤；
-    /// 我們的快取是純加速結構（丟了就重算），所以只淘汰、不落盤。
-    /// 超出時從「看不到的格」裡挑最久沒用到的丟（可見範圍永遠留著，否則畫面會自己閃）。
-    /// </summary>
-    public long CacheBudgetBytes
-    {
-        get => _cacheBudgetBytes;
-        set
-        {
-            _cacheBudgetBytes = value;
-            TrimCache(); // 調小了要立刻生效，不能等下一批合成（可能永遠不會再有）
-        }
-    }
-
-    private long _cacheBudgetBytes = DefaultBudgetBytes;
-
-    /// <summary>預設預算：實體記憶體的 1/8，夾在 64 MB ~ 512 MB 之間。</summary>
-    public static long DefaultBudgetBytes { get; } = ComputeDefaultBudget();
-
-    private static long ComputeDefaultBudget()
-    {
-        long total;
-        try
-        {
-            total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        }
-        catch
-        {
-            total = 0;
-        }
-        if (total <= 0) total = 8L * 1024 * 1024 * 1024;
-        return Math.Clamp(total / 8, 64L * 1024 * 1024, 512L * 1024 * 1024);
-    }
-
-    /// <summary>診斷：還在排隊等合成的 tile 數（＝畫面落後多少）。</summary>
+    /// <summary>診斷：還在排隊等合成的 tile 數（＝畫面落後多少）。<see cref="OnDemand"/> 時只算有人要的。</summary>
     public int DirtyCount
     {
-        get { lock (_dirtyGate) return _dirty.Count + _inFlight.Count; }
+        get
+        {
+            lock (_dirtyGate)
+                return _inFlight.Count + (_onDemand ? _dirty.Values.Count(tick => tick == 0) : _dirty.Count);
+        }
     }
 
     /// <summary>
@@ -149,6 +96,42 @@ public sealed class Compositor : IDisposable
         lock (_dirtyGate) return !_dirty.ContainsKey(idx) && !_inFlight.Contains(idx);
     }
 
+    private volatile bool _onDemand;
+
+    /// <summary>
+    /// 有人要才合成。畫面由 GPU 直接走圖層樹、沒有人在看合成結果時打開（見 CanvasDrawOperation）：
+    /// 剩下滴管會看，卻要在每次改動後一批一批握著 Document.SyncRoot 重算整份文件，還佔著一整張圖的記憶體。
+    ///
+    /// 打開時把快取還給系統，改動只記帳；<see cref="TryGetTile"/> 要到的格才排隊，<see cref="SamplePixel"/> 當場合成。
+    /// 沒合成過的格都算髒的，所以 <see cref="IsTileClean"/>／<see cref="IsRegionClean"/> 說的仍是實話；
+    /// 關掉之後那些髒格照平常的規矩補上。
+    /// </summary>
+    public bool OnDemand
+    {
+        get => _onDemand;
+        set
+        {
+            lock (_dirtyGate)
+            {
+                if (_onDemand == value) return;
+                _onDemand = value;
+                if (value) MarkCanvasDirtyLocked();
+                Monitor.PulseAll(_dirtyGate);
+            }
+            if (!value) return;
+            DropImages(Retire);
+            ReleaseGroupCaches();
+        }
+    }
+
+    /// <summary>整張畫布都標成「現在改的」。呼叫端須持 _dirtyGate。</summary>
+    private void MarkCanvasDirtyLocked()
+    {
+        var now = Environment.TickCount64;
+        _dirty.Clear();
+        foreach (var idx in TileIndex.CoveringRect(_document.Bounds)) _dirty[idx] = now;
+    }
+
     public Compositor(Document document, StrokeBuffer? strokeBuffer = null,
         Func<Selections.FloatingSelection?>? floatingProvider = null,
         Func<(Guid? Id, bool IncludesElements)>? detachedLayerProvider = null)
@@ -163,22 +146,20 @@ public sealed class Compositor : IDisposable
         // 初始全域 dirty：所有涵蓋文件的 tile
         MarkDirty(document.Bounds);
 
-        // 多條 worker：貴的是效果堆疊的計算（在鎖外、算在私有緩衝上），那部分可以真的同時跑；
-        // tile 合成仍舊各自取一次 Document.SyncRoot，彼此序列化。
-        _workers = new Thread[WorkerCount];
-        for (var i = 0; i < _workers.Length; i++)
-        {
-            _workers[i] = new Thread(WorkerLoop)
-            {
-                Name = $"MinePainter.Compositor.{i}",
-                IsBackground = true,
-            };
-            _workers[i].Start();
-        }
+        // 一條就夠：一批之內本來就攤在多核上（見 RenderBatch），多開幾條只是輪流搶同一把 Document.SyncRoot，
+        // 介面執行緒更難插隊。
+        _worker = StartThread(WorkerLoop, "MinePainter.Compositor");
+        _effectThreads = new Thread[EffectThreadCount];
+        for (var i = 0; i < _effectThreads.Length; i++)
+            _effectThreads[i] = StartThread(EffectLoop, $"MinePainter.Effects.{i}");
     }
 
-    /// <summary>worker 條數：效果堆疊能同時算幾層。太多沒有用（單一效果內部本來就吃滿核心）。</summary>
-    private static readonly int WorkerCount = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+    private static Thread StartThread(ThreadStart body, string name)
+    {
+        var thread = new Thread(body) { Name = name, IsBackground = true };
+        thread.Start();
+        return thread;
+    }
 
     public int TileCols => (_document.Width + Tile.Size - 1) / Tile.Size;
     public int TileRows => (_document.Height + Tile.Size - 1) / Tile.Size;
@@ -204,32 +185,27 @@ public sealed class Compositor : IDisposable
     /// </summary>
     public bool TryGetTile(TileIndex idx, out SKImage? image)
     {
-        if (_cache.TryGetValue(idx, out image))
-        {
-            if (image != null) _touch[idx] = Interlocked.Increment(ref _touchClock);
-            return true; // dirty 但有舊圖：先給舊圖，新圖合成完會通知
-        }
+        var found = _cache.TryGetValue(idx, out image);
+        if (image != null) _touch[idx] = Interlocked.Increment(ref _touchClock);
+        if (found && !_onDemand) return true; // dirty 但有舊圖：先給舊圖，新圖合成完會通知
 
         lock (_dirtyGate)
         {
-            if (!_inFlight.Contains(idx) && _dirty.TryAdd(idx, 0)) Monitor.PulseAll(_dirtyGate);
+            // 平常模式的髒格本來就在排隊，只有被淘汰掉的要補；OnDemand 的髒格要有人開口才算
+            var ask = _dirty.TryGetValue(idx, out var since) ? _onDemand && since != 0 : !found;
+            if (ask && !_inFlight.Contains(idx))
+            {
+                _dirty[idx] = 0;
+                Monitor.PulseAll(_dirtyGate);
+            }
         }
-        image = null;
-        return false;
+        return found;
     }
 
     /// <summary>畫布尺寸變了：舊的合成快取整批作廢（tile 網格範圍也不同了）。</summary>
     private void OnDocumentSizeChanged()
     {
-        foreach (var key in _cache.Keys)
-        {
-            if (_cache.TryRemove(key, out var img) && img != null)
-            {
-                Interlocked.Decrement(ref _imageTiles);
-                _retired.Enqueue((Volatile.Read(ref _collectGen), img));
-            }
-        }
-        _touch.Clear();
+        DropImages(Retire);
         lock (_dirtyGate) _dirty.Clear();
         MarkDirty(_document.Bounds);
     }
@@ -243,59 +219,25 @@ public sealed class Compositor : IDisposable
             foreach (var idx in TileIndex.CoveringRect(docRect))
             {
                 if (idx.X < 0 || idx.Y < 0 || idx.X >= TileCols || idx.Y >= TileRows) continue;
-                any |= !_dirty.ContainsKey(idx);
+                var known = _dirty.TryGetValue(idx, out var since);
+                any |= !known;
+                if (known && since == 0 && _onDemand) continue; // 有人在等這一格，別把他的要求蓋掉
                 _dirty[idx] = now; // 每改一次就重新計時：還在被拖的格子一直是「熱的」
             }
         }
-        if (any)
+        if (any && !_onDemand)
         {
             lock (_dirtyGate) Monitor.PulseAll(_dirtyGate);
         }
-    }
-
-    /// <summary>
-    /// 交一張不再使用的影像給退役佇列延後釋放。
-    /// render thread 這一幀可能還在畫它 —— 就地 Dispose 會撞上。
-    /// </summary>
-    public void Retire(SKImage image) => _retired.Enqueue((Volatile.Read(ref _collectGen), image));
-
-    /// <summary>render thread 每幀呼叫：釋放退役超過兩代的影像。</summary>
-    public void CollectRetired()
-    {
-        var gen = Interlocked.Increment(ref _collectGen);
-        while (_retired.TryPeek(out var entry) && entry.Gen <= gen - 3)
-        {
-            if (_retired.TryDequeue(out entry)) entry.Image.Dispose();
-        }
-    }
-
-    // ---- 全域退役佇列（背景分頁用）----
-    //
-    // 切到背景的分頁自己沒有幀，收不了自己的退役佇列；但它交出來的影像 render thread
-    // 這一幀可能還在畫（切換的瞬間）。所以改交給全域佇列，由「目前正在畫的那個」畫布
-    // 每幀順手收 —— 同樣是延後三代才真的 Dispose。
-
-    private static readonly ConcurrentQueue<(long Gen, SKImage Image)> GlobalRetired = new();
-    private static long _globalGen;
-
-    private static void RetireGlobal(SKImage image) =>
-        GlobalRetired.Enqueue((Interlocked.Read(ref _globalGen), image));
-
-    /// <summary>render thread 每幀呼叫（與 <see cref="CollectRetired"/> 同一處）。</summary>
-    public static void CollectGlobalRetired()
-    {
-        var gen = Interlocked.Increment(ref _globalGen);
-        while (GlobalRetired.TryPeek(out var entry) && entry.Gen <= gen - 3)
-        {
-            if (GlobalRetired.TryDequeue(out entry)) entry.Image.Dispose();
-        }
+        // 換效果堆疊一定是整張失效：馬上叫醒。單筆編輯還要等冷卻，效果執行緒自己會看到
+        if (docRect == _document.Bounds) WakeEffects();
     }
 
     /// <summary>暫停中（切到背景的分頁）：合成快取已經丟掉，worker 沒事做。</summary>
     public bool IsSuspended { get; private set; }
 
     /// <summary>
-    /// 分頁切到背景：丟掉整份合成快取與群組快取。
+    /// 分頁切到背景：丟掉整份合成快取與群組快取，算到一半的效果也叫停。
     ///
     /// 合成快取涵蓋的是「整份文件」而不是只有看得到的部分（這樣拉動畫面才不會等），
     /// 一份 4000×3000 的文件就是 48 MB —— 開五個分頁，其中四個看不到的白白佔著。
@@ -305,114 +247,69 @@ public sealed class Compositor : IDisposable
     {
         if (IsSuspended) return;
         IsSuspended = true;
+        CancelEffects();
 
         lock (_dirtyGate) _dirty.Clear();
-
-        foreach (var key in _cache.Keys)
-        {
-            if (_cache.TryRemove(key, out var img) && img != null)
-            {
-                Interlocked.Decrement(ref _imageTiles);
-                RetireGlobal(img);
-            }
-        }
-        _touch.Clear();
+        DropImages(RetireGlobal);
         while (_retired.TryDequeue(out var entry)) RetireGlobal(entry.Image);
-
-        lock (_document.SyncRoot)
-        {
-            foreach (var node in _document.Descendants())
-            {
-                if (node is Layers.GroupLayer group) group.Cache.Release();
-            }
-            _document.Root.Cache.Release();
-        }
+        ReleaseGroupCaches();
     }
 
-    /// <summary>分頁切回前景：整份重新排隊合成（可見的先）。</summary>
+    /// <summary>分頁切回前景：整份重新排隊合成（可見的先），沒算完的效果接著算。</summary>
     public void Resume()
     {
         if (!IsSuspended) return;
+        lock (_effectGate) _effectCts = new CancellationTokenSource();
         IsSuspended = false;
-        MarkDirty(_document.Bounds);
+        MarkDirty(_document.Bounds); // 整張失效，效果執行緒也會被叫醒
     }
 
     private void WorkerLoop()
     {
         var token = _cts.Token;
-        try
+        while (!token.IsCancellationRequested)
         {
+            lock (_dirtyGate)
+            {
+                // 沒有「冷了的」（OnDemand 時是「有人要的」）格子就睡著
+                while (!token.IsCancellationRequested && NextReadyDelayLocked() is > 0 and var wait)
+                    Monitor.Wait(_dirtyGate, wait);
+            }
+
+            var rendered = 0;
+            var batch = new List<TileIndex>(BatchSize);
+            var waitedForEffects = 0;
             while (!token.IsCancellationRequested)
             {
-                lock (_dirtyGate)
+                // 效果還沒算完就先別合成：那樣合出來的是「效果還在舊位置／還沒套上」的樣子，
+                // 而覆疊與殘影正是靠「合成器追上了沒」決定什麼時候交還畫面的。
+                // 等太久就照樣合成：效果一直算不完（例如某個效果每次都出錯重排）的話，
+                // 畫面停在舊 tile 上不會自己好，而合成出來的至少是最新的像素。
+                if (waitedForEffects < 2000 && Effects.LayerEffectRenderer.HasPendingWork(_document))
                 {
-                    // 沒有「冷了的」格子就睡著。逾時上限 100 ms：醒來順便跑一輪效果堆疊、
-                    // 收拾取消與偶發的漏叫。
-                    while (!token.IsCancellationRequested)
-                    {
-                        var wait = NextReadyDelayLocked();
-                        if (wait <= 0) break;
-                        // 逾時且沒有格子在排：真的出去跑一輪效果堆疊。畫布外的變更不會標髒任何格子
-                        // （Document.NotifyChanged 裁掉了），不這樣做的話那一層的效果快取永遠沒人算 ——
-                        // 物件在畫布外被復原後，快取停在舊的樣子（選取框、伸進畫布的陰影都跟著錯）。
-                        if (!Monitor.Wait(_dirtyGate, Math.Min(wait, 100)) && _dirty.Count == 0 && !IsSuspended) break;
-                    }
+                    lock (_dirtyGate) Monitor.Wait(_dirtyGate, 10);
+                    waitedForEffects += 10;
+                    continue;
                 }
-                if (token.IsCancellationRequested) break;
 
-                var rendered = 0;
-                var batch = new List<TileIndex>(BatchSize);
-                var waitedForEffects = 0L;
-                while (!token.IsCancellationRequested)
-                {
-                    // 效果堆疊先於 tile：有圖層的效果快取髒了就先算（鎖外計算，不擋 UI）
-                    try
-                    {
-                        Effects.LayerEffectRenderer.RenderPending(_document, token, ReadGroupSourceLocked,
-                            VisibleDocRect);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception)
-                    {
-                        // 效果算壞了不該讓合成器死掉；下一輪會再試
-                    }
-                    // 效果還沒算完就先別合成：那樣合出來的是「效果還在舊位置／還沒套上」的樣子，
-                    // 而覆疊與殘影正是靠「合成器追上了沒」決定什麼時候交還畫面的。
-                    // 別的 worker 正在算（工作已被領走）時就在這裡等，回頭再看看有沒有工作可領。
-                    // 等太久就照樣合成：效果一直算不完（例如某個效果每次都出錯重排）的話，
-                    // 畫面停在舊 tile 上不會自己好，而合成出來的至少是最新的像素。
-                    if (waitedForEffects < 2000 && Effects.LayerEffectRenderer.HasPendingWork(_document))
-                    {
-                        lock (_dirtyGate) Monitor.Wait(_dirtyGate, 10);
-                        waitedForEffects += 10;
-                        continue;
-                    }
+                TakeDirtyBatch(batch, BatchSize);
+                if (batch.Count == 0) break;
+                waitedForEffects = 0;
+                var done = RenderBatch(batch);
+                rendered += done;
 
-                    TakeDirtyBatch(batch, BatchSize);
-                    if (batch.Count == 0) break;
-                    waitedForEffects = 0;
-                    RenderBatch(batch);
-                    rendered += batch.Count;
-
-                    // 每完成一小批就通知一次，讓 viewport 邊合成邊顯示
-                    if (rendered % 16 < batch.Count)
-                    {
-                        TrimCache();
-                        TilesReady?.Invoke();
-                    }
-                }
-                if (rendered > 0)
+                // 每完成十幾格就通知一次，讓 viewport 邊合成邊顯示
+                if (rendered % 16 < done)
                 {
                     TrimCache();
                     TilesReady?.Invoke();
                 }
             }
-        }
-        catch (OperationCanceledException)
-        {
+            if (rendered > 0)
+            {
+                TrimCache();
+                TilesReady?.Invoke();
+            }
         }
     }
 
@@ -427,7 +324,7 @@ public sealed class Compositor : IDisposable
         {
             if (_dirty.Count == 0) return;
 
-            var ready = Environment.TickCount64 - DirtyCoolDownMs;
+            var ready = _onDemand ? 0 : Environment.TickCount64 - DirtyCoolDownMs; // OnDemand：有人開口的（0）才做
             var visible = _visibleTiles;
 
             foreach (var (idx, tick) in _dirty)
@@ -469,18 +366,19 @@ public sealed class Compositor : IDisposable
     /// 而畫面根本不看這份結果：GPU 路徑是直接走圖層樹畫的。
     ///
     /// 所以「還在動的格子」先不碰，手一停就補上。有人明確要某一格時（TryGetTile，
-    /// 例如滴管或退回 tile 路徑）時間戳是 0，不受冷卻影響。
+    /// 例如退回 tile 路徑）時間戳是 0，不受冷卻影響。
     /// </summary>
     public static int DirtyCoolDownMs { get; set; } = 120;
 
-    /// <summary>還要多久才有格子可以合成（毫秒）。int.MaxValue ＝ 沒有髒格。呼叫端須持 _dirtyGate。</summary>
+    /// <summary>還要多久才有格子可以合成（毫秒）。int.MaxValue ＝ 沒有。呼叫端須持 _dirtyGate。</summary>
     private int NextReadyDelayLocked()
     {
-        if (_dirty.Count == 0) return int.MaxValue;
+        if (_dirty.Count == 0 || IsSuspended) return int.MaxValue;
         var now = Environment.TickCount64;
         var best = long.MaxValue;
         foreach (var tick in _dirty.Values)
         {
+            if (_onDemand && tick != 0) continue;
             var wait = tick + DirtyCoolDownMs - now;
             if (wait <= 0) return 0;
             if (wait < best) best = wait;
@@ -502,9 +400,67 @@ public sealed class Compositor : IDisposable
     ///
     /// 合成本身是逐格獨立的（每格自己一張 SKSurface，寫進去的快取也是各自的格），
     /// 唯一的共用資源是「不能同時有人改文件」——所以鎖照舊由這裡整批持有，
-    /// 批次內的執行緒一律不再取鎖（取了會等在自己這條 worker 手上的鎖，直接卡死）。
+    /// 批次內的執行緒一律不再取這把鎖（取了會等在自己這條 worker 手上的鎖，直接卡死）。
     /// GEGL 的做法也是同一個形狀：圖不變的期間逐 tile 分派執行緒。
+    ///
+    /// 握滿 <see cref="BatchMs"/> 就不再開新的格，沒輪到的排回去。回傳真的畫了幾格。
     /// </summary>
+    private int RenderBatch(List<TileIndex> batch)
+    {
+        var rendered = 0;
+        var held = 0L;
+        try
+        {
+            lock (_document.SyncRoot)
+            {
+                var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                ResolveOverlaysLocked();
+
+                if (ParallelComposite && batch.Count > 1)
+                {
+                    CompositeWorkers.Run(batch, RenderOrPostpone);
+                }
+                else
+                {
+                    foreach (var idx in batch)
+                    {
+                        // 與並行路徑（CompositeWorkers.Drain）同一條規則：一格算壞維持舊圖，不拖垮整批。
+                        // 這裡沒接的話例外直接衝出背景執行緒，整個程式結束
+                        try { RenderOrPostpone(idx); }
+                        catch (Exception) when (!_cts.IsCancellationRequested) { }
+                    }
+                }
+                held = System.Diagnostics.Stopwatch.GetTimestamp() - start;
+
+                void RenderOrPostpone(TileIndex idx)
+                {
+                    if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BatchMs)
+                    {
+                        RenderTileLocked(idx);
+                        Interlocked.Increment(ref rendered);
+                        return;
+                    }
+                    lock (_dirtyGate)
+                    {
+                        // 等鎖的時候分頁收起來了、畫布變小了，就不必再排
+                        if (!IsSuspended && idx.X < TileCols && idx.Y < TileRows) _dirty.TryAdd(idx, 0);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            FinishBatch(batch); // 鎖外；丟例外也要收尾，不然這批格子永遠算「進行中」
+        }
+        var heldMs = held * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if (heldMs > _maxBatchLockMs) _maxBatchLockMs = heldMs;
+        Interlocked.Add(ref _renderTicks, held);
+        TrimCache(); // 每批都看一眼（沒超出預算時只是比一個數字）
+        Interlocked.Add(ref _tilesRendered, rendered);
+        Thread.SpinWait(LockGapSpins);
+        return rendered;
+    }
+
     private double _maxBatchLockMs;
 
     /// <summary>診斷：自上次讀取以來，單一批次持有 Document.SyncRoot 最久的毫秒數（讀了就歸零）。UI 執行緒被合成器卡多久看這個。</summary>
@@ -515,54 +471,20 @@ public sealed class Compositor : IDisposable
         return v;
     }
 
-    private void RenderBatch(List<TileIndex> batch)
-    {
-        var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        try
-        {
-            lock (_document.SyncRoot)
-            {
-                // 浮動內容與拆離圖層的狀態整批解析一次，**在持鎖的這條執行緒上**。
-                // 這兩個 provider 自己會取 Document.SyncRoot（EditorSession.FloatingOverlay），
-                // 在批次內的執行緒上呼叫就會撞上本執行緒手上的鎖 —— lock 是執行緒綁定的，
-                // 那是死鎖不是等待。順帶語意也更對：同一批格子看到的是同一份狀態。
-                _batchFloating = _floatingProvider?.Invoke();
-                _batchDetached = _detachedProvider?.Invoke() ?? (null, false);
-
-                if (ParallelComposite && batch.Count > 1)
-                {
-                    CompositeWorkers.Run(batch, RenderTileLocked);
-                }
-                else
-                {
-                    foreach (var idx in batch)
-                    {
-                        // 與並行路徑（CompositeWorkers.Drain）同一條規則：一格算壞維持舊圖，不拖垮整批。
-                        // 這裡沒接的話例外直接衝出背景執行緒，整個程式結束
-                        try { RenderTileLocked(idx); }
-                        catch (Exception) when (!_cts.IsCancellationRequested) { }
-                    }
-                }
-            }
-        }
-        finally
-        {
-            FinishBatch(batch); // 鎖外；丟例外也要收尾，不然這批格子永遠算「進行中」
-        }
-        var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - start;
-        var elapsedMs = elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        if (elapsedMs > _maxBatchLockMs) _maxBatchLockMs = elapsedMs;
-        Interlocked.Add(ref _renderTicks, elapsed);
-        TrimCache(); // 每批都看一眼（沒超出預算時只是比一個數字）
-        Interlocked.Add(ref _tilesRendered, batch.Count);
-    }
+    /// <summary>
+    /// 一段一段握鎖的工作，每段之間空這麼久（約 0.1 ms）：一放手就再搶的話，在等的執行緒醒來時鎖又不見了，
+    /// 結果跟從頭握到尾一樣（Monitor 不排隊）。
+    /// </summary>
+    internal const int LockGapSpins = 3000;
 
     /// <summary>
-    /// 一批最多幾格。批次本身（一次取一次鎖）與平行無關，一直是開的。
-    /// 格數＝平行執行緒數：一批剛好一輪，鎖只握一格的時間（2026-09-10 之前是核心數 8 格、
-    /// 4 條執行緒跑兩輪，GPU 路徑拖曳中 UI 執行緒每批都要等 20ms 以上）。
+    /// 一批握著文件鎖多久就收手（毫秒；做到一半的那格會做完）。用時間封頂而不是格數：一格有的 0.1 ms、有的 10 ms，
+    /// 格數訂多了 UI 執行緒要等，訂少了時間都花在叫醒執行緒與放手的空檔上。
     /// </summary>
-    private static readonly int BatchSize = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+    private const int BatchMs = 1;
+
+    /// <summary>一批最多領幾格：夠每條執行緒做滿 <see cref="BatchMs"/> 就好。</summary>
+    private const int BatchSize = 64;
 
     /// <summary>批次內要不要分派到共用執行緒同時合成（見 <see cref="CompositeWorkers"/>）。</summary>
     public static bool ParallelComposite { get; set; } = true;
@@ -575,42 +497,6 @@ public sealed class Compositor : IDisposable
     // 批次內的鐵則：**不准碰任何會取 Document.SyncRoot 的東西**（鎖在協調者這條執行緒手上，
     // 別條執行緒取不到，那是死鎖不是等待）。合成路徑上唯一會取鎖的是浮動內容／拆離圖層
     // 那兩個 provider，已經在 RenderBatch 開頭先解析掉。
-
-    /// <summary>
-    /// 超出預算就淘汰：從「這一刻看不到的格」裡挑最久沒被用到的丟掉，直到回到預算內。
-    /// 可見範圍一律留著 —— 丟了它畫面下一幀就會缺格。
-    /// 丟掉的格只是加速結構，之後有人要就重新排隊合成。
-    /// </summary>
-    private void TrimCache()
-    {
-        var budget = _cacheBudgetBytes;
-        if (budget <= 0 || CachedBytes <= budget) return;
-
-        var visible = _visibleTiles;
-        var target = (long)(budget * 0.9); // 一次多丟一點，免得每合成一格就淘汰一次
-
-        var candidates = new List<(long Touch, TileIndex Idx)>();
-        foreach (var (idx, img) in _cache)
-        {
-            if (img == null) continue;
-            if (idx.X >= visible.Left && idx.X <= visible.Right &&
-                idx.Y >= visible.Top && idx.Y <= visible.Bottom) continue;
-            candidates.Add((_touch.TryGetValue(idx, out var t) ? t : 0, idx));
-        }
-        if (candidates.Count == 0) return;
-
-        candidates.Sort(static (a, b) => a.Touch.CompareTo(b.Touch));
-        foreach (var (_, idx) in candidates)
-        {
-            if (CachedBytes <= target) break;
-            if (!_cache.TryRemove(idx, out var img)) continue; // 別的 worker 剛換掉或丟掉這格：計數歸它減
-            _touch.TryRemove(idx, out _);
-            if (img == null) continue;
-            Interlocked.Decrement(ref _imageTiles);
-            Interlocked.Increment(ref _evicted);
-            _retired.Enqueue((Volatile.Read(ref _collectGen), img));
-        }
-    }
 
     /// <summary>
     /// 合成結果影像的像素緩衝來自 <see cref="TilePool"/>，由 SKImage 的 release callback 歸還。
@@ -669,51 +555,59 @@ public sealed class Compositor : IDisposable
         }
     }
 
-    /// <summary>
-    /// 群組效果的來源像素：把這一組合成起來的樣子讀成 doc 座標的緩衝區（未套群組自身的
-    /// opacity/blend —— 那是疊到下方時才套的）。進行中的筆劃／浮動內容也要畫進去，
-    /// 否則在有效果的群組裡畫畫，畫到一半的筆劃會整個看不見。
-    /// 在 Document.SyncRoot 內、compositor 執行緒上呼叫。
-    /// </summary>
-    private uint[] ReadGroupSourceLocked(GroupLayer group, SKRectI docRect) =>
-        TileCompositing.ReadGroupPixelsLocked(group, docRect, _strokeBuffer,
-            _floatingProvider?.Invoke(), _detachedProvider?.Invoke() ?? (null, false));
-
     /// <summary>同步合成整份文件（匯出／縮圖用），內部自行取得文件鎖。</summary>
     public static SKImage RenderComposite(Document doc) => TileCompositing.RenderComposite(doc);
-
-    /// <summary>離線路徑（匯出／縮圖／烙印）用的群組來源：不含進行中的筆劃與浮動內容。</summary>
-    internal static uint[] StaticGroupSourceLocked(GroupLayer group, SKRectI docRect) =>
-        TileCompositing.ReadGroupPixelsLocked(group, docRect, null, null, (null, false));
 
     private Selections.FloatingSelection? _batchFloating;
     private (Guid? Id, bool IncludesElements) _batchDetached;
 
-    /// <summary>合成一格用的狀態一律取自這一批開頭解析好的那份（見 <see cref="RenderBatch"/>）。</summary>
+    /// <summary>
+    /// 浮動內容與拆離圖層的狀態整批解析一次，**在持鎖的這條執行緒上**。
+    /// 這兩個 provider 自己會取 Document.SyncRoot（EditorSession.FloatingOverlay），
+    /// 在批次內的執行緒上呼叫就會撞上本執行緒手上的鎖 —— lock 是執行緒綁定的，
+    /// 那是死鎖不是等待。順帶語意也更對：同一批格子看到的是同一份狀態。
+    /// </summary>
+    private void ResolveOverlaysLocked()
+    {
+        _batchFloating = _floatingProvider?.Invoke();
+        _batchDetached = _detachedProvider?.Invoke() ?? (null, false);
+    }
+
+    /// <summary>合成一格用的狀態一律取自這一批開頭解析好的那份（見 <see cref="ResolveOverlaysLocked"/>）。</summary>
     private bool CompositeGroup(GroupLayer group, SKSurface surface, SKRectI tileRect) =>
         TileCompositing.CompositeGroup(group, surface, tileRect, _strokeBuffer, _batchFloating, _batchDetached);
 
-    /// <summary>從合成快取取單一像素（滴管用）。未合成處回傳透明。</summary>
+    /// <summary>
+    /// 取合成結果的單一像素（滴管用）。那一格還沒合成、或之後又改過，就當場合成那一格 ——
+    /// 拿到的永遠是現在的顏色，不是上一次合成的。畫布外回傳透明。
+    /// </summary>
     public unsafe SKColor SamplePixel(int x, int y)
     {
+        if (!_document.Bounds.Contains(x, y)) return SKColors.Empty;
         var idx = TileIndex.FromPixel(x, y);
-        if (!_cache.TryGetValue(idx, out var img) || img == null) return SKColors.Empty;
-
         var info = new SKImageInfo(1, 1, SKColorType.Bgra8888, SKAlphaType.Unpremul);
         Span<byte> pixel = stackalloc byte[4];
-        fixed (byte* ptr = pixel)
+        lock (_document.SyncRoot)
         {
+            if (!_cache.ContainsKey(idx) || !IsTileClean(idx))
+            {
+                ResolveOverlaysLocked();
+                RenderTileLocked(idx);
+                lock (_dirtyGate) _dirty.Remove(idx); // 握著文件鎖合成的：在這之前的改動都在裡面了
+            }
+            if (!_cache.TryGetValue(idx, out var img) || img == null) return SKColors.Empty;
             var tileRect = idx.ToPixelRect();
-            if (!img.ReadPixels(info, (IntPtr)ptr, 4, x - tileRect.Left, y - tileRect.Top))
-                return SKColors.Empty;
+            fixed (byte* ptr = pixel)
+                if (!img.ReadPixels(info, (IntPtr)ptr, 4, x - tileRect.Left, y - tileRect.Top)) return SKColors.Empty;
         }
+        TrimCache();
         return new SKColor(pixel[2], pixel[1], pixel[0], pixel[3]);
     }
 
     private int _stopped;
 
     /// <summary>
-    /// 停掉 worker 並等它真的停下來（最多兩秒）。
+    /// 停掉 worker 與效果執行緒，並等它們真的停下來（最多兩秒）。
     ///
     /// 關閉分頁時要**先**做這件事，才輪得到釋放那些「合成器正在畫的東西」——
     /// 浮動內容的影像、殘影、覆疊快照都是 worker 每格都會讀的，
@@ -727,7 +621,8 @@ public sealed class Compositor : IDisposable
         _document.SizeChanged -= OnDocumentSizeChanged;
         _cts.Cancel();
         lock (_dirtyGate) Monitor.PulseAll(_dirtyGate);
-        foreach (var worker in _workers)
+        CancelEffects();
+        foreach (var worker in _effectThreads.Prepend(_worker))
         {
             if (!worker.Join(TimeSpan.FromSeconds(2)))
             {

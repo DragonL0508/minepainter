@@ -73,6 +73,7 @@ internal sealed class OpenDocument : IDisposable
     public OpenDocument(Core.Documents.Document document, string? filePath = null, string? importedName = null)
     {
         Session = new EditorSession(document);
+        Session.Compositor.OnDemand = true; // 畫面走 GPU；第一幀畫完才知道畫不畫得出來，畫不出來由 CanvasDrawOperation 關掉
         FilePath = filePath;
         ImportedName = importedName;
         _savedStateId = Session.History.StateId; // 剛開啟＝與檔案一致

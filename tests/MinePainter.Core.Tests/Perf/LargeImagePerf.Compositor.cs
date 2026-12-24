@@ -17,6 +17,7 @@ public sealed partial class LargeImagePerf
         // 這一項的兩個數字要從同一個起點算（session 一建好合成器就開工了），所以不走 Measure
         var sw = Stopwatch.StartNew();
         using var s = NewSession(PhotoDocument());
+        s.Compositor.OnDemand = false; // 這裡量的就是整份文件重新合成：GPU 畫不出來時的退路
         var created = sw.Elapsed.TotalMilliseconds;
         WaitForCanvas(s);
         Write("開新相片文件（複製像素＋new EditorSession）", Ms(created));
