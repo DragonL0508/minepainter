@@ -50,6 +50,12 @@ public class DeferredStampTests
             return layer.Surface.Tiles.ToDictionary(p => p.Key, p => p.Value.PixelSpan.ToArray());
     }
 
+    private static Dictionary<TileIndex, byte[]> EffectPixels(EditorSession session, RasterLayer layer)
+    {
+        lock (session.Document.SyncRoot)
+            return layer.FxCache.Surface.Tiles.ToDictionary(p => p.Key, p => p.Value.PixelSpan.ToArray());
+    }
+
     private static void AssertSame(Dictionary<TileIndex, byte[]> expected, Dictionary<TileIndex, byte[]> actual, string what)
     {
         Assert.True(expected.Count > 0, $"{what}：對照組是空的，這個測試沒有測到東西");
@@ -216,6 +222,42 @@ public class DeferredStampTests
 
             LayerEffectRenderer.RenderLayerNow(session.Document, layer);
             Assert.True(layer.EffectsRendered, "效果重算完要接回來，不能從此沒有效果");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 縮放後搬走再縮放或取消_帶外框的圖層不留殘影(bool cancel)
+    {
+        // 搬移只改圖層位移，效果快取原地不動；位移歸零的那一刻它就回到搬之前的位置
+        var (session, layer) = NewSession(1920, 1080);
+        using (session)
+        {
+            layer.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+            LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+            var t = session.BeginTransform()!;
+
+            void Resize(SKRect target)
+            {
+                t.BeginGesturePreview(session.LiveElementRendering);
+                t.TargetRect = target;
+                t.Apply(preview: true);
+                t.EndGesture();
+                LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+            }
+
+            Resize(new SKRect(5, 5, 500, 500));
+            t.TargetRect = new SKRect(65, 45, 560, 540);
+            t.Apply(preview: false);
+            if (cancel) session.CancelTransform();
+            else Resize(new SKRect(65, 45, 760, 740));
+            LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+
+            var shown = EffectPixels(session, layer);
+            layer.InvalidateEffects();
+            LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+            AssertSame(EffectPixels(session, layer), shown, "跟整份重算比");
         }
     }
 

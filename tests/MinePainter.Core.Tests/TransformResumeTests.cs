@@ -117,6 +117,30 @@ public class TransformResumeTests
     }
 
     [Fact]
+    public void 轉一下又轉回來再搬走_原始高清還在()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        lock (session.Document.SyncRoot) FillChecker(layer, 100, 100);
+        session.ActiveTool = session.Move;
+        session.BeginTransform()!.TargetRect = SKRect.Create(100, 100, 4, 4);
+        session.CommitTransform();
+        var source = layer.ValidPixelSource;
+        Assert.NotNull(source);
+
+        var t = session.BeginTransform()!;
+        foreach (var degrees in new[] { 15f, 0f })
+        {
+            t.RotationDeg = degrees;
+            t.Apply(preview: false);
+        }
+        t.TargetRect = SKRect.Create(300, 200, 4, 4);
+        t.Apply(preview: false);
+        session.CommitTransform();
+        Assert.Same(source, layer.ValidPixelSource); // 沒了的話，之後拉大就是拿 4×4 的像素放大
+    }
+
+    [Fact]
     public void Transform_ResumeSurvivesUnrelatedEdits_ButDropsWhenPixelsAreEdited()
     {
         using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));
@@ -309,6 +333,7 @@ public class TransformResumeTests
         session.CommitFloating();
         AssertChecker(layer, 100, 100, SKColors.White); // 拉回原尺寸 = 逐位元還原
     }
+
     /// <summary>落地時選取會被裁到畫布內，續接點卻是整張原圖：以前再抓起來拖，整張圖會縮成一半擠進剩下那塊。</summary>
     [Fact]
     public void Floating_EnlargePastCanvasCommit_ThenLiftAgain_KeepsWhatIsOnScreen()

@@ -133,14 +133,23 @@ public sealed partial class TransformSession
         _stampedHigh = plan.High;
         _pixelsStamped = true;
 
-        foreach (var (item, _, bounds, _) in plan.Areas)
+        foreach (var (item, _, bounds, _) in plan.Areas) Repaint(item, oldDelta, bounds);
+    }
+
+    /// <summary>
+    /// 位移歸零、像素換到 <paramref name="bounds"/> 之後要重畫的範圍。舊內容要算兩處：畫面上搬過去的地方，
+    /// 以及搬之前的地方 —— 搬移不動效果快取（它是圖層座標），位移一歸零它就回到那裡，
+    /// 漏掉的話舊的外框／陰影會一直留在畫面上，匯出也有。
+    /// </summary>
+    private static void Repaint(TransformItem item, SKPointI oldDelta, SKRectI bounds)
+    {
+        var dirty = bounds;
+        foreach (var old in new[] { OffsetRect(item.LastStamp, oldDelta), item.LastStamp })
         {
-            var oldDisplay = OffsetRect(item.LastStamp, oldDelta);
-            var dirty = oldDisplay.IsEmpty ? bounds
-                : bounds.IsEmpty ? oldDisplay : SKRectI.Union(oldDisplay, bounds);
-            if (!dirty.IsEmpty) item.Layer.Invalidate(dirty);
-            item.LastStamp = bounds;
+            if (!old.IsEmpty) dirty = dirty.IsEmpty ? old : SKRectI.Union(dirty, old);
         }
+        if (!dirty.IsEmpty) item.Layer.Invalidate(dirty);
+        item.LastStamp = bounds;
     }
 
     /// <summary>

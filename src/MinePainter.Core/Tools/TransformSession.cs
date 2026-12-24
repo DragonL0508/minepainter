@@ -559,12 +559,11 @@ public sealed partial class TransformSession : IDisposable
     }
 
     /// <summary>
-    /// 沒有落地（Esc 取消、或恰好回到原狀無損還原）時，把借來的原始像素原封不動掛回圖層。
+    /// 像素還原成開始時的樣子之後，把借來的原始像素原封不動掛回圖層。
     /// 還原會動到像素（版本號變了），不重掛的話原本的來源會被判定失效、之後拉大就糊了。
     /// </summary>
-    internal void RepublishBorrowedSources()
+    private void RepublishBorrowedSources()
     {
-        if (_disposed) return;
         foreach (var item in _items)
         {
             if (item.Borrowed is not { } source) continue;
@@ -889,15 +888,9 @@ public sealed partial class TransformSession : IDisposable
                 }
             }
 
-            if (touchedPixels || OffsetDelta != SKPointI.Empty)
-            {
-                var display = OffsetRect(item.LastStamp, OffsetDelta);
-                var dirty = display.IsEmpty ? item.StartBounds
-                    : item.StartBounds.IsEmpty ? display : SKRectI.Union(display, item.StartBounds);
-                if (!dirty.IsEmpty) item.Layer.Invalidate(dirty);
-            }
-            item.LastStamp = item.StartBounds;
+            if (touchedPixels || OffsetDelta != SKPointI.Empty) Repaint(item, OffsetDelta, item.StartBounds);
         }
+        if (_pixelsStamped) RepublishBorrowedSources();
         ResetStampStateToOriginal();
     }
 

@@ -217,8 +217,7 @@ internal sealed class SessionTransforms(EditorSession session)
 
         if (t.IsIdentity)
         {
-            t.RestoreOriginal();          // 蓋章期間的 Low/High 重取樣通通不留下 —— 逐位元回到原狀
-            t.RepublishBorrowedSources(); // 還原動到像素，借來的原始那份要重新掛回去
+            t.RestoreOriginal(); // 蓋章期間的 Low/High 重取樣通通不留下 —— 逐位元回到原狀
         }
         else
         {
@@ -239,7 +238,6 @@ internal sealed class SessionTransforms(EditorSession session)
         if (t == null) return;
         Transform = null;
         t.RestoreOriginal();
-        t.RepublishBorrowedSources(); // 還原動到像素，借來的原始那份要重新掛回去
         t.DisposeDeferred(Compositor);
         RefreshSelectionHandles();
     }
