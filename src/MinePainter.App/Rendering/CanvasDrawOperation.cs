@@ -54,7 +54,8 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         _highlightSelection = session.ActiveTool == session.RectSelect ||
                               session.ActiveTool == session.EllipseSelect ||
                               session.ActiveTool == session.Lasso ||
-                              session.ActiveTool == session.Wand;
+                              session.ActiveTool == session.Wand ||
+                              session.ActiveTool == session.MoveSelection;
         _showPenPath = session.ActiveTool == session.Pen;
     }
 

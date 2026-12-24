@@ -18,13 +18,16 @@ public sealed class ToolsPanelContent : UserControl
     /// 移動與選取 → 畫與擦、填色取色 → 物件（形狀、文字、路徑）。
     ///
     /// 做同一件事的工具併成一格（使用者 2026-12-24：面板太亂）：矩形／橢圓／套索／魔術棒都是「選取」，
-    /// 筆刷／鉛筆、橡皮擦／去背筆、形狀／直線、鋼筆／節點同理。一格只佔一顆鈕，圖示是上次用的那一種；
+    /// 移動／移動選取範圍、筆刷／鉛筆、橡皮擦／去背筆、形狀／直線、鋼筆／節點同理。一格只佔一顆鈕，圖示是上次用的那一種；
     /// 變體在工具選項列最前面切換（形狀用它自己的下拉），快捷鍵照舊各自直達。
     /// </summary>
     private static readonly ToolVariant[][][] Groups =
     [
         [
-            [new("move", MaterialIconKind.CursorMove, "移動 (M)")],
+            [
+                new("move", MaterialIconKind.CursorMove, "移動 (M)"),
+                new("moveselection", MaterialIconKind.SelectDrag, "移動選取範圍 (Shift+M)：只搬選取框，像素不動；Shift 鎖水平／垂直，拉框上的把手改大小"),
+            ],
             [
                 new("rectselect", MaterialIconKind.Select, "矩形選取 (S)：Shift 加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
                 new("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖出外接矩形；Shift 加選、Alt（或 Ctrl）減選"),

@@ -565,6 +565,7 @@ public partial class MainWindow : Window
             "bgeraser" => session.BackgroundEraser,
             "eyedropper" => session.Eyedropper,
             "move" => session.Move,
+            "moveselection" => session.MoveSelection,
             "rectselect" => session.RectSelect,
             "ellipseselect" => session.EllipseSelect,
             "lasso" => session.Lasso,

@@ -109,6 +109,7 @@ public static class ShortcutMap
         new("tool.bgeraser", "工具", "去背筆", new KeyGesture(Key.E, KeyModifiers.Shift)),
         new("tool.eyedropper", "工具", "滴管", new KeyGesture(Key.I)),
         new("tool.move", "工具", "移動", new KeyGesture(Key.M)),
+        new("tool.moveselection", "工具", "移動選取範圍", new KeyGesture(Key.M, KeyModifiers.Shift)),
         new("tool.rectselect", "工具", "矩形選取", new KeyGesture(Key.S)),
         new("tool.ellipseselect", "工具", "橢圓選取", new KeyGesture(Key.C)),
         new("tool.lasso", "工具", "套索選取", new KeyGesture(Key.L)),

@@ -21,6 +21,32 @@ public class SelectionTests
         return new SKColor(s[offset + 2], s[offset + 1], s[offset + 0], s[offset + 3]);
     }
 
+    /// <summary>移動選取範圍：只搬選取框，像素不動；一次拖曳＝一步 undo。</summary>
+    [Fact]
+    public void 移動選取範圍_只搬框不動像素_可復原()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        using var path = new SKPath();
+        path.AddRect(SKRect.Create(10, 10, 100, 100));
+        SelectionCommands.SetSelection(session, SelectionMask.FromPath(path, session.Document.Bounds), "矩形選取");
+        var before = session.Selection;
+
+        var tool = session.MoveSelection;
+        tool.OnPointerDown(new ToolPointerEvent(new SKPoint(50, 50), 1f), session);
+        tool.OnPointerMove(new ToolPointerEvent(new SKPoint(250, 90), 1f), session);
+        tool.OnPointerUp(new ToolPointerEvent(new SKPoint(250, 90), 1f), session);
+
+        Assert.Equal(new SKRectI(210, 50, 310, 150), session.Selection!.Bounds);
+        Assert.Equal(255, session.Selection.CoverageAt(260, 100));
+        Assert.Equal(0, session.Selection.CoverageAt(50, 50));
+        Assert.Equal(SKColors.White, GetLayerPixel(layer, 50, 50)); // 像素沒被搬走
+        Assert.Equal("移動選取範圍", session.History.UndoLabel);
+
+        Assert.True(session.Undo());
+        Assert.Same(before, session.Selection);
+    }
+
     [Fact]
     public void FromPath_RectCoverage()
     {

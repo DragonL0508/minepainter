@@ -23,7 +23,7 @@ public class ToolsPanelTests
     public void 每個工具都有自己的一格()
     {
         var panel = new ToolsPanelContent();
-        foreach (var key in new[] { "brush", "pencil", "eraser", "bgeraser", "eyedropper", "move", "rectselect", "ellipseselect", "lasso", "wand", "fill", "text", "shape", "line", "pen", "node", "skinhead" })
+        foreach (var key in new[] { "brush", "pencil", "eraser", "bgeraser", "eyedropper", "move", "moveselection", "rectselect", "ellipseselect", "lasso", "wand", "fill", "text", "shape", "line", "pen", "node", "skinhead" })
         {
             Assert.Contains(ToolsPanelContent.VariantsOf(key), v => v.Key == key);
             Assert.NotNull(panel.ButtonFor(key));

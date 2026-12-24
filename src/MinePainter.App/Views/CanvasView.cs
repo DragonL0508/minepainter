@@ -505,7 +505,8 @@ public sealed class CanvasView : Control
             var handleTools = _session.ActiveTool == _session.RectSelect ||
                               _session.ActiveTool == _session.EllipseSelect ||
                               _session.ActiveTool == _session.Lasso ||
-                              _session.ActiveTool == _session.Wand;
+                              _session.ActiveTool == _session.Wand ||
+                              _session.ActiveTool == _session.MoveSelection;
             if (handleTools && _handles.TryBegin(_session, docPoint, tolerance: DocHandleTolerance))
             {
                 _handleDragging = true;
@@ -729,7 +730,8 @@ public sealed class CanvasView : Control
         var tool = session.ActiveTool;
         // 文字工具（VectorToolBase）也拉得動選著的物件的把手，游標一樣要跟著變
         if (tool != session.Move && tool != session.RectSelect && tool != session.EllipseSelect &&
-            tool != session.Lasso && tool != session.Wand && tool is not Core.Tools.VectorToolBase) return -1;
+            tool != session.Lasso && tool != session.Wand && tool != session.MoveSelection &&
+            tool is not Core.Tools.VectorToolBase) return -1;
 
         var view = _view.Current.ViewToDoc(_hoverView);
         var p = new SKPoint((float)view.X, (float)view.Y);

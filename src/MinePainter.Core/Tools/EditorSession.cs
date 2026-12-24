@@ -470,6 +470,7 @@ public sealed partial class EditorSession : IDisposable
     public BackgroundEraserTool BackgroundEraser { get; }
     public EyedropperTool Eyedropper { get; }
     public MoveTool Move { get; }
+    public MoveSelectionTool MoveSelection { get; }
     public RectangleSelectTool RectSelect { get; }
     public EllipseSelectTool EllipseSelect { get; }
     public LassoSelectTool Lasso { get; }
@@ -540,6 +541,7 @@ public sealed partial class EditorSession : IDisposable
         BackgroundEraser = new BackgroundEraserTool();
         Eyedropper = new EyedropperTool();
         Move = new MoveTool();
+        MoveSelection = new MoveSelectionTool();
         RectSelect = new RectangleSelectTool();
         EllipseSelect = new EllipseSelectTool();
         Lasso = new LassoSelectTool();

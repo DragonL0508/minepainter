@@ -61,6 +61,69 @@ public static class SelectionCommands
     }
 }
 
+/// <summary>
+/// 移動選取範圍（paint.net 的 Move Selection）：拖曳只搬選取框，像素不動；Shift 鎖水平／垂直。
+/// 拉大小不在這裡 —— 選取框上的把手本來就由 <see cref="HandleDragController"/> 處理（選取類工具共用）。
+/// </summary>
+public sealed class MoveSelectionTool : ITool
+{
+    public string Name => "移動選取範圍";
+
+    private SelectionMask? _start;
+    private SKPoint _anchor;
+    private SKPointI _last;
+
+    public void OnPointerDown(ToolPointerEvent e, EditorSession session)
+    {
+        if (session.Selection is not { IsEmpty: false } selection)
+        {
+            session.Notify("沒有選取範圍可以移動；先用選取工具框一塊");
+            return;
+        }
+        _start = selection;
+        _anchor = e.DocPosition;
+        _last = SKPointI.Empty;
+    }
+
+    public void OnPointerMove(ToolPointerEvent e, EditorSession session)
+    {
+        if (_start == null) return;
+        var dx = (int)MathF.Round(e.DocPosition.X - _anchor.X);
+        var dy = (int)MathF.Round(e.DocPosition.Y - _anchor.Y);
+        if (e.Modifiers.HasFlag(ToolModifiers.Shift))
+        {
+            if (Math.Abs(dx) >= Math.Abs(dy)) dy = 0; else dx = 0;
+        }
+        var delta = new SKPointI(dx, dy);
+        if (delta == _last) return; // 同一格像素內的抖動
+        _last = delta;
+
+        // 每一步都從起點那份換算，不累積：中途拖出畫布被裁掉的部分，拖回來還在。
+        // shortcut: 遮罩由輪廓重新柵格化（與拖把手改大小同一條路），羽化過的柔邊選取移動後會變回硬邊；
+        // 要保留柔邊得改成直接平移遮罩。
+        var bounds = _start.Bounds;
+        var moved = delta == SKPointI.Empty
+            ? _start
+            : _start.TransformedTo(SKRect.Create(bounds.Left + dx, bounds.Top + dy, bounds.Width, bounds.Height),
+                session.Document.Bounds);
+        if (moved is { IsEmpty: false }) session.Selection = moved; // 整個拖出畫布＝沒東西可選，停在上一步
+    }
+
+    public void OnPointerUp(ToolPointerEvent e, EditorSession session)
+    {
+        var start = _start;
+        _start = null;
+        if (start == null) return;
+        var final = session.Selection;
+        if (ReferenceEquals(final, start)) return;
+
+        // 值已即時套用，這裡只補上 history entry
+        session.History.Push(new ActionHistoryEntry("移動選取範圍", SKRectI.Empty,
+            undo: _ => session.Selection = start,
+            redo: _ => session.Selection = final));
+    }
+}
+
 /// <summary>矩形選取：拖曳出矩形，Shift 加選 / Alt（或 Ctrl）減選 / 兩個一起按＝交集。</summary>
 public sealed class RectangleSelectTool : ITool
 {
