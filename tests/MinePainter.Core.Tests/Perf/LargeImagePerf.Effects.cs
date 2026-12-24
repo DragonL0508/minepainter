@@ -271,8 +271,19 @@ public sealed partial class LargeImagePerf
         Write("烙印「外框」：等文件鎖最久", Ms(probe.Worst));
     }
 
-    /// <summary>畫面上看得到的，是不是就是現在這份參數。</summary>
-    private static bool Shown(LayerNode layer) => layer.FxCache.UpToDate;
+    /// <summary>畫面上看得到的，是不是就是現在這份參數（正式結果或預覽都算）。</summary>
+    private static bool Shown(LayerNode layer)
+    {
+        lock (layer.Document!.SyncRoot)
+            return layer.FxCache.UpToDate || layer.FxCache.PendingAdjustment != null || layer.FxCache.HasCurrentProxy;
+    }
+
+    /// <summary>還有效果沒跟上。對話框開著時全解析度的不會算，看得到預覽就算數。</summary>
+    private static bool EffectsBehind(Document doc)
+    {
+        lock (doc.SyncRoot)
+            return doc.Descendants().Any(n => n.HasActiveEffects && !(n.FxCache.IsHeld ? Shown(n) : n.FxCache.UpToDate));
+    }
 
     private static double WaitUntilShown(EditorSession s, LayerNode layer)
     {
@@ -322,7 +333,7 @@ public sealed partial class LargeImagePerf
     private static double WaitForEffects(EditorSession s)
     {
         var sw = Stopwatch.StartNew();
-        while (LayerEffectRenderer.HasPendingWork(s.Document))
+        while (EffectsBehind(s.Document))
         {
             Must(sw.ElapsedMilliseconds < CanvasTimeoutMs, "效果一直算不完");
             Frame(s);

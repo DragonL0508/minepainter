@@ -1,4 +1,5 @@
 using MinePainter.Core.Adjustments;
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 
 namespace MinePainter.Core.Effects;
@@ -81,7 +82,7 @@ public sealed record AdjustmentEffect(IAdjustment Adjustment) : IEffect
         {
             nint read = (nint)(src + (long)ctx.SrcOffsetY * ctx.SrcWidth + ctx.SrcOffsetX), write = (nint)dst;
             int srcStride = ctx.SrcWidth * sizeof(uint), dstStride = ctx.Width * sizeof(uint);
-            var options = new ParallelOptions { CancellationToken = ctx.Cancellation };
+            var options = BackgroundCores.Options(ctx.Cancellation);
             Parallel.For(0, (ctx.Height + BandRows - 1) / BandRows, options, band =>
             {
                 var top = band * BandRows;

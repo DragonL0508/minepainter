@@ -7,8 +7,8 @@ namespace MinePainter.Core.Effects;
 
 /// <summary>
 /// 效果對話框對「圖層效果堆疊」的即時預覽：參數一動就換掉堆疊裡的那一筆，
-/// 合成器背景重算（不阻塞 UI）。確定 → 一步 history；取消 → 堆疊還原。
-/// 新增時建構即先把條目放進堆疊，讓預設參數立刻看得到。
+/// 畫面先看預覽，全解析度的等確定了才在背景算（見 <see cref="LayerEffectCache.IsHeld"/>）。
+/// 確定 → 一步 history；取消 → 堆疊還原。新增時建構即先把條目放進堆疊，讓預設參數立刻看得到。
 /// </summary>
 public sealed class LayerEffectPreview : IEffectPreviewTarget, IDisposable
 {
@@ -31,7 +31,9 @@ public sealed class LayerEffectPreview : IEffectPreviewTarget, IDisposable
         lock (session.Document.SyncRoot)
         {
             _original = layer.Effects;
-            if (isNew) layer.SetEffects(_original.Append(entry).ToList());
+            if (!isNew) return;
+            layer.FxCache.Preview = this;
+            layer.SetEffects(_original.Append(entry).ToList());
         }
     }
 
@@ -44,6 +46,7 @@ public sealed class LayerEffectPreview : IEffectPreviewTarget, IDisposable
             if (index < 0) return;
             _entry = _entry with { Effect = effect };
             list[index] = _entry;
+            _layer.FxCache.Preview = this;
             _layer.SetEffects(list);
         }
     }
@@ -70,13 +73,9 @@ public sealed class LayerEffectPreview : IEffectPreviewTarget, IDisposable
         {
             var selection = _session.Selection is { IsEmpty: false } sel ? sel : null;
             region = SKRectI.Intersect(selection?.Bounds ?? doc.Bounds, doc.Bounds);
-            if (region.Width <= 0 || region.Height <= 0)
-            {
-                region = SKRectI.Empty;
-                return [];
-            }
-            return Compositing.Compositor.StaticGroupSourceLocked(group, region);
         }
+        if (region.Width <= 0 || region.Height <= 0) region = SKRectI.Empty;
+        return region.IsEmpty ? [] : LayerEffectRenderer.ReadGroupSource(doc, group, region, null, default);
     }
 
     /// <summary>確定：以「原清單 → 目前清單」記一步。</summary>
@@ -86,6 +85,7 @@ public sealed class LayerEffectPreview : IEffectPreviewTarget, IDisposable
         var after = _layer.Effects;
         var label = _isNew ? $"效果：{_entry.Name}" : $"調整效果：{_entry.Name}";
         LayerEffectCommands.SetEffects(_session.Document, _session.History, _layer, _original, after, label);
+        Release();
     }
 
     public void Cancel()
@@ -94,7 +94,19 @@ public sealed class LayerEffectPreview : IEffectPreviewTarget, IDisposable
         {
             _layer.SetEffects(_original);
         }
+        Release();
     }
 
-    public void Dispose() => _source?.Dispose();
+    /// <summary>不看了：全解析度的馬上開工，不等效果執行緒自己醒來。</summary>
+    private void Release()
+    {
+        lock (_session.Document.SyncRoot) _layer.FxCache.EndPreview(this);
+        _session.Compositor.WakeEffects();
+    }
+
+    public void Dispose()
+    {
+        Release();
+        _source?.Dispose();
+    }
 }

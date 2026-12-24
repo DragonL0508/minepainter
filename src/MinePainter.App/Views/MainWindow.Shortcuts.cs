@@ -97,7 +97,7 @@ public partial class MainWindow
         _shortcutActions["gadget.youtubePreview"] = () => OnYouTubePreviewClicked(null, new RoutedEventArgs());
         _shortcutActions["gadget.minecraftGlint"] = () => OnMinecraftGlintClicked(null, new RoutedEventArgs());
 
-        _shortcutActions["adjust.autoLevel"] = () => ApplyAutoLevel();
+        _shortcutActions["adjust.autoLevel"] = () => _ = ApplyAutoLevelAsync();
         foreach (var entry in AdjustmentRegistry.All)
         {
             var e = entry;

@@ -13,7 +13,7 @@ internal sealed class EffectJob(LayerNode layer, CancellationToken ct) : IDispos
     private readonly CancellationTokenSource _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
     public LayerNode Layer { get; } = layer;
-    public required List<LayerEffect> Effects { get; init; }
+    public required IReadOnlyList<LayerEffect> Effects { get; init; }
 
     /// <summary>整串效果往外看、往外長的總距離。</summary>
     public required int Margin { get; init; }
@@ -30,9 +30,12 @@ internal sealed class EffectJob(LayerNode layer, CancellationToken ct) : IDispos
 
     public bool TakenAll;          // 領走的髒區；沒寫回時照這份還
     public SKRectI Taken;
+    public bool Restacked;         // 堆疊換過：沒標髒的格也是舊的
+    public bool Whole;             // 要嘛一次全換、要嘛作廢：沒有「先換波及不到的那幾格」
     public bool Full;              // 整層重算：寫回範圍以外的舊格一個都不留
     public SKRectI Write;          // 寫回的範圍（Compute 以外的部分是透明）
     public SKRectI Compute;        // 這次算的範圍
+    public SKRectI? Touched;       // 效果只碰得到這幾格（tile 對齊），其餘等於底圖、直接共用；null＝整層都會變
     public RasterEffectSource? RasterSource; // 點陣圖層在鎖外才複製與點陣化
     public TileSnapshot? Previous; // 快取原本的格：沒變的沿用、只蓋到一部分的接著補
 

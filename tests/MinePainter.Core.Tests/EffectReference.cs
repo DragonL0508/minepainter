@@ -1,3 +1,4 @@
+using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
@@ -22,4 +23,11 @@ internal static class EffectReference
         LayerEffectRenderer.RenderLayerNow(fresh, copy);
         return LayerEffectRenderer.ReadPixels(copy.FxCache.Surface, area);
     }
+
+    /// <summary>
+    /// 只算一塊跟整層算可以差多少。最常用的幾個一個位元都不能差；其餘有的用浮點座標取樣，
+    /// 換一塊算會捨入到隔壁那個值。
+    /// </summary>
+    public static int Tolerance(IEffect effect) => effect is AdjustmentEffect or GaussianBlurEffect
+        or ObjectOutlineEffect or ObjectShadowEffect or ObjectGlowEffect ? 0 : 1;
 }

@@ -112,7 +112,8 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
             canvas.SaveLayer(alphaPaint);
         }
 
-        if (VisibleTiles() is { } tiles) _compositor.SetVisibleTiles(tiles); // 不看合成結果也要報：效果先算看得到的
+        if (VisibleTiles() is { } tiles) // 不看合成結果也要報：效果先算看得到的，預覽算到看得出來的解析度就好
+            _compositor.SetVisibleTiles(tiles, GpuLayerRenderer.LodLevelFor(_viewport.Scale * canvas.TotalMatrix.ScaleX));
         // 棋盤格、圖層，以及所有會跟圖層交接的覆疊；內容沒變的話只是把上一幀再貼一次
         _gpuRenderer.DrawFrame(canvas, _session, new SKSize((float)Bounds.Width, (float)Bounds.Height), _viewport,
             _contentSerial, lease.GrContext, DrawTiles,

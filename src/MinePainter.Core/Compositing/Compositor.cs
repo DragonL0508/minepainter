@@ -44,6 +44,7 @@ public sealed partial class Compositor : IDisposable
     // tile 格座標範圍（含端點）；worker 優先處理。畫面還沒報過範圍前是空的
     // —— 預設值 (0,0,0,0) 會被當成「左上那一格看得到」，效果與 tile 都會被排錯優先序。
     private SKRectI _visibleTiles = new(0, 0, -1, -1);
+    private volatile int _viewLevel;
 
     private long _tilesRendered;
     private long _renderTicks;
@@ -148,9 +149,10 @@ public sealed partial class Compositor : IDisposable
         // 一條就夠：一批之內本來就攤在多核上（見 RenderBatch），多開幾條只是輪流搶同一把 Document.SyncRoot，
         // 介面執行緒更難插隊。
         _worker = StartThread(WorkerLoop, "MinePainter.Compositor");
-        _effectThreads = new Thread[EffectThreadCount];
-        for (var i = 0; i < _effectThreads.Length; i++)
-            _effectThreads[i] = StartThread(EffectLoop, $"MinePainter.Effects.{i}");
+        _effectThreads = new Thread[EffectThreadCount + 1];
+        for (var i = 0; i < EffectThreadCount; i++)
+            _effectThreads[i] = StartThread(() => EffectLoop(RenderNextEffects), $"MinePainter.Effects.{i}");
+        _effectThreads[^1] = StartThread(() => EffectLoop(RenderNextProxy), "MinePainter.EffectProxy");
     }
 
     private static Thread StartThread(ThreadStart body, string name)
@@ -163,8 +165,11 @@ public sealed partial class Compositor : IDisposable
     public int TileCols => (_document.Width + Tile.Size - 1) / Tile.Size;
     public int TileRows => (_document.Height + Tile.Size - 1) / Tile.Size;
 
-    /// <summary>render thread：目前可見的 tile 格範圍（含端點），供排程優先。</summary>
-    public void SetVisibleTiles(SKRectI tileRange) => _visibleTiles = tileRange;
+    /// <summary>
+    /// render thread：目前可見的 tile 格範圍（含端點），供排程優先；<paramref name="level"/>＝檢視用第幾階（1/2^L），
+    /// 效果的預覽算到這麼清楚就夠了。
+    /// </summary>
+    public void SetVisibleTiles(SKRectI tileRange, int level = 0) => (_visibleTiles, _viewLevel) = (tileRange, level);
 
     private bool IsVisible(TileIndex idx)
     {

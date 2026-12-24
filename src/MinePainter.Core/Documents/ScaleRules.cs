@@ -49,7 +49,7 @@ internal static class ScaleRules
     /// <summary>
     /// 一個節點（不含子節點）連同像素、物件、遮色片、效果縮放到新比例，像素歸到新文件的原點。
     /// 對還沒掛上文件的草稿（<see cref="ContentDraft"/>）做，而且不可握著 SyncRoot：重取樣走
-    /// <see cref="TileStamp"/>，等的是 ThreadPool。
+    /// <see cref="TileStamp"/>，等的是背景執行緒。
     /// </summary>
     /// <param name="canvas">新畫布範圍；從原圖重畫時畫布外只留效果吃得到的一圈。</param>
     /// <param name="clampEffects">見 <see cref="ScaleEffect"/> 的 clampToSlider。</param>
@@ -185,24 +185,30 @@ internal static class ScaleRules
         var mask = entry.Mask;
         if (Math.Abs(sx - 1f) < 0.001f && Math.Abs(sy - 1f) < 0.001f) return entry;
 
-        object current = entry.Effect;
-        foreach (var def in entry.Effect.Parameters)
-        {
-            if (def is not SliderParam { Geometric: true } slider) continue;
-            var value = slider.Get(current) * k;
-            value = clampToSlider ? Math.Clamp(value, slider.Min, slider.Max) : Math.Max(value, slider.Min);
-            current = slider.With(current, value);
-        }
         // 錨點是圖層座標與遮罩座標的差，兩邊都縮，它也要
         var anchor = entry.MaskAnchor is { } a
             ? new SKPointI((int)MathF.Round(a.X * sx), (int)MathF.Round(a.Y * sy))
             : (SKPointI?)null;
         return entry with
         {
-            Effect = (IEffect)current,
+            Effect = ScaleLengths(entry.Effect, k, (slider, value) =>
+                clampToSlider ? Math.Clamp(value, slider.Min, slider.Max) : Math.Max(value, slider.Min)),
             Mask = mask == null ? null : ScaleMask(mask, sx, sy),
             MaskAnchor = anchor,
         };
+    }
+
+    /// <summary>
+    /// 像素長度的參數乘上 <paramref name="k"/>，縮完怎麼收成滑桿吃的值由 <paramref name="fit"/> 決定。
+    /// 效果預覽縮小了算也走這裡：哪些參數要跟著縮只能有一份規則。
+    /// </summary>
+    internal static IEffect ScaleLengths(IEffect effect, double k, Func<SliderParam, double, double> fit)
+    {
+        object current = effect;
+        foreach (var def in effect.Parameters)
+            if (def is SliderParam { Geometric: true } slider)
+                current = slider.With(current, fit(slider, slider.Get(current) * k));
+        return (IEffect)current;
     }
 
     /// <summary>doc 座標的 8-bit 遮罩重新取樣到新尺寸（高品質；邊緣會有一格內的過渡）。</summary>

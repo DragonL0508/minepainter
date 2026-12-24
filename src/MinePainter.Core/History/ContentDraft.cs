@@ -72,8 +72,7 @@ internal sealed class ContentDraft : IDisposable
         copy.RestrictedChannels = node.RestrictedChannels;
         copy.Mask = node.Mask;
         copy.SetEffects(node.Effects);
-        foreach (var (idx, tile) in node.FxCache.Surface.Tiles) copy.FxCache.Surface.RestoreTile(idx, tile);
-        copy.FxCache.Rendered = node.FxCache.Rendered;
+        copy.FxCache.CopyResultFrom(node.FxCache);
         return copy;
     }
 

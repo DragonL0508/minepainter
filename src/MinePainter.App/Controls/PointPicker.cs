@@ -28,6 +28,7 @@ public sealed class PointPicker : Control
     private (float X, float Y) _value;
     private PointGuide? _guide;
     private DragMode _drag;
+    private Bitmap? _thumbnail;
 
     /// <summary>效果的範圍圈（可省）；改了會重畫。</summary>
     public PointGuide? Guide
@@ -47,7 +48,15 @@ public sealed class PointPicker : Control
     public event Action<PointGuide>? GuideChanged;
 
     /// <summary>底圖（來源範圍縮圖，可省）。</summary>
-    public Bitmap? Thumbnail { get; set; }
+    public Bitmap? Thumbnail
+    {
+        get => _thumbnail;
+        set
+        {
+            _thumbnail = value;
+            InvalidateVisual();
+        }
+    }
 
     /// <summary>底圖長寬比（沒有縮圖時決定框的形狀）。</summary>
     public double Aspect { get; set; } = 16.0 / 9.0;

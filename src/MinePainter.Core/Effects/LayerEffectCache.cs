@@ -1,4 +1,5 @@
 using MinePainter.Core.Compositing;
+using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -12,6 +13,11 @@ namespace MinePainter.Core.Effects;
 /// 快取本身在圖層座標裡完全不變 —— 平移一層不需要重算任何效果，
 /// 拖曳覆疊也能直接拿快取的快照畫（外框、陰影、漸層在拖曳中都看得到）。
 ///
+/// 要重算的理由分兩種記：**像素變了**（髒區）與**堆疊換了**（<see cref="Stack"/> 跟 <see cref="RenderedStack"/> 不一樣）。
+/// 換了堆疊、正式結果還沒好的那段時間（<see cref="Restyled"/>）畫面先拿預覽頂著：<see cref="PendingAdjustment"/>
+/// 由畫面自己套一道色彩濾鏡，其他的看 <see cref="Proxy"/>。正式結果寫回與收掉預覽在同一把鎖裡，
+/// 不會有一幀套了兩次或沒套。
+///
 /// 像素存取一律在 Document.SyncRoot 內。髒區與「誰正在算」另有自己的小鎖：筆刷每一步都在文件鎖外
 /// 標髒上層群組。取鎖順序是 SyncRoot → 這把，反過來不行。
 /// </summary>
@@ -19,8 +25,40 @@ public sealed class LayerEffectCache : IDisposable
 {
     public TileSurface Surface { get; internal set; } = new();
 
-    /// <summary>已至少完整算過一次（合成器才會拿快取而不是基底像素）。</summary>
-    public bool Rendered { get; internal set; }
+    /// <summary>
+    /// 已至少完整算過一次（合成器才會拿快取而不是基底像素）。
+    /// 關掉的人是要畫面別再看舊的樣子（內容搬走了），舊的預覽也一樣。
+    /// </summary>
+    public bool Rendered
+    {
+        get => _rendered;
+        internal set
+        {
+            _rendered = value;
+            if (!value) DropProxy();
+        }
+    }
+
+    /// <summary>現在要的堆疊：開著的那幾條。</summary>
+    internal IReadOnlyList<LayerEffect> Stack { get; private set; } = [];
+
+    /// <summary><see cref="Surface"/> 是照哪一份堆疊算的；改回這一份（取消、復原）就不必重算。null＝還沒算過。</summary>
+    internal IReadOnlyList<LayerEffect>? RenderedStack { get; private set; }
+
+    /// <summary>
+    /// 換過堆疊，照它算的那份還沒上畫面：這段時間可以先看預覽。跟「快取過時了」是兩回事 ——
+    /// 變形交接時快取也會先關掉，但那時有覆疊頂著，底下再墊一份預覽的話陰影會深一倍。
+    /// </summary>
+    internal bool Restyled { get; private set; }
+
+    /// <summary>正式結果算好之前先頂著的那張。在 Document.SyncRoot 內讀。</summary>
+    public EffectProxy? Proxy { get; private set; }
+
+    /// <summary>正拿這一層試參數的對話框。</summary>
+    internal LayerEffectPreview? Preview;
+
+    /// <summary>上一張代理畫得太久，下一張要比檢視再粗幾階（只有畫代理的執行緒會碰）。</summary>
+    internal int ProxyCoarser;
 
     internal bool DirtyAll = true;
     internal SKRectI Dirty = SKRectI.Empty;      // 圖層座標（原始髒區，不含效果外擴；外擴在取工作時依當時的堆疊算）
@@ -34,11 +72,14 @@ public sealed class LayerEffectCache : IDisposable
     private const int QuietMs = 100;
 
     private readonly object _gate = new();
+    private bool _rendered;
     private EffectJob? _running;  // 已領走、還沒寫回的那一份；同一層一次只有一份，不然寫回順序反過來就留下舊像素
-    private bool _local = true;   // 上次領工作時，堆疊是不是只看鄰域（見 EffectJob.Local）
+    private EffectJob? _sharpening; // 正在補清楚的那張代理
+    private bool _local = true;   // 之後的髒區能不能只補波及到的那幾格
     private bool _idle;           // 已經清乾淨、沒有效果要算；每次掃描都會再問一次，別每次都重清
+    private int _edits;           // 像素變過幾次
     private long _due;            // 幾點可以開工（Environment.TickCount64）
-    private long _changedAt;      // 上次整份標髒的時間
+    private long _changedAt;      // 上次換堆疊、或整份標髒的時間
 
     /// <summary>
     /// 物件與圖層一起平移了同一個整數向量：物件在圖層座標裡沒動，快取內容沒變 ——
@@ -51,13 +92,15 @@ public sealed class LayerEffectCache : IDisposable
         LastOffset = offset;
     }
 
-    /// <summary>還有範圍等著算（正在算的那份不算在內）。</summary>
+    /// <summary>還有東西等著算（正在算的那份不算在內）。</summary>
     public bool HasPending
     {
         get { lock (_gate) return PendingLocked; }
     }
 
-    private bool PendingLocked => DirtyAll || !Dirty.IsEmpty;
+    private bool PendingLocked => PixelsDirtyLocked || !Same(_running?.Effects ?? RenderedStack, Stack);
+
+    private bool PixelsDirtyLocked => DirtyAll || !Dirty.IsEmpty;
 
     /// <summary>
     /// 快取現在就代表這一層的樣子（算過、沒有待處理、也沒有在飛的工作）。
@@ -68,7 +111,7 @@ public sealed class LayerEffectCache : IDisposable
     /// </summary>
     public bool UpToDate => Rendered && !Busy;
 
-    /// <summary>還沒算到最新：有範圍等著算，或正在算。</summary>
+    /// <summary>還沒算到最新：有東西等著算，或正在算。</summary>
     internal bool Busy
     {
         get { lock (_gate) return _running != null || PendingLocked; }
@@ -79,6 +122,8 @@ public sealed class LayerEffectCache : IDisposable
     {
         get { lock (_gate) return _running != null; }
     }
+
+    // ---- 標髒 ----
 
     /// <summary>
     /// 這一塊的來源變了（圖層座標）。隔一個冷卻才算，跟合成器的 tile 一樣長，手一停兩邊一起補上。
@@ -92,25 +137,53 @@ public sealed class LayerEffectCache : IDisposable
         {
             if (!_local || !PendingLocked) _due = Environment.TickCount64 + Compositor.DirtyCoolDownMs;
             if (!DirtyAll) Dirty = Union(Dirty, layerRect);
-            if (_running is { } job && (!job.Local || Inflated(Dirty, job.Margin).Contains(job.Write))) job.Cancel();
+            _edits++;
+            if (_running is { } job && (job.Whole || Inflated(Dirty, job.Margin).Contains(job.Write))) job.Cancel();
         }
     }
 
     /// <summary>
-    /// 整份都要重算（堆疊換過、像素整片換掉）。單獨一次馬上開工，接連一直變就等它停下來；
+    /// 整份都要重算（像素整片換掉）。單獨一次馬上開工，接連一直變就等它停下來；
     /// 正在算的那份已經沒人要了，當場叫停。
     /// </summary>
     public void MarkAllDirty()
     {
         lock (_gate)
         {
-            var now = Environment.TickCount64;
-            _due = now - _changedAt < QuietMs ? now + QuietMs : now;
-            _changedAt = now;
+            Postpone();
             DirtyAll = true;
             Dirty = SKRectI.Empty;
+            _edits++;
             _running?.Cancel();
         }
+        DropProxy();
+    }
+
+    /// <summary>
+    /// 換堆疊（只給開著的那幾條）。改回已經算好的那份就什麼都不必算，預覽當場收掉；不然跟
+    /// <see cref="MarkAllDirty"/> 一樣，一直在變就等它停下來。舊的代理留著，等新的來換。
+    /// </summary>
+    internal void StackChanged(IReadOnlyList<LayerEffect> stack)
+    {
+        lock (_gate)
+        {
+            if (Same(stack, Stack)) return; // 動到的是關著的那幾條
+            Postpone();
+            Stack = stack;
+            _sharpening?.Cancel();
+            if (_running is { } job && !Same(job.Effects, stack)) job.Cancel();
+            if (stack.Count == 0) RenderedStack = null;
+        }
+        if (stack.Count == 0) Rendered = false;
+        Restyled = stack.Count > 0 && !(Rendered && Same(RenderedStack, stack));
+        if (!Restyled || PendingAdjustment != null) DropProxy();
+    }
+
+    private void Postpone()
+    {
+        var now = Environment.TickCount64;
+        _due = now - _changedAt < QuietMs ? now + QuietMs : now;
+        _changedAt = now;
     }
 
     /// <summary>還要幾毫秒才輪得到這一層（0＝現在就能領；int.MaxValue＝沒有事，或有人正在算）。</summary>
@@ -123,6 +196,73 @@ public sealed class LayerEffectCache : IDisposable
         }
     }
 
+    // ---- 預覽（都在 Document.SyncRoot 內）----
+
+    /// <summary>
+    /// 現在的堆疊只比畫面手上有的多一條整層的色彩調整：套一道色彩濾鏡就是最新的樣子，不必等算好。
+    /// OnBase＝濾鏡套在底圖＋物件上；不然是套在算好的那份（前面那幾條的結果）上。null＝不是這種情況。
+    /// </summary>
+    public (LayerEffect Entry, bool OnBase)? PendingAdjustment
+    {
+        get
+        {
+            if (!Restyled || Stack is not [.., { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } } last])
+                return null;
+            if (Stack.Count == 1) return (last, true);
+            return Rendered && Same(RenderedStack, Stack.Take(Stack.Count - 1)) ? (last, false) : null;
+        }
+    }
+
+    /// <summary>
+    /// 對話框開著、差的只有堆疊：全解析度的等確定了再算。算好的那份連像素都過時了就照算，
+    /// 落地的筆劃、變形的覆疊都在等它。
+    /// </summary>
+    internal bool IsHeld
+    {
+        get { lock (_gate) return Preview != null && Restyled && (!Rendered || !PixelsDirtyLocked); }
+    }
+
+    /// <summary>剛換過堆疊的話，再等幾毫秒讓代理先畫：兩邊搶同一批核心，先看到的那張反而慢。</summary>
+    internal int ProxyHeadStart(long now) => (int)Math.Clamp(_changedAt + QuietMs - now, 0, QuietMs);
+
+    /// <summary>對話框關了：該算的全解析度馬上開工，不必等手停下來。</summary>
+    internal void EndPreview(LayerEffectPreview preview)
+    {
+        if (Preview != preview) return;
+        Preview = null;
+        lock (_gate) _due = 0;
+    }
+
+    /// <summary>代理照這個數字記下自己畫的是哪一刻的像素。</summary>
+    internal int Edits
+    {
+        get { lock (_gate) return _edits; }
+    }
+
+    /// <summary>手上的代理就是現在的像素、現在的堆疊。</summary>
+    internal bool HasCurrentProxy => Proxy is { } proxy && proxy.Edits == Edits && Same(proxy.Stack, Stack);
+
+    /// <summary>換上剛畫好的代理。正式結果先到了、像素又變了就不要，回傳 false。</summary>
+    internal bool ShowProxy(EffectProxy proxy)
+    {
+        if (!Restyled || PendingAdjustment != null || proxy.Edits != Edits) return false;
+        DropProxy();
+        Proxy = proxy;
+        return true;
+    }
+
+    /// <summary>這份工作只是把粗的代理補清楚：參數再動就不值得算完，會被叫停。null＝補完了。</summary>
+    internal void Sharpen(EffectJob? job)
+    {
+        lock (_gate) _sharpening = job;
+    }
+
+    internal void DropProxy()
+    {
+        Proxy?.Surface.Dispose();
+        Proxy = null;
+    }
+
     // ---- 領走 → 對帳 → 結束／歸還（LayerEffectRenderer 專用，都在 Document.SyncRoot 內）----
 
     /// <summary>領走全部髒區。之後才標的髒區算下一份。</summary>
@@ -131,25 +271,28 @@ public sealed class LayerEffectCache : IDisposable
         lock (_gate)
         {
             (job.TakenAll, job.Taken) = (DirtyAll, Dirty);
+            job.Restacked = !Same(RenderedStack, job.Effects);
+            // 畫面可能正拿快取那份再套一道濾鏡（PendingAdjustment）：先換好的那幾格就會套到兩次
+            job.Whole = !job.Local || (job.Restacked && Rendered && job.Layer is RasterLayer);
             DirtyAll = false;
             Dirty = SKRectI.Empty;
             _running = job;
-            _local = job.Local;
+            _local = !job.Whole;
             _idle = false;
         }
     }
 
     /// <summary>
-    /// 寫回前對一次帳：算的這段期間又髒了哪裡。回傳 false＝整份都不能用（要看整層的堆疊沒有「波及不到」這回事）。
-    /// 只看鄰域的堆疊，<paramref name="stale"/> 以外的格照樣是對的；被波及的格在這份工作裡欠的範圍一併留給下一份，
-    /// 不必整層重來。
+    /// 寫回前對一次帳：算的這段期間堆疊又換了沒、又髒了哪裡。回傳 false＝整份都不能用（<see cref="EffectJob.Whole"/>
+    /// 沒有「波及不到」這回事）。其餘的，<paramref name="stale"/> 以外的格照樣是對的；被波及的格在這份工作裡欠的範圍
+    /// 一併留給下一份，不必整層重來。
     /// </summary>
     internal bool Reconcile(EffectJob job, out SKRectI stale)
     {
         stale = SKRectI.Empty;
         lock (_gate)
         {
-            if (DirtyAll || (!job.Local && !Dirty.IsEmpty)) return false;
+            if (DirtyAll || !Same(job.Effects, Stack) || (job.Whole && !Dirty.IsEmpty)) return false;
             if (Dirty.IsEmpty) return true;
             stale = LayerEffectRenderer.SnapOutToTiles(Inflated(Dirty, job.Margin));
             Dirty = Union(Dirty, SKRectI.Intersect(Inflated(stale, job.Margin), job.Full ? job.Region : job.Taken));
@@ -159,10 +302,22 @@ public sealed class LayerEffectCache : IDisposable
         }
     }
 
-    /// <summary>這份工作結束了（寫回之後呼叫；沒寫回的走 <see cref="GiveBack"/>）。</summary>
-    internal void End(EffectJob job)
+    /// <summary>
+    /// 這份工作寫回了（沒寫回的走 <see cref="GiveBack"/>）。<paramref name="complete"/>＝一格都沒漏：
+    /// 從這一刻起畫面看快取這份，預覽同時收掉。
+    /// </summary>
+    internal void End(EffectJob job, bool complete)
     {
-        lock (_gate) if (_running == job) _running = null;
+        lock (_gate)
+        {
+            if (_running == job) _running = null;
+            _local = job.Local;
+            RenderedStack = job.Effects;
+        }
+        if (!complete) return;
+        Rendered = true;
+        Restyled = false;
+        DropProxy();
     }
 
     /// <summary>
@@ -175,7 +330,7 @@ public sealed class LayerEffectCache : IDisposable
         {
             if (_running != job) return;
             _running = null;
-            DirtyAll |= job.Full;
+            DirtyAll |= job.TakenAll;
             Dirty = DirtyAll ? SKRectI.Empty : Union(Dirty, job.Taken);
             if (delayMs > 0) _due = Environment.TickCount64 + delayMs;
         }
@@ -190,11 +345,32 @@ public sealed class LayerEffectCache : IDisposable
             _idle = true;
             DirtyAll = true;
             Dirty = SKRectI.Empty;
+            RenderedStack = null;
             _running?.Cancel();
         }
         ClearTiles();
         Rendered = false;
         HasLastOffset = false;
+    }
+
+    /// <summary>拿別人算好的那份來用（tile 共用），連同它是照哪份堆疊算的。</summary>
+    internal void CopyResultFrom(LayerEffectCache other)
+    {
+        foreach (var (idx, tile) in other.Surface.Tiles) Surface.RestoreTile(idx, tile);
+        (_rendered, RenderedStack, Restyled) = (other._rendered, other.RenderedStack, other.Restyled);
+    }
+
+    /// <summary>
+    /// 跟草稿對調堆疊與算好的那份（見 <see cref="LayerNode.SwapContent"/>），兩者要一起走：畫面靠它們知道還差哪一條。
+    /// </summary>
+    internal void SwapWith(LayerEffectCache draft)
+    {
+        (Surface, draft.Surface) = (draft.Surface, Surface);
+        (_rendered, draft._rendered) = (draft._rendered, _rendered);
+        (RenderedStack, draft.RenderedStack) = (draft.RenderedStack, RenderedStack);
+        (Stack, draft.Stack) = (draft.Stack, Stack);
+        (Restyled, draft.Restyled) = (draft.Restyled, Restyled);
+        MarkAllDirty();
     }
 
     /// <summary>丟掉整份像素。釋放上百 MB 要好幾毫秒，搬到別條執行緒做，不讓握著文件鎖的人等。</summary>
@@ -206,7 +382,11 @@ public sealed class LayerEffectCache : IDisposable
         Task.Run(old.Dispose);
     }
 
-    private static SKRectI Inflated(SKRectI rect, int by)
+    /// <summary>逐條比內容：取消、復原給的是另一份清單，參數一樣就是同一個堆疊。</summary>
+    private static bool Same(IEnumerable<LayerEffect>? a, IEnumerable<LayerEffect>? b) =>
+        ReferenceEquals(a, b) || (a ?? []).SequenceEqual(b ?? []);
+
+    internal static SKRectI Inflated(SKRectI rect, int by)
     {
         rect.Inflate(by, by);
         return rect;
@@ -217,7 +397,12 @@ public sealed class LayerEffectCache : IDisposable
 
     public void Dispose()
     {
-        lock (_gate) _running?.Cancel();
+        lock (_gate)
+        {
+            _running?.Cancel();
+            _sharpening?.Cancel();
+        }
+        DropProxy();
         Surface.Dispose();
     }
 }

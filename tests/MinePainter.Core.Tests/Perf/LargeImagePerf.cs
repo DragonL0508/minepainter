@@ -418,13 +418,14 @@ public sealed partial class LargeImagePerf
         s.CollectOverlayGhost();
         s.Compositor.CollectRetired();
         // 檢視＝整張圖都在視窗裡：每一格都算看得到，合成器不會把它們淘汰掉
-        s.Compositor.SetVisibleTiles(new SKRectI(0, 0, s.Compositor.TileCols - 1, s.Compositor.TileRows - 1));
+        s.Compositor.SetVisibleTiles(new SKRectI(0, 0, s.Compositor.TileCols - 1, s.Compositor.TileRows - 1),
+            Math.Clamp((int)Math.Log2(1 / s.Move.ViewScale), 0, TileMip.MaxLevel)); // 同 GpuLayerRenderer.LodLevelFor
     }
 
     /// <summary>
     /// 等到「畫面可用」：圖層效果算完、合成器把髒格全部合成完。
     /// 回傳等待期間這條執行緒拿文件鎖最久等了幾毫秒 —— 背景在算的時候 UI 執行緒也是這樣被擋的
-    /// （HasPendingWork 除了拿鎖幾乎沒做事，等於每一輪替 UI 執行緒試一次鎖）。
+    /// （EffectsBehind 除了拿鎖幾乎沒做事，等於每一輪替 UI 執行緒試一次鎖）。
     /// </summary>
     private static double WaitForCanvas(EditorSession s)
     {
@@ -443,7 +444,7 @@ public sealed partial class LargeImagePerf
                 var asked = Stopwatch.GetTimestamp();
                 Frame(s);
                 // 順序有意義：效果寫回時是在同一把文件鎖裡把格子標髒的，先問效果、再問髒格才不會漏接
-                var pending = LayerEffectRenderer.HasPendingWork(s.Document);
+                var pending = EffectsBehind(s.Document);
                 pending |= s.Transform?.Overlay != null; // 變形放開後還在背景重取樣，換進圖層才算完
                 worstLockWait = Math.Max(worstLockWait, Stopwatch.GetElapsedTime(asked).TotalMilliseconds);
                 if (!pending && compositor.DirtyCount == 0) return worstLockWait;

@@ -25,7 +25,7 @@ public unsafe class DrawFrameTests
     private static EditorSession Solid(int width, int height, SKColor color) =>
         FrameStage.Open(ImageCodec.CreateBlankDocument(width, height, color));
 
-    private static void Noise(TileSurface surface, SKRectI rect, int seed, bool opaque)
+    internal static void Noise(TileSurface surface, SKRectI rect, int seed, bool opaque)
     {
         var random = new Random(seed);
         var pixels = new uint[rect.Width * rect.Height];

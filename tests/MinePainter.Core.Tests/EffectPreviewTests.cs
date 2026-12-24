@@ -1,0 +1,523 @@
+using MinePainter.Core.Adjustments;
+using MinePainter.Core.Compositing;
+using MinePainter.Core.Effects;
+using MinePainter.Core.History;
+using MinePainter.Core.IO;
+using MinePainter.Core.Layers;
+using MinePainter.Core.Tiles;
+using MinePainter.Core.Tools;
+using SkiaSharp;
+using Xunit;
+
+namespace MinePainter.Core.Tests;
+
+/// <summary>
+/// 換了效果堆疊、正式結果還沒好之前看到的預覽：樣子跟正式的一樣、不佔正式運算的時間，正式的一到就整份換掉。
+/// 畫面怎麼把它畫出來見 App 的 EffectPreviewFrameTests。
+/// </summary>
+public class EffectPreviewTests
+{
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    /// <summary>畫面上看得到的範圍：只碰得到第一格。</summary>
+    private static readonly SKRectI Corner = new(0, 0, 200, 200);
+
+    /// <summary>一份編輯中的文件，效果執行緒都停掉：輪到誰、畫不畫代理由測試一步一步叫。</summary>
+    private static EditorSession Open(int width, int height, SKColor color)
+    {
+        var session = new EditorSession(ImageCodec.CreateBlankDocument(width, height, color));
+        session.Compositor.StopRendering();
+        return session;
+    }
+
+    private static RasterLayer LayerOf(EditorSession session) => (RasterLayer)session.Document.ActiveLayer!;
+
+    private static void Restack(LayerNode layer, params LayerEffect[] effects)
+    {
+        lock (layer.Document!.SyncRoot) layer.SetEffects(effects);
+    }
+
+    private static bool RenderProxy(EditorSession session, SKRectI? visible = null, int level = 0) =>
+        LayerEffectRenderer.RenderProxy(session.Document, visible ?? Corner, level);
+
+    /// <summary>效果執行緒醒來領一份正式的，回傳還要等幾毫秒（int.MaxValue＝沒有事）。</summary>
+    private static int RenderNext(EditorSession session) =>
+        LayerEffectRenderer.RenderNext(session.Document, priority: Corner, viewLevel: 0);
+
+    private static LayerEffect Paint(SKColor color, Action? onRender = null) => LayerEffect.Create(new ProbeEffect(ctx =>
+    {
+        onRender?.Invoke();
+        Array.Fill(ctx.Dst, (uint)color);
+    }));
+
+    private static uint At(TileSurface surface, int x, int y) =>
+        LayerEffectRenderer.ReadPixels(surface, SKRectI.Create(x, y, 1, 1))[0];
+
+    // ---- 樣子 ----
+
+    private static TheoryData<string> EffectsWhere(Func<IEffect, int, bool> filter)
+    {
+        var ids = new TheoryData<string>();
+        foreach (var entry in EffectRegistry.All)
+        {
+            var effect = entry.Create();
+            if (filter(effect, LayerEffectRenderer.CoarsestProxy([LayerEffect.Create(effect)]))) ids.Add(entry.Id);
+        }
+        return ids;
+    }
+
+    public static TheoryData<string> Previewable() => EffectsWhere((_, coarsest) => coarsest >= 0);
+
+    /// <summary>內容比看得到的大、圖層有位移、看得到的地方有透明的洞也有一塊純色。</summary>
+    private static EditorSession Scene()
+    {
+        var session = Open(1000, 600, SKColors.Transparent);
+        var layer = LayerOf(session);
+        layer.Offset = new SKPointI(37, -21);
+        PixelProbe.Paint(layer, new SKRectI(100, 40, 900, 560));
+        lock (session.Document.SyncRoot)
+        {
+            layer.Surface.Fill(new SKRectI(300, 330, 360, 380), SKColors.Transparent);
+            layer.Surface.Fill(new SKRectI(420, 300, 500, 360), SKColors.Orange);
+        }
+        return session;
+    }
+
+    private static void AssertProxyIsExact(EditorSession session, int tolerance)
+    {
+        Assert.True(RenderProxy(session, new SKRectI(300, 290, 420, 400)));
+        var layer = LayerOf(session);
+        var proxy = layer.FxCache.Proxy!;
+        Assert.Equal(new SKRectI(256, 256, 512, 512), proxy.Window); // 圖層座標，對齊到格線
+        PixelProbe.Equal(EffectReference.FromScratch(layer, proxy.Window),
+            LayerEffectRenderer.ReadPixels(proxy.Surface, proxy.Window), tolerance);
+    }
+
+    /// <summary>檢視原寸時，只算看得到的那一塊跟整層算完再裁下那一塊一樣：換成正式結果的時候畫面不會動。</summary>
+    [Theory]
+    [MemberData(nameof(Previewable))]
+    public void 檢視原寸的代理_跟正式結果一樣(string id)
+    {
+        using var session = Scene();
+        var effect = EffectSerializer.Load(id, null);
+        Restack(LayerOf(session), LayerEffect.Create(effect));
+        AssertProxyIsExact(session, EffectReference.Tolerance(effect));
+    }
+
+    [Fact]
+    public void 疊了好幾道_有的只套在選取裡_代理一樣逐位元相同()
+    {
+        using var session = Scene();
+        var layer = LayerOf(session);
+        var selection = PixelProbe.Circle(session.Document.Bounds, 330, 330, 70);
+        Restack(layer,
+            LayerEffect.CreateFor(layer, session.Document.Bounds, new AdjustmentEffect(new InvertAdjustment()), selection),
+            LayerEffect.Create(new ObjectOutlineEffect { Width = 9, Color = SKColors.Crimson }),
+            LayerEffect.Create(new ObjectShadowEffect { OffsetX = 12, OffsetY = -7, Blur = 9 }) with { Enabled = false },
+            LayerEffect.CreateFor(layer, session.Document.Bounds, new GaussianBlurEffect { Radius = 6 }, selection));
+        AssertProxyIsExact(session, 0);
+    }
+
+    public static TheoryData<string> Scalable() => EffectsWhere((effect, coarsest) =>
+        coarsest == TileMip.MaxLevel && effect.Parameters.Any(def => def is SliderParam { Geometric: true }));
+
+    /// <summary>
+    /// 縮小檢視時用縮小的來源算，長度參數跟著縮。要像「算好再縮小」；對照組是忘了縮參數的樣子（外框會粗成四倍）。
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Scalable))]
+    public void 縮小檢視的代理_看起來是正式結果縮小後的樣子(string id)
+    {
+        const int level = 2;
+        var small = SKRectI.Create(1024 >> level, 768 >> level);
+        var effect = EffectSerializer.Load(id, null);
+        foreach (var slider in effect.Parameters.OfType<SliderParam>().Where(slider => slider.Geometric))
+            effect = (IEffect)slider.With(effect, Math.Round(slider.Max / 10) * 4); // 夠長才看得出差別，除得盡才沒有捨入
+
+        using var session = Open(1024, 768, SKColors.Transparent);
+        var layer = LayerOf(session);
+        lock (session.Document.SyncRoot)
+        {
+            // 邊都在四的倍數上：縮小之後一樣是乾淨的邊
+            layer.Surface.Fill(new SKRectI(256, 160, 768, 608), SKColors.SteelBlue);
+            layer.Surface.Fill(new SKRectI(320, 224, 448, 352), SKColors.Orange);
+            layer.Surface.Fill(new SKRectI(576, 224, 672, 288), SKColors.Transparent);
+        }
+        using var source = layer.Surface.Snapshot();
+        Restack(layer, LayerEffect.Create(effect));
+        Assert.True(RenderProxy(session, session.Document.Bounds, level));
+        var shown = layer.FxCache.Proxy!;
+        Assert.Equal(level, shown.Level);
+        var proxy = LayerEffectRenderer.ReadPixels(shown.Surface, small);
+        LayerEffectRenderer.RenderLayerNow(session.Document, layer); // 正式的好了，代理當場收掉
+        using var formal = layer.FxCache.Surface.Snapshot();
+        var expected = TileMip.Read(formal, level, small);
+
+        using var shrunk = Open(small.Width, small.Height, SKColors.Transparent);
+        var unscaled = LayerOf(shrunk);
+        lock (shrunk.Document.SyncRoot)
+            BackgroundRemovalCommand.WriteRegion(unscaled.Surface, small, TileMip.Read(source, level, small));
+        Restack(unscaled, LayerEffect.Create(effect));
+        LayerEffectRenderer.RenderLayerNow(shrunk.Document, unscaled);
+
+        var off = Distance(expected, proxy);
+        var wrong = Distance(expected, LayerEffectRenderer.ReadPixels(unscaled.FxCache.Surface, small));
+        Assert.True(off * 4 <= wrong, $"代理平均差 {off:0.00}，參數沒縮的差 {wrong:0.00}");
+
+        static double Distance(uint[] a, uint[] b)
+        {
+            long sum = 0;
+            for (var i = 0; i < a.Length; i++)
+                for (var shift = 0; shift < 32; shift += 8)
+                    sum += Math.Abs((int)(a[i] >> shift & 255) - (int)(b[i] >> shift & 255));
+            return sum / 4.0 / a.Length;
+        }
+    }
+
+    [Fact]
+    public void 代理能縮多粗_看堆疊裡最挑剔的那一道()
+    {
+        static int Coarsest(params IEffect[] effects) =>
+            LayerEffectRenderer.CoarsestProxy([.. effects.Select(e => LayerEffect.Create(e))]);
+        Assert.Equal(TileMip.MaxLevel, Coarsest(new ObjectOutlineEffect(), new ObjectShadowEffect(), new AdjustmentEffect(new InvertAdjustment())));
+        Assert.Equal(0, Coarsest(new ObjectOutlineEffect(), new MedianEffect())); // 看的是像素大小的細節，縮小了就不是那回事
+        Assert.Equal(-1, Coarsest(new ObjectOutlineEffect(), new TwistEffect())); // 要看整層
+        Assert.Equal(-1, Coarsest(new ObjectOutlineEffect(), new PixelateEffect())); // 看畫布位置
+        Assert.Equal(-1, Coarsest());
+    }
+
+    // ---- 什麼時候算什麼 ----
+
+    [Fact]
+    public void 對話框開著只畫代理_確定後正式的馬上開工_代理留到換好的那一刻()
+    {
+        using var session = Open(1024, 256, SKColors.Red);
+        var cache = LayerOf(session).FxCache;
+        var runs = new List<(int Width, bool ProxyShown)>();
+        var effect = new ProbeEffect(ctx =>
+        {
+            runs.Add((ctx.Width, cache.Proxy != null));
+            Array.Fill(ctx.Dst, (uint)SKColors.Blue);
+        });
+        using var preview = new LayerEffectPreview(session, LayerOf(session), LayerEffect.Create(effect), isNew: true);
+
+        Assert.Equal(int.MaxValue, RenderNext(session));
+        Assert.True(RenderProxy(session));
+        Assert.False(RenderProxy(session), "已經是最新的，不必再畫");
+        Assert.Equal(int.MaxValue, RenderNext(session));
+        Assert.Equal((uint)SKColors.Blue, At(cache.Proxy!.Surface, 10, 10));
+        Assert.False(cache.UpToDate);
+
+        preview.Commit(effect);
+        Assert.NotNull(cache.Proxy);
+        Assert.Equal(0, RenderNext(session)); // 不等手停下來
+        Assert.Null(cache.Proxy);
+        Assert.True(cache.UpToDate);
+        Assert.Equal([(Tile.Size, false), (1024, true)], runs);
+        Assert.Equal((uint)SKColors.Blue, At(cache.Surface, 1000, 10));
+    }
+
+    [Fact]
+    public void 畫面移到別處_代理跟過去()
+    {
+        using var session = Open(1024, 256, SKColors.Red);
+        var cache = LayerOf(session).FxCache;
+        using var preview = new LayerEffectPreview(session, LayerOf(session), Paint(SKColors.Blue), isNew: true);
+        var elsewhere = new SKRectI(800, 0, 1000, 200);
+
+        Assert.True(RenderProxy(session));
+        Assert.True(RenderProxy(session, elsewhere));
+        Assert.True(cache.Proxy!.Window.Contains(elsewhere));
+        Assert.Equal((uint)SKColors.Blue, At(cache.Proxy.Surface, 900, 100));
+        Assert.False(RenderProxy(session, elsewhere));
+    }
+
+    /// <summary>取消對話框、復原：堆疊回到算好的那一份，畫面當場就對，什麼都不必再算。</summary>
+    [Fact]
+    public void 堆疊改回算好的那份_不重算_代理當場收掉()
+    {
+        using var session = Open(512, 256, SKColors.Red);
+        var layer = LayerOf(session);
+        var cache = layer.FxCache;
+        var runs = 0;
+        var original = Paint(SKColors.Blue, () => runs++);
+        var changed = Paint(SKColors.Lime).Effect;
+        Restack(layer, original);
+        LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+        var tile = cache.Surface.GetTileForRead(new TileIndex(1, 0));
+
+        using (var preview = new LayerEffectPreview(session, layer, original, isNew: false))
+        {
+            preview.Preview(changed, CancellationToken.None);
+            Assert.True(RenderProxy(session));
+            Assert.NotNull(cache.Proxy);
+            Assert.False(cache.UpToDate);
+            preview.Cancel();
+        }
+        AssertUntouched();
+
+        LayerEffectCommands.Replace(session.Document, session.History, layer, original with { Effect = changed });
+        Assert.True(RenderProxy(session));
+        Assert.False(cache.UpToDate);
+        Assert.True(session.Undo());
+        AssertUntouched();
+
+        void AssertUntouched()
+        {
+            Assert.True(cache.UpToDate);
+            Assert.Null(cache.Proxy);
+            Assert.Equal(int.MaxValue, RenderNext(session));
+            Assert.Same(tile, cache.Surface.GetTileForRead(new TileIndex(1, 0)));
+            Assert.Equal(1, runs);
+        }
+    }
+
+    /// <summary>落地的筆劃、放開的變形都在等效果快取跟上，對話框不能把它們一起擋住。</summary>
+    [Fact]
+    public void 對話框開著時像素變了_正式的照算()
+    {
+        using var session = Open(256, 256, SKColors.Red);
+        var layer = LayerOf(session);
+        var original = Paint(SKColors.Blue);
+        Restack(layer, original);
+        LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+        using var preview = new LayerEffectPreview(session, layer, original, isNew: false);
+        preview.Preview(Paint(SKColors.Lime).Effect, CancellationToken.None);
+        Assert.True(SpinWait.SpinUntil(() => RenderNext(session) == int.MaxValue, Patience)); // 手停下來也不算
+        Assert.False(layer.FxCache.UpToDate);
+
+        layer.InvalidateAll();
+        Assert.True(SpinWait.SpinUntil(() => RenderNext(session) != 0 && layer.FxCache.UpToDate, Patience), "對話框把它擋住了");
+    }
+
+    [Theory]
+    [InlineData("圖層關著")]
+    [InlineData("在有效果的群組裡")] // 畫面拿的是整組算好的那份
+    [InlineData("不在畫面上")]
+    [InlineData("要看整層的效果")]
+    public void 沒有預覽可看的_正式的不等對話框關(string what)
+    {
+        using var session = Open(1024, 512, SKColors.Red);
+        var doc = session.Document;
+        var layer = new RasterLayer { IsVisible = what != "圖層關著" };
+        lock (doc.SyncRoot)
+        {
+            var parent = doc.Root;
+            if (what == "在有效果的群組裡")
+            {
+                doc.Root.Add(parent = new GroupLayer());
+                parent.SetEffects([LayerEffect.Create(new ObjectOutlineEffect())]);
+            }
+            parent.Add(layer);
+            layer.Surface.Fill(what == "不在畫面上" ? new SKRectI(800, 300, 900, 400) : new SKRectI(50, 50, 150, 150), SKColors.Blue);
+        }
+        using var preview = new LayerEffectPreview(session, layer,
+            LayerEffect.Create(what == "要看整層的效果" ? new TwistEffect() : new ObjectFillEffect()), isNew: true);
+
+        Assert.False(RenderProxy(session));
+        while (RenderNext(session) == 0) { }
+        Assert.True(layer.FxCache.UpToDate);
+    }
+
+    [Fact]
+    public void 畫得慢就先給粗的_手停了補清楚_確定之後不必補()
+    {
+        using var session = Open(1024, 1024, SKColors.Red);
+        var cache = LayerOf(session).FxCache;
+        var view = new SKRectI(0, 0, 900, 900);
+        using var preview = new LayerEffectPreview(session, LayerOf(session), LayerEffect.Create(new ObjectFillEffect()), isNew: true);
+
+        cache.ProxyCoarser = 1; // 上一張畫得太久
+        Assert.True(RenderProxy(session, view, 1));
+        Assert.Equal(2, cache.Proxy!.Level);
+        Assert.True(RenderProxy(session, view, 1));
+        Assert.Equal(1, cache.Proxy!.Level);
+        Assert.False(RenderProxy(session, view, 1));
+
+        cache.ProxyCoarser = 1;
+        var final = new ObjectFillEffect { Opacity = 50 };
+        preview.Preview(final, CancellationToken.None);
+        Assert.True(RenderProxy(session, view, 1));
+        Assert.Equal(2, cache.Proxy!.Level);
+        preview.Commit(final);
+        Assert.False(RenderProxy(session, view, 1), "正式的正在算了，別跟它搶核心");
+    }
+
+    [Fact]
+    public void 畫代理的途中像素又變了_那張不上畫面_照新的再畫()
+    {
+        using var session = Open(256, 256, SKColors.Red);
+        var layer = LayerOf(session);
+        var edited = false;
+        Restack(layer, LayerEffect.Create(new ProbeEffect(ctx =>
+        {
+            ctx.CopySrcToDst();
+            if (edited) return;
+            edited = true;
+            lock (session.Document.SyncRoot) layer.Surface.Fill(session.Document.Bounds, SKColors.Blue);
+            layer.InvalidateAll();
+        })));
+
+        Assert.True(RenderProxy(session));
+        Assert.Null(layer.FxCache.Proxy);
+        Assert.True(RenderProxy(session));
+        Assert.Equal((uint)SKColors.Blue, At(layer.FxCache.Proxy!.Surface, 10, 10));
+    }
+
+    // ---- 正式結果 ----
+
+    [Fact]
+    public void 對話框開著時匯出與烙印_拿到的是整層算完的()
+    {
+        using var session = Open(1024, 256, SKColors.Red);
+        var layer = LayerOf(session);
+        using var preview = new LayerEffectPreview(session, layer,
+            LayerEffect.Create(new ObjectFillEffect { Color = SKColors.Lime }), isNew: true);
+        Assert.True(RenderProxy(session, level: 1)); // 只有一角，而且是縮小的
+        Assert.DoesNotContain(PixelProbe.Composite(session.Document), p => p != (uint)SKColors.Lime);
+
+        preview.Preview(new ObjectFillEffect { Color = SKColors.Blue }, CancellationToken.None);
+        Assert.True(RenderProxy(session, level: 1));
+        Assert.True(LayerEffectCommands.Bake(session, layer));
+        Assert.DoesNotContain(PixelProbe.Read(layer, session.Document.Bounds), p => p != (uint)SKColors.Blue);
+    }
+
+    /// <summary>
+    /// 畫面可能正拿算好的那份再套一道色彩濾鏡（<see cref="LayerEffectCache.PendingAdjustment"/>）：
+    /// 新堆疊的結果要是先換好幾格，那幾格就會套到兩次。
+    /// </summary>
+    [Fact]
+    public async Task 換堆疊的結果一次全換_途中像素又變了就整份重來()
+    {
+        using var session = Open(768, 256, SKColors.Red);
+        var doc = session.Document;
+        var layer = LayerOf(session);
+        Restack(layer, Paint(SKColors.Lime));
+        LayerEffectRenderer.RenderLayerNow(doc, layer);
+
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        Restack(layer, Paint(SKColors.Blue, () =>
+        {
+            if (entered.IsSet) return;
+            entered.Set();
+            release.Wait(Patience);
+        }));
+        var published = new List<(uint, uint)>();
+        void Note(LayerNode node)
+        {
+            if (!ReferenceEquals(node, layer)) return;
+            lock (doc.SyncRoot) published.Add((At(layer.FxCache.Surface, 10, 10), At(layer.FxCache.Surface, 700, 10)));
+        }
+        LayerEffectRenderer.LayerRendered += Note;
+        try
+        {
+            var work = Task.Run(() => LayerEffectRenderer.RenderLayerNow(doc, layer));
+            Assert.True(entered.Wait(Patience), "效果沒有開工");
+            var dab = new SKRectI(600, 100, 620, 120);
+            lock (doc.SyncRoot) layer.Surface.Fill(dab, SKColors.Black);
+            layer.Invalidate(dab);
+            release.Set();
+            await work;
+        }
+        finally
+        {
+            release.Set();
+            LayerEffectRenderer.LayerRendered -= Note;
+        }
+        Assert.Equal([((uint)SKColors.Blue, (uint)SKColors.Blue)], published);
+        Assert.True(layer.FxCache.UpToDate);
+    }
+
+    // ---- 只差一道色彩調整 ----
+
+    [Fact]
+    public void 只差一道色彩調整_告訴畫面濾鏡要套在哪一份上()
+    {
+        using var session = Open(256, 256, SKColors.Red);
+        var layer = LayerOf(session);
+        var cache = layer.FxCache;
+        var fill = LayerEffect.Create(new ObjectFillEffect { Color = SKColors.Lime });
+        var invert = LayerEffect.Create(new AdjustmentEffect(new InvertAdjustment()));
+        var limited = LayerEffect.Create(invert.Effect, PixelProbe.Circle(session.Document.Bounds, 100, 100, 50).Mask);
+
+        Restack(layer, invert);
+        Assert.Equal((invert, true), cache.PendingAdjustment!.Value);
+        Assert.False(RenderProxy(session)); // 色彩濾鏡就夠了
+        Restack(layer, fill, invert);
+        Assert.Null(cache.PendingAdjustment); // 前面那道也還沒算
+        Restack(layer, limited);
+        Assert.Null(cache.PendingAdjustment); // 只套在選取裡
+        Restack(layer, LayerEffect.Create(new AdjustmentEffect(new LutAdjustment())));
+        Assert.Null(cache.PendingAdjustment); // 色彩濾鏡做不到
+
+        Restack(layer, fill);
+        LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+        Restack(layer, fill, invert);
+        Assert.Equal((invert, false), cache.PendingAdjustment!.Value);
+        Restack(layer, fill, limited);
+        Assert.Null(cache.PendingAdjustment);
+        Restack(layer, fill with { Enabled = false }, invert);
+        Assert.Equal((invert, true), cache.PendingAdjustment!.Value);
+
+        LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+        Assert.Null(cache.PendingAdjustment); // 算好的那份已經套過了
+        Assert.Equal((uint)SKColors.Cyan, At(cache.Surface, 10, 10));
+    }
+
+    /// <summary>變形交接時快取先關掉，底下有覆疊頂著：再墊一份預覽的話陰影會深一倍。</summary>
+    [Fact]
+    public void 堆疊沒換過_快取關著也不給預覽()
+    {
+        foreach (var effect in new IEffect[] { new ObjectShadowEffect(), new AdjustmentEffect(new InvertAdjustment()) })
+        {
+            using var session = Open(256, 256, SKColors.Red);
+            var layer = LayerOf(session);
+            Restack(layer, LayerEffect.Create(effect));
+            LayerEffectRenderer.RenderLayerNow(session.Document, layer);
+            lock (session.Document.SyncRoot)
+            {
+                layer.FxCache.MarkAllDirty();
+                layer.FxCache.Rendered = false;
+            }
+            Assert.Null(layer.FxCache.PendingAdjustment);
+            Assert.False(RenderProxy(session));
+            Assert.NotEqual(int.MaxValue, RenderNext(session));
+        }
+    }
+
+    // ---- 接到合成器上 ----
+
+    [Fact]
+    public void 畫面走GPU時_合成器自己畫代理並叫醒畫面_確定後補上正式的()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(1024, 1024, SKColors.Red));
+        var doc = session.Document;
+        var cache = LayerOf(session).FxCache;
+        session.Compositor.OnDemand = true;
+        session.Compositor.SetVisibleTiles(new SKRectI(0, 0, 1, 1), 1);
+        using var redraw = new ManualResetEventSlim();
+        session.Compositor.TilesReady += () =>
+        {
+            lock (doc.SyncRoot)
+                if (cache.HasCurrentProxy) redraw.Set();
+        };
+
+        var effect = new ObjectFillEffect { Color = SKColors.Lime };
+        using var preview = new LayerEffectPreview(session, LayerOf(session), LayerEffect.Create(effect), isNew: true);
+        Assert.True(redraw.Wait(Patience), "沒有畫代理，或畫好了沒有人叫畫面");
+        lock (doc.SyncRoot)
+        {
+            Assert.Equal(1, cache.Proxy!.Level);
+            Assert.False(cache.Rendered, "對話框還開著就在算全解析度的");
+        }
+
+        preview.Commit(effect);
+        Assert.True(SpinWait.SpinUntil(() => cache.UpToDate, Patience), "確定之後沒有補上正式的");
+        lock (doc.SyncRoot)
+        {
+            Assert.Null(cache.Proxy);
+            Assert.Equal((uint)SKColors.Lime, At(cache.Surface, 1000, 1000));
+        }
+    }
+}

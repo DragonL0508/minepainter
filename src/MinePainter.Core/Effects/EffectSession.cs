@@ -1,4 +1,5 @@
-﻿using MinePainter.Core.History;
+﻿using MinePainter.Core.Compositing;
+using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
@@ -20,7 +21,7 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
     private readonly TileSnapshot _before;
     private readonly SKRectI _regionDoc;
     private readonly SKRectI _regionLayer;
-    private readonly byte[]? _selectionMask; // Region 大小；null = 無選取（全 255）
+    private readonly MaskSurface? _selection; // 選取的遮罩（doc 座標，建好就不再改）；null = 無選取（全 255）
     private readonly object _sourceGate = new();
     private SKRectI _sourceRect;
     private uint[]? _sourcePixels;
@@ -44,7 +45,7 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
             _regionDoc = SKRectI.Intersect(selection?.Bounds ?? doc.Bounds, doc.Bounds);
             if (_regionDoc.Width <= 0 || _regionDoc.Height <= 0) _regionDoc = SKRectI.Empty;
             _regionLayer = ToLayer(_regionDoc);
-            _selectionMask = selection != null && !IsEmpty ? LayerEffectRenderer.ReadMask(selection.Mask, _regionDoc, SKPointI.Empty) : null;
+            _selection = selection?.Mask;
         }
     }
 
@@ -77,7 +78,7 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
             // 選取範圍變大時只保留最新來源；已交出的 context 自己持有陣列，仍可安全算完。
             if (_sourcePixels == null || _sourceRect != srcDoc)
             {
-                _sourcePixels = ReadSource(srcDoc);
+                _sourcePixels = TileMip.Read(_before, 0, ToLayer(srcDoc));
                 _sourceRect = srcDoc;
             }
             pixels = _sourcePixels;
@@ -88,29 +89,6 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
             PrimaryColor = _session.Foreground,
             Cancellation = ct,
         };
-    }
-
-    private unsafe uint[] ReadSource(SKRectI docRect)
-    {
-        var pixels = new uint[docRect.Width * docRect.Height];
-        var layerRect = ToLayer(docRect);
-        foreach (var idx in TileIndex.CoveringRect(layerRect))
-        {
-            var tile = _before.GetTile(idx);
-            if (tile == null) continue;
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, layerRect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-
-            var src = (uint*)tile.Pixels;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var srcRow = src + (y - tileRect.Top) * Tile.Size + (inter.Left - tileRect.Left);
-                var dstIndex = (y - layerRect.Top) * docRect.Width + (inter.Left - layerRect.Left);
-                new ReadOnlySpan<uint>(srcRow, inter.Width).CopyTo(pixels.AsSpan(dstIndex, inter.Width));
-            }
-        }
-        return pixels;
     }
 
     /// <summary>
@@ -133,6 +111,7 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
         if (IsEmpty) return;
         var doc = _session.Document;
         var w = _regionDoc.Width;
+        var selected = _selection == null ? null : LayerEffectRenderer.ReadMask(_selection, _regionDoc, SKPointI.Empty);
         lock (doc.SyncRoot)
         {
             foreach (var idx in TileIndex.CoveringRect(_regionLayer))
@@ -150,7 +129,7 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
                 {
                     var rowLocal = (y - _regionLayer.Top) * w;
                     var tileRow = (y - tileRect.Top) * Tile.Size;
-                    if (_selectionMask == null)
+                    if (selected == null)
                     {
                         // 沒有選取＝整列照搬（這段持有 SyncRoot，愈短愈好）
                         dst.AsSpan(rowLocal + (inter.Left - _regionLayer.Left), inter.Width)
@@ -161,18 +140,11 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
                     {
                         var local = rowLocal + (x - _regionLayer.Left);
                         var value = dst[local];
-                        if (_selectionMask != null)
+                        var m = selected[local];
+                        if (m < 255)
                         {
-                            var m = _selectionMask[local];
-                            if (m == 0)
-                            {
-                                value = beforePtr == null ? 0 : beforePtr[tileRow + (x - tileRect.Left)];
-                            }
-                            else if (m < 255)
-                            {
-                                var before = beforePtr == null ? 0 : beforePtr[tileRow + (x - tileRect.Left)];
-                                value = EffectMath.Lerp256(before, value, m + (m >> 7));
-                            }
+                            var before = beforePtr == null ? 0 : beforePtr[tileRow + (x - tileRect.Left)];
+                            value = m == 0 ? before : EffectMath.Lerp256(before, value, m + (m >> 7));
                         }
                         dstPtr[tileRow + (x - tileRect.Left)] = value;
                     }
@@ -221,8 +193,14 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
     }
 
     /// <summary>來源範圍縮成小圖（選點器的底圖），最長邊 ≤ maxSize；caller 負責 Dispose。</summary>
-    public SKBitmap RenderThumbnail(int maxSize) =>
-        IsEmpty ? ThumbnailOf([], SKRectI.Empty, maxSize) : ThumbnailOf(ReadSource(_regionDoc), _regionDoc, maxSize);
+    public SKBitmap RenderThumbnail(int maxSize)
+    {
+        // 從夠用的那一階縮小版縮下去，不必為了一張小圖把整張相片讀過一遍
+        var level = 0;
+        while (level < TileMip.MaxLevel && Math.Max(_regionDoc.Width, _regionDoc.Height) >> (level + 1) >= maxSize) level++;
+        var rect = LayerEffectRenderer.Shrink(_regionLayer, level);
+        return ThumbnailOf(TileMip.Read(_before, level, rect), rect, maxSize);
+    }
 
     /// <summary>把一塊 BGRA premul 緩衝區縮成縮圖（群組效果也用這個 —— 它沒有自己的像素表面）。</summary>
     public static unsafe SKBitmap ThumbnailOf(uint[] pixels, SKRectI rect, int maxSize)
@@ -248,25 +226,64 @@ public sealed class EffectSession : IEffectPreviewTarget, IDisposable
         return thumb;
     }
 
-    /// <summary>來源範圍的 RGB 合併直方圖（straight 色、只計 alpha &gt; 0；色階／自動色階用）。</summary>
-    public long[] Histogram() =>
-        _histogram ??= IsEmpty ? new long[256] : HistogramOf(ReadSource(_regionDoc), _selectionMask);
+    /// <summary>
+    /// 來源範圍的 RGB 合併直方圖（straight 色、只計 alpha &gt; 0；色階／自動色階用）。
+    /// 直接逐格讀快照，不先拼成一整塊；大圖一樣要幾十毫秒，別在介面執行緒上算。
+    /// </summary>
+    public unsafe long[] Histogram()
+    {
+        if (IsEmpty) return new long[256];
+        if (_histogram != null) return _histogram;
+        var cells = _before.Tiles.Where(t => t.Key.ToPixelRect().IntersectsWith(_regionLayer)).ToArray();
+        return _histogram = Tally(cells.Length, (i, counts) =>
+        {
+            var cell = cells[i].Key.ToPixelRect();
+            var part = SKRectI.Intersect(cell, _regionLayer);
+            Span<byte> coverage = stackalloc byte[_selection == null ? 0 : part.Width];
+            for (var y = part.Top; y < part.Bottom; y++)
+            {
+                _selection?.CopyRow(part.Left - _regionLayer.Left + _regionDoc.Left, y - _regionLayer.Top + _regionDoc.Top, coverage);
+                var row = (uint*)cells[i].Value.Pixels + (y - cell.Top) * Tile.Size + part.Left - cell.Left;
+                Count(new ReadOnlySpan<uint>(row, part.Width), coverage, counts);
+            }
+        });
+    }
 
     /// <summary>一塊緩衝區的 RGB 合併直方圖（straight 色、只計 alpha &gt; 0）。</summary>
-    public static long[] HistogramOf(uint[] pixels, byte[]? mask = null)
+    public static long[] HistogramOf(uint[] pixels)
     {
-        var hist = new long[256];
+        const int Chunk = 1 << 16;
+        return Tally((pixels.Length + Chunk - 1) / Chunk, (i, counts) =>
+            Count(pixels.AsSpan(i * Chunk, Math.Min(Chunk, pixels.Length - i * Chunk)), default, counts));
+    }
+
+    /// <summary>每條執行緒各數各的，最後再加總。</summary>
+    private static long[] Tally(int parts, Action<int, long[]> count)
+    {
+        var total = new long[256];
+        Parallel.For(0, parts, BackgroundCores.Options(), () => new long[256], (i, _, counts) =>
+        {
+            count(i, counts);
+            return counts;
+        }, counts =>
+        {
+            lock (total)
+                for (var i = 0; i < total.Length; i++) total[i] += counts[i];
+        });
+        return total;
+    }
+
+    /// <summary><paramref name="coverage"/> 是 0 的像素不算；空的＝全部都算。</summary>
+    private static void Count(ReadOnlySpan<uint> pixels, ReadOnlySpan<byte> coverage, long[] counts)
+    {
         for (var i = 0; i < pixels.Length; i++)
         {
-            if (mask != null && i < mask.Length && mask[i] == 0) continue;
-            var p = pixels[i];
-            if (EffectMath.A(p) == 0) continue;
-            EffectMath.Unpremul(p, out var b, out var g, out var r, out _);
-            hist[r]++;
-            hist[g]++;
-            hist[b]++;
+            if (EffectMath.A(pixels[i]) == 0 || (!coverage.IsEmpty && coverage[i] == 0)) continue;
+            EffectMath.Unpremul(pixels[i], out var b, out var g, out var r, out _);
+            counts[r]++;
+            counts[g]++;
+            counts[b]++;
         }
-        return hist;
     }
 
     public void Dispose()

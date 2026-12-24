@@ -21,8 +21,17 @@ public sealed class CurveEditor : Control
     private List<List<(float X, float Y)>> _curves = [[(0f, 0f), (1f, 1f)]];
     private int _active;
     private int _dragIndex = -1;
+    private long[]? _histogram;
 
-    public long[]? Histogram { get; set; }
+    public long[]? Histogram
+    {
+        get => _histogram;
+        set
+        {
+            _histogram = value;
+            InvalidateVisual();
+        }
+    }
 
     /// <summary>
     /// 目前的控制點（每通道一組）。給出去的是複本：調整參數是不可變的，這裡拖點卻是就地改 ——

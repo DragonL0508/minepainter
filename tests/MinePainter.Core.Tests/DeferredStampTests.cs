@@ -254,7 +254,7 @@ public class DeferredStampTests
             LayerEffectRenderer.RenderLayerNow(session.Document, layer);
 
             var shown = EffectPixels(session, layer);
-            layer.InvalidateEffects();
+            layer.FxCache.MarkAllDirty();
             LayerEffectRenderer.RenderLayerNow(session.Document, layer);
             AssertSame(EffectPixels(session, layer), shown, "跟整份重算比");
         }

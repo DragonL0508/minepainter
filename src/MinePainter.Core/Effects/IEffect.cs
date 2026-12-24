@@ -114,9 +114,9 @@ public interface IEffectPreviewTarget
     /// <summary>套用目前參數讓畫布顯示結果（可在背景執行緒呼叫；取消時丟 OperationCanceledException）。</summary>
     void Preview(IEffect effect, CancellationToken ct);
 
-    /// <summary>來源的 RGB 直方圖（色階／曲線 UI）。</summary>
+    /// <summary>來源的 RGB 直方圖（色階／曲線 UI）。要讀過整張圖，在背景執行緒呼叫。</summary>
     long[] Histogram();
 
-    /// <summary>來源縮圖（選點器底圖）。</summary>
+    /// <summary>來源縮圖（選點器底圖）。群組要先合成一遍，在背景執行緒呼叫。</summary>
     SkiaSharp.SKBitmap RenderThumbnail(int maxSize);
 }

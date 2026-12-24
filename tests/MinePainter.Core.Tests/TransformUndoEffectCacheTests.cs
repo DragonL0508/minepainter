@@ -80,7 +80,7 @@ public class TransformUndoEffectCacheTests
             var afterUndo = Sample();
             var offset = layer.Offset;
 
-            layer.InvalidateEffects();
+            layer.FxCache.MarkAllDirty();
             LayerEffectRenderer.RenderLayerNow(doc, layer);
             Assert.Equal(offset, layer.Offset);
             var truth = Sample();
@@ -90,7 +90,7 @@ public class TransformUndoEffectCacheTests
             Assert.True(session.Redo());
             LayerEffectRenderer.RenderLayerNow(doc, layer);
             var afterRedo = Sample();
-            layer.InvalidateEffects();
+            layer.FxCache.MarkAllDirty();
             LayerEffectRenderer.RenderLayerNow(doc, layer);
             wrong = afterRedo.Zip(Sample()).Count(p => p.First != p.Second);
             Assert.True(wrong == 0, $"重做後效果快取有 {wrong} 個取樣點跟整份重算不一樣（第 {round + 1} 輪）");
@@ -178,7 +178,7 @@ public class TransformUndoEffectCacheTests
             var seen = Sample();
             var c0 = layer.FxCache;
             var state = $"pre: dirtyAll={c0.DirtyAll} dirty={c0.Dirty} last={c0.LastRegion} clipped={c0.LastClipped} canvas={c0.LastCanvas} lastOff={c0.LastOffset} tiles={c0.Surface.TileCount}";
-            layer.InvalidateEffects();
+            layer.FxCache.MarkAllDirty();
             LayerEffectRenderer.RenderLayerNow(doc, layer);
             var truth = Sample();
             var wrong = seen.Zip(truth).Count(p => p.First != p.Second);

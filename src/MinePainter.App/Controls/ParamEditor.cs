@@ -20,35 +20,46 @@ public sealed class ParamEditor : StackPanel
 
     /// <summary>目前長出來的選點器：任何參數一動就把範圍圈同步上去（半徑滑桿動、圈也要跟著動）。</summary>
     private readonly List<(PointPicker Picker, PointParam Def)> _pickers = [];
+    private readonly List<CurveEditor> _curves = [];
+    private long[]? _histogram;
+    private Bitmap? _thumbnail;
 
     /// <summary>「全新的同型別物件」，用來取得各參數的預設值（滑桿雙擊回預設）。建不出來就是 null。</summary>
     private readonly object? _defaults;
 
     public object Current { get; private set; }
 
-    /// <summary>曲線編輯器背景的直方圖（可省）。</summary>
-    public long[]? Histogram { get; set; }
+    /// <summary>曲線編輯器背景的直方圖（可省；大圖要算一陣子，控制項長好之後才送到也行）。</summary>
+    public long[]? Histogram
+    {
+        get => _histogram;
+        set
+        {
+            _histogram = value;
+            foreach (var editor in _curves) editor.Histogram = value;
+        }
+    }
 
-    /// <summary>選點器底圖：來源範圍縮圖（可省）。</summary>
-    public Bitmap? Thumbnail { get; set; }
+    /// <summary>選點器底圖：來源範圍縮圖（可省；一樣可以晚到）。</summary>
+    public Bitmap? Thumbnail
+    {
+        get => _thumbnail;
+        set
+        {
+            _thumbnail = value;
+            foreach (var (picker, _) in _pickers) picker.Thumbnail = value;
+        }
+    }
 
     public event Action<object>? Changed;
     public event Action<object>? Committed;
 
-    public ParamEditor(object target, Func<object, IReadOnlyList<ParamDef>> defs, long[]? histogram = null)
+    public ParamEditor(object target, Func<object, IReadOnlyList<ParamDef>> defs)
     {
         Spacing = 6;
         Current = target;
         _defs = defs;
         _defaults = TryCreateDefaults(target);
-        Histogram = histogram;
-        Rebuild();
-    }
-
-    /// <summary>外部換了目標（undo 之類）時同步。</summary>
-    public void SetTarget(object target)
-    {
-        Current = target;
         Rebuild();
     }
 
@@ -111,6 +122,7 @@ public sealed class ParamEditor : StackPanel
         _suppress = true;
         Children.Clear();
         _pickers.Clear();
+        _curves.Clear();
         foreach (var def in _defs(Current))
         {
             switch (def)
@@ -515,6 +527,7 @@ public sealed class ParamEditor : StackPanel
     private Control BuildCurves(CurvesParam cv)
     {
         var editor = new CurveEditor { Histogram = Histogram, Curves = cv.Get(Current) };
+        _curves.Add(editor);
         var panel = new StackPanel { Spacing = 4 };
 
         var channels = editor.Curves.Count == 3 ? new[] { "紅", "綠", "藍" } : cv.Channels;

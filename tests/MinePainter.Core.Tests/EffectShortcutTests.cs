@@ -1,11 +1,16 @@
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
+using MinePainter.Core.IO;
+using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
+using MinePainter.Core.Tiles;
+using MinePainter.Core.Tools;
 using SkiaSharp;
 using Xunit;
 
 namespace MinePainter.Core.Tests;
 
-/// <summary>效果省下來的工（大陣列不清零、調色分帶），結果都跟照定義整塊算一樣。</summary>
+/// <summary>效果省下來的工（大陣列不清零、調色分帶、只算選取碰得到的那一塊、直方圖逐格數），結果都跟照定義整塊算一樣。</summary>
 public unsafe class EffectShortcutTests
 {
     /// <summary>左邊一截全透明、右邊一截全不透明，中間混著：「透明就跳過」「不透明就直抄」的分支都走得到。</summary>
@@ -85,6 +90,135 @@ public unsafe class EffectShortcutTests
                 surface.Canvas.Flush();
             }
             if (!expected.AsSpan().SequenceEqual(ctx.Dst)) Assert.Fail($"跟整塊一次畫的不一樣：{effect}");
+        }
+    }
+
+    // ---- 直方圖、底圖 ----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 直方圖逐格數_跟一個一個像素數一樣(bool selected)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(600, 420, SKColors.Transparent));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        layer.Offset = new SKPointI(37, -21);
+        PixelProbe.Paint(layer, new SKRectI(-30, 40, 530, 400)); // 有一截在畫布外：不算
+        if (selected) session.Selection = PixelProbe.Circle(doc.Bounds, 280, 215, 170);
+        using var fx = new EffectSession(session, layer);
+
+        var region = fx.Region;
+        var pixels = PixelProbe.Read(layer, region);
+        var expected = new long[256];
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            if (session.Selection?.CoverageAt(region.Left + i % region.Width, region.Top + i / region.Width) == 0) continue;
+            EffectMath.Unpremul(pixels[i], out var b, out var g, out var r, out var a);
+            if (a == 0) continue;
+            expected[r]++;
+            expected[g]++;
+            expected[b]++;
+        }
+        Assert.True(expected.Sum() > 100_000, "前提：真的有東西可以數");
+        Assert.Equal(expected, fx.Histogram());
+        if (!selected) Assert.Equal(expected, EffectSession.HistogramOf(pixels)); // 群組走這條：整塊緩衝區
+    }
+
+    /// <summary>選點器的底圖從縮小版縮下去，不必讀整張相片：大小與內容要跟讀整張的一樣。</summary>
+    [Fact]
+    public void 選點器的底圖從縮小版來_跟讀整張縮的一樣()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(2600, 1400, SKColors.White));
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        lock (doc.SyncRoot)
+        {
+            layer.Surface.Fill(new SKRectI(0, 0, 1300, 700), SKColors.Red);
+            layer.Surface.Fill(new SKRectI(1300, 700, 2600, 1400), SKColors.Blue);
+        }
+        using var fx = new EffectSession(session, layer);
+        using var thumb = fx.RenderThumbnail(320);
+        using var expected = EffectSession.ThumbnailOf(PixelProbe.Read(layer, doc.Bounds), doc.Bounds, 320);
+        Assert.Equal(expected.Info.Size, thumb.Info.Size);
+        foreach (var (x, y) in new[] { (0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8), (0.45, 0.45), (0.55, 0.55) })
+        {
+            var at = new SKPointI((int)(x * thumb.Width), (int)(y * thumb.Height));
+            Assert.Equal(expected.GetPixel(at.X, at.Y), thumb.GetPixel(at.X, at.Y));
+        }
+    }
+
+    // ---- 限選取範圍的效果 ----
+
+    public static TheoryData<string> EveryEffect()
+    {
+        var ids = new TheoryData<string>();
+        foreach (var entry in EffectRegistry.All) ids.Add(entry.Id);
+        ids.Add(EffectSerializer.AdjustmentPrefix + "invert");
+        return ids;
+    }
+
+    /// <summary>照定義：整層算完，再依選取的覆蓋度跟底圖混。</summary>
+    [Theory]
+    [MemberData(nameof(EveryEffect))]
+    public void 限選取範圍的效果_跟整層算完再依選取混一樣(string id)
+    {
+        var area = new SKRectI(-100, -100, 420, 420); // 圖層座標，連長到內容外面的部分
+        var effect = EffectSerializer.Load(id, null);
+        var selection = PixelProbe.Circle(new SKRectI(0, 0, 300, 280), 150, 140, 90);
+        var (source, whole) = Render(null);
+        var (_, limited) = Render(selection);
+
+        var expected = new uint[whole.Length];
+        for (var i = 0; i < expected.Length; i++)
+        {
+            var m = selection.CoverageAt(area.Left + i % area.Width + 12, area.Top + i / area.Width - 9);
+            expected[i] = m == 0 ? source[i] : m == 255 ? whole[i] : EffectMath.Lerp256(source[i], whole[i], m + (m >> 7));
+        }
+        PixelProbe.Equal(expected, limited, EffectReference.Tolerance(effect));
+
+        (uint[] Source, uint[] Result) Render(SelectionMask? limit)
+        {
+            using var doc = ImageCodec.CreateBlankDocument(300, 280, SKColors.Transparent);
+            var layer = (RasterLayer)doc.ActiveLayer!;
+            layer.Offset = new SKPointI(12, -9);
+            PixelProbe.Paint(layer, new SKRectI(40, 10, 290, 270));
+            lock (doc.SyncRoot)
+            {
+                layer.Surface.Fill(new SKRectI(90, 100, 150, 160), SKColors.Transparent);
+                layer.SetEffects([LayerEffect.CreateFor(layer, doc.Bounds, effect, limit)]);
+            }
+            LayerEffectRenderer.RenderLayerNow(doc, layer);
+            return (LayerEffectRenderer.ReadPixels(layer.Surface, area), LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, area));
+        }
+    }
+
+    [Fact]
+    public void 選一小角_只算那一格附近_其餘的格跟底圖共用()
+    {
+        using var doc = ImageCodec.CreateBlankDocument(1024, 768, SKColors.Red);
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        using var path = new SKPath();
+        path.AddRect(new SKRect(300, 300, 340, 330));
+        var mask = SelectionMask.FromPath(path, doc.Bounds).Mask;
+        var sizes = new List<SKSizeI>();
+        lock (doc.SyncRoot) layer.SetEffects([LayerEffect.Create(new ProbeEffect(ctx =>
+        {
+            sizes.Add(ctx.Region.Size);
+            Array.Fill(ctx.Dst, (uint)SKColors.Blue);
+        }, SourceMargin: 5), mask)]);
+        LayerEffectRenderer.RenderLayerNow(doc, layer);
+
+        Assert.Equal([new SKSizeI(Tile.Size + 10, Tile.Size + 10)], sizes);
+        var cache = layer.FxCache.Surface;
+        var inside = new TileIndex(1, 1);
+        foreach (var cell in TileIndex.CoveringRect(doc.Bounds).Where(cell => cell != inside))
+            Assert.Same(layer.Surface.GetTileForRead(cell), cache.GetTileForRead(cell));
+        var changed = LayerEffectRenderer.ReadPixels(cache, inside.ToPixelRect());
+        for (var i = 0; i < changed.Length; i++)
+        {
+            int x = Tile.Size + i % Tile.Size, y = Tile.Size + i / Tile.Size;
+            Assert.Equal(path.Contains(x + .5f, y + .5f) ? SKColors.Blue : SKColors.Red, (SKColor)changed[i]);
         }
     }
 }

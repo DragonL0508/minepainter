@@ -1,4 +1,5 @@
 using MinePainter.Core.Adjustments;
+using MinePainter.Core.Effects;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
@@ -51,6 +52,9 @@ public sealed unsafe partial class GpuLayerRenderer
     {
         public BlockSet? Pixels;  // 圖層的樣子（效果也套好了）；變形手勢中沒有
         public SceneImage? Cover; // 變形手勢中頂替它的那張圖，或墊在它上面的落地殘影
+        public SKColorFilter? Filter; // 預覽：像素與物件還差這道色彩濾鏡
+        public BlockSet? Proxy;   // 預覽：Window 以內改看這一份，物件也在裡面了
+        public SKRectI Window;
         public SceneStroke? Stroke;
         public readonly List<SceneImage> Images = new(); // 蓋在筆劃上面的：浮動內容、拖曳中的物件
         public readonly List<VectorElement> Elements = new();
@@ -137,7 +141,7 @@ public sealed unsafe partial class GpuLayerRenderer
             switch (child)
             {
                 case AdjustmentLayer adjustment:
-                    scene.Children.Add(new SceneAdjustment(adjustment, AdjustmentFilter(adjustment)));
+                    scene.Children.Add(new SceneAdjustment(adjustment, AdjustmentFilter(adjustment.Id, adjustment.Adjustment)));
                     break;
                 case RasterLayer raster:
                     scene.Children.Add(ShootLayer(raster, session, gesture));
@@ -176,19 +180,17 @@ public sealed unsafe partial class GpuLayerRenderer
     private SceneLayer ShootLayer(RasterLayer raster, EditorSession session, TransformSession.GestureOverlay? gesture)
     {
         var scene = new SceneLayer(raster);
-        var item = gesture?.ItemOf(raster);
-        if (item is { } moving)
+        bool hasElements; // 物件已經在選好的那份裡面，再畫就是兩份
+        if (gesture?.ItemOf(raster) is { } moving)
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
             // 放開之後也一直頂到新像素換進圖層、效果算好為止，中間不會露出舊的樣子
             scene.Cover = Place(PlacedImage.Of(moving, gesture!.Warp));
+            hasElements = raster.EffectsRendered || moving.IsElements;
         }
         else
         {
-            // 效果一律拿 CPU 算好的那份（DisplaySurface）——「畫面看到的」與「匯出得到的」是同一份。
-            // 曾經試過把效果翻成 Skia 濾鏡交給 GPU 算，但 Skia 的 dilate 是方形核心，
-            // 而外框走的是精確歐氏距離場：15px 的外框會把中文筆畫糊成一塊塊方塊（使用者回報）。
-            scene.Pixels = Want(raster.DisplaySurface, raster.Offset);
+            hasElements = ShootPixels(scene, raster);
             // 剛放回來的內容：效果重算好之前，那一份裡還沒有它，先墊上殘影
             if (session.Ghost is { } ghost && ReferenceEquals(ghost.Layer, raster) &&
                 raster.EffectsRendered && !raster.FxCache.UpToDate)
@@ -203,8 +205,7 @@ public sealed unsafe partial class GpuLayerRenderer
         if (session.ElementOverlay is { Image: not null } drag && ReferenceEquals(drag.Layer, raster))
             scene.Images.Add(Place(PlacedImage.Of(drag)));
 
-        // 套過效果的那份已經含物件；手勢的那張圖就是物件本身的話也是，再畫就是兩份
-        if (!raster.EffectsRendered && item is not { IsElements: true })
+        if (!hasElements)
         {
             foreach (var element in raster.Elements)
                 if (!raster.IsElementHidden(element.Id)) scene.Elements.Add(element);
@@ -218,6 +219,36 @@ public sealed unsafe partial class GpuLayerRenderer
             ? SKColors.White.WithAlpha((byte)(stroke.Opacity * 255))
             : stroke.Color.WithAlpha((byte)(stroke.Color.Alpha * stroke.Opacity)),
         stroke.IsEraser, ShootMask(stroke.Mask));
+
+    /// <summary>
+    /// 選這一層的像素看哪一份，回傳那一份是不是已經含物件。
+    ///
+    /// 效果一律拿 CPU 算好的那份（快取）——「畫面看到的」與「匯出得到的」是同一份。
+    /// 曾經試過把效果翻成 Skia 濾鏡交給 GPU 算，但 Skia 的 dilate 是方形核心，
+    /// 而外框走的是精確歐氏距離場：15px 的外框會把中文筆畫糊成一塊塊方塊（使用者回報）。
+    ///
+    /// 例外只有堆疊剛換過、那份還沒算好的時候：只差一道色彩調整就現在套（色彩濾鏡逐像素算，跟 CPU 是同一個），
+    /// 其他的看代理（也是 CPU 算的，只是只算看得到的、解析度剛好夠）。算好的那一刻兩者都會收掉。
+    /// </summary>
+    private bool ShootPixels(SceneLayer scene, RasterLayer raster)
+    {
+        var cache = raster.FxCache;
+        var fromCache = raster.EffectsRendered;
+        if (cache.PendingAdjustment is { } pending)
+        {
+            scene.Filter = AdjustmentFilter(pending.Entry.Id, ((AdjustmentEffect)pending.Entry.Effect).Adjustment);
+            fromCache &= !pending.OnBase;
+        }
+        else if (cache.Proxy is { } proxy)
+        {
+            scene.Proxy = Want(proxy.Surface, raster.Offset, proxy.Level);
+            scene.Window = proxy.Window;
+            scene.Window.Offset(raster.Offset.X, raster.Offset.Y);
+            if (scene.Window.Contains(_visible)) return true;
+        }
+        scene.Pixels = Want(fromCache ? cache.Surface : raster.Surface, raster.Offset);
+        return fromCache;
+    }
 
     /// <summary>
     /// 筆劃的遮罩本身就是一張張 Alpha8 的圖，照 doc 座標貼上去即可。只走看得到的格。
@@ -248,19 +279,18 @@ public sealed unsafe partial class GpuLayerRenderer
         mask is { Enabled: true, Inverted: false, Feather: <= 0, Density: >= 1, DefaultValue: 0 } &&
         !mask.Bounds.IntersectsWith(_visible);
 
-    /// <summary>這個調整圖層的色彩濾鏡（參數沒換就沿用 —— 曲線／色階每次都要建 256 格表）。</summary>
-    private SKColorFilter? AdjustmentFilter(AdjustmentLayer layer)
+    /// <summary>這個調整圖層（或圖層效果）的色彩濾鏡。參數沒換就沿用 —— 曲線／色階每次都要建 256 格表。</summary>
+    private SKColorFilter? AdjustmentFilter(Guid id, IAdjustment adjustment)
     {
-        if (layer.Adjustment.RequiresPixelPath) return null;
-        if (_adjustments.TryGetValue(layer.Id, out var cached) &&
-            ReferenceEquals(cached.Adjustment, layer.Adjustment))
+        if (adjustment.RequiresPixelPath) return null;
+        if (_adjustments.TryGetValue(id, out var cached) && ReferenceEquals(cached.Adjustment, adjustment))
         {
-            _adjustments[layer.Id] = (cached.Adjustment, cached.Filter, _frame);
+            _adjustments[id] = (cached.Adjustment, cached.Filter, _frame);
             return cached.Filter;
         }
         cached.Filter?.Dispose();
-        var filter = layer.Adjustment.CreateColorFilter();
-        _adjustments[layer.Id] = (layer.Adjustment, filter, _frame);
+        var filter = adjustment.CreateColorFilter();
+        _adjustments[id] = (adjustment, filter, _frame);
         return filter;
     }
 

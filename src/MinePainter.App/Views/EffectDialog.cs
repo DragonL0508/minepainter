@@ -1,9 +1,11 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MinePainter.App.Controls;
+using MinePainter.App.Rendering;
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using IEffect = MinePainter.Core.Effects.IEffect;
@@ -29,6 +31,7 @@ public sealed class EffectDialog : ModalDialog
     private readonly Button _ok;
     private readonly Button _cancel;
 
+    private readonly Task _backdrop;
     private CancellationTokenSource? _cts;
     private Task _renderTask = Task.CompletedTask;
     private bool _pending;
@@ -40,27 +43,12 @@ public sealed class EffectDialog : ModalDialog
     public EffectDialog(IEffectPreviewTarget fx, IEffect effect, string title) : base(title, 360)
     {
         _fx = fx;
-
-        long[]? histogram = null;
-        if (effect is AdjustmentEffect { Adjustment: LevelsAdjustment or CurvesAdjustment })
-            histogram = fx.Histogram();
-
-        Avalonia.Media.Imaging.Bitmap? thumbnail = null;
-        if (effect.Parameters.Any(d => d is PointParam))
-        {
-            using var thumb = fx.RenderThumbnail(320);
-            using var image = SkiaSharp.SKImage.FromBitmap(thumb);
-            using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 90);
-            using var stream = new MemoryStream(data.ToArray());
-            thumbnail = new Avalonia.Media.Imaging.Bitmap(stream);
-        }
-        _editor = new ParamEditor(effect, o => ((IEffect)o).Parameters, histogram) { Thumbnail = thumbnail };
-        _editor.SetTarget(effect); // Thumbnail 設定後重建，選點器才有底圖
+        _editor = new ParamEditor(effect, o => ((IEffect)o).Parameters);
         _editor.Changed += _ => SchedulePreview();
 
         var body = new StackPanel { Spacing = 8 };
-        if (histogram != null && effect is AdjustmentEffect { Adjustment: LevelsAdjustment })
-            body.Children.Add(new HistogramView { Data = histogram });
+        var histogram = new HistogramView();
+        if (effect is AdjustmentEffect { Adjustment: LevelsAdjustment }) body.Children.Add(histogram);
         body.Children.Add(_editor);
         body.Children.Add(_status);
 
@@ -70,6 +58,18 @@ public sealed class EffectDialog : ModalDialog
         _cancel = new Button { Content = "取消", Padding = new Thickness(14, 6), FontSize = 12 };
         _cancel.Click += (_, _) => Close();
         SetBody(body, ButtonRow(_ok, _cancel));
+        _backdrop = LoadBackdropAsync(effect, histogram);
+    }
+
+    /// <summary>直方圖與選點器的底圖要讀過整張圖：視窗先開，算好再補上。</summary>
+    private async Task LoadBackdropAsync(IEffect effect, HistogramView histogram)
+    {
+        if (effect is AdjustmentEffect { Adjustment: LevelsAdjustment or CurvesAdjustment })
+            histogram.Data = _editor.Histogram = await Task.Run(() => _fx.Histogram());
+        if (!effect.Parameters.Any(d => d is PointParam)) return;
+        using var thumb = await Task.Run(() => _fx.RenderThumbnail(320));
+        _editor.Thumbnail = PresetPreview.ToBitmap(
+            MemoryMarshal.Cast<byte, uint>(thumb.GetPixelSpan()).ToArray(), thumb.Width, thumb.Height);
     }
 
     protected override void OnOpened(EventArgs e)
@@ -148,18 +148,18 @@ public sealed class EffectDialog : ModalDialog
         _cts?.Cancel();
     }
 
-    /// <summary>關窗後由呼叫端等待：確保背景渲染已停（避免取消還原後又被寫回）。</summary>
+    /// <summary>
+    /// 關窗後由呼叫端等待：確保背景的事都停了（預覽不會在取消還原後又寫回、來源不會讀到一半就被收掉）。
+    /// </summary>
     public async Task WaitIdleAsync()
     {
         try
         {
-            await _renderTask;
-        }
-        catch (OperationCanceledException)
-        {
+            await Task.WhenAll(_renderTask, _backdrop);
         }
         catch (Exception)
         {
+            // 被叫停或算壞了：一樣是停了
         }
     }
 }

@@ -69,7 +69,9 @@ public abstract class LayerNode
     {
         var same = _effects.SequenceEqual(effects);
         _effects = effects;
-        if (!same) InvalidateEffects();
+        if (same) return;
+        FxCache.StackChanged(effects.Where(e => e.Enabled).ToList());
+        InvalidateAppearance(); // 像素沒變，只是要換個樣子畫
     }
 
     /// <summary>
@@ -81,18 +83,7 @@ public abstract class LayerNode
     {
         (_effects, other._effects) = (other._effects, _effects);
         (Mask, other.Mask) = (other.Mask, Mask);
-        (FxCache.Surface, other.FxCache.Surface) = (other.FxCache.Surface, FxCache.Surface);
-        (FxCache.Rendered, other.FxCache.Rendered) = (other.FxCache.Rendered, FxCache.Rendered);
-        FxCache.MarkAllDirty();
-    }
-
-    /// <summary>效果堆疊整份重算並重新合成。</summary>
-    public void InvalidateEffects()
-    {
-        FxCache.MarkAllDirty();
-        if (!HasActiveEffects) FxCache.Rendered = false;
-        var doc = Document;
-        if (doc != null) InvalidateComposite(doc.Bounds);
+        FxCache.SwapWith(other.FxCache);
     }
 
     /// <summary>

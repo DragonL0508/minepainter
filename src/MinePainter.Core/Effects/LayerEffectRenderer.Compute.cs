@@ -45,8 +45,7 @@ public static partial class LayerEffectRenderer
             cells.AddRange(TileIndex.CoveringRect(job.Write));
             if (job.Full) cells = cells.Union(job.Previous!.Tiles.Keys).ToList(); // 範圍外的舊格也要收掉
             built = new Tile?[cells.Count];
-            Parallel.For(0, built.Length, BackgroundCores.Options(job.Token),
-                i => built[i] = BuildTile(job, result, cells[i]));
+            BuildTiles(job, result, cells, built);
 
             lock (doc.SyncRoot)
             {
@@ -74,11 +73,11 @@ public static partial class LayerEffectRenderer
     /// 群組的來源＝整組合成起來的樣子。整張大圖要合成上百毫秒，所以一次握鎖只做一小條，中間放手讓別人插隊。
     /// 途中內容變了也沒關係：變的那一塊會被標髒，過戶前對帳時作廢（見 <see cref="LayerEffectCache.Reconcile"/>）。
     /// </summary>
-    private static unsafe uint[] ReadGroupSource(Document doc, GroupLayer group, SKRectI rect,
+    internal static unsafe uint[] ReadGroupSource(Document doc, GroupLayer group, SKRectI rect,
         GroupPixelReader? reader, CancellationToken ct)
     {
         reader ??= Compositor.StaticGroupSourceLocked; // 烙印、預覽、測試直接呼叫：不含進行中的筆劃／浮動內容
-        var pixels = new uint[rect.Width * rect.Height];
+        var pixels = GC.AllocateUninitializedArray<uint>(rect.Width * rect.Height);
         var cells = SnapOutToTiles(rect);
         fixed (uint* origin = pixels)
         {
@@ -101,14 +100,24 @@ public static partial class LayerEffectRenderer
     /// <summary>
     /// 依序套上每一條效果。<paramref name="maskOffset"/>＝圖層座標到遮罩座標的位移
     /// （那條效果沒記 <see cref="LayerEffect.MaskAnchor"/> 時用）；null＝不看遮罩。
+    /// <paramref name="level"/>：來源與 <paramref name="rect"/> 都縮小了 2^level 倍（預覽用），長度參數由呼叫端縮好。
     /// </summary>
-    private static uint[] ApplyStack(LayerNode layer, List<LayerEffect> effects, uint[] current, SKRectI rect,
-        SKPointI? maskOffset, SKSizeI docSize, float contentRotation, CancellationToken ct)
+    private static uint[] ApplyStack(LayerNode layer, IReadOnlyList<LayerEffect> effects, uint[] current, SKRectI rect,
+        SKPointI? maskOffset, SKSizeI docSize, float contentRotation, CancellationToken ct, int level = 0)
     {
         foreach (var entry in effects)
         {
             ct.ThrowIfCancellationRequested();
-            var ctx = new EffectContext(rect, rect, current, docSize)
+            var mask = maskOffset == null ? null : entry.Mask;
+            var anchor = entry.MaskAnchor ?? maskOffset ?? default;
+            var area = mask == null ? rect : SKRectI.Intersect(rect, Shrink(MaskExtent(mask, anchor), level));
+            if (area.Width <= 0 || area.Height <= 0) continue;
+
+            // 遮罩外的結果反正不要：只看鄰域的效果就只算遮罩那一塊，選一小角不必付整層的錢
+            var around = area == rect || !CanRenderPart(entry.Effect)
+                ? rect
+                : SKRectI.Intersect(rect, LayerEffectCache.Inflated(area, entry.Effect.SourceMargin));
+            var ctx = new EffectContext(around, around, Crop(current, rect, around), docSize)
             {
                 PrimaryColor = entry.Color,
                 Cancellation = ct,
@@ -131,21 +140,61 @@ public static partial class LayerEffectRenderer
             ct.ThrowIfCancellationRequested(); // 有的效果被叫停就提早返回，結果只有半張
             ClearFailure(entry);
 
-            var output = ctx.Dst;
-            if (entry.Mask != null && maskOffset is { } offset)
-            {
-                var mask = ReadMask(entry.Mask, rect, entry.MaskAnchor ?? offset);
-                for (var p = 0; p < output.Length; p++)
-                {
-                    var m = mask[p];
-                    if (m == 0) output[p] = current[p];
-                    else if (m < 255) output[p] = EffectMath.Lerp256(current[p], output[p], m + (m >> 7));
-                }
-            }
-            current = output;
+            if (mask == null) current = ctx.Dst;
+            else BlendMasked(current, rect, ctx, area, ReadMask(mask, area, anchor, level));
         }
         return current;
     }
+
+    /// <summary>
+    /// 只算一塊，跟整層算完再裁下那一塊一樣：不看整層、不看位置。
+    /// 列出來的三個，圖樣是從「算的那一塊」的左上角長出來的，換一塊算圖樣就跟著搬家。
+    /// </summary>
+    private static bool CanRenderPart(IEffect effect) =>
+        effect.SourceMargin != EffectContext.WholeLayer && effect.IsPositionIndependent &&
+        effect is not (AddNoiseEffect or FrostedGlassEffect or DentsEffect);
+
+    /// <summary>遮罩碰得到的範圍（圖層座標）。</summary>
+    private static SKRectI MaskExtent(MaskSurface mask, SKPointI anchor)
+    {
+        var extent = mask.TileExtent;
+        extent.Offset(-anchor.X, -anchor.Y);
+        return extent;
+    }
+
+    /// <summary>縮小 2^level 倍之後要蓋到同一塊的範圍（往外取整）。</summary>
+    internal static SKRectI Shrink(SKRectI rect, int level) =>
+        new(rect.Left >> level, rect.Top >> level, -(-rect.Right >> level), -(-rect.Bottom >> level));
+
+    /// <summary>從一塊（<paramref name="rect"/>）裡裁出一部分；整塊都要就直接給原來那份。</summary>
+    private static uint[] Crop(uint[] pixels, SKRectI rect, SKRectI part)
+    {
+        if (part == rect) return pixels;
+        var cropped = GC.AllocateUninitializedArray<uint>(part.Width * part.Height);
+        Parallel.For(0, part.Height, BackgroundCores.Options(), y => pixels
+            .AsSpan((part.Top + y - rect.Top) * rect.Width + part.Left - rect.Left, part.Width)
+            .CopyTo(cropped.AsSpan(y * part.Width)));
+        return cropped;
+    }
+
+    /// <summary>把算好的結果依遮罩混回去；<paramref name="area"/> 以外一格都不動。</summary>
+    private static void BlendMasked(uint[] current, SKRectI rect, EffectContext ctx, SKRectI area, byte[] mask) =>
+        Parallel.For(0, area.Height, BackgroundCores.Options(), y =>
+        {
+            var to = current.AsSpan((area.Top + y - rect.Top) * rect.Width + area.Left - rect.Left, area.Width);
+            var from = ctx.Dst.AsSpan((area.Top + y - ctx.Region.Top) * ctx.Width + area.Left - ctx.Region.Left, area.Width);
+            var coverage = mask.AsSpan(y * area.Width, area.Width);
+            for (var x = 0; x < to.Length; x++)
+            {
+                var m = coverage[x];
+                if (m == 255) to[x] = from[x];
+                else if (m > 0) to[x] = EffectMath.Lerp256(to[x], from[x], m + (m >> 7));
+            }
+        });
+
+    private static void BuildTiles(EffectJob job, uint[] result, List<TileIndex> cells, Tile?[] built) =>
+        Parallel.For(0, built.Length, BackgroundCores.Options(job.Token),
+            i => built[i] = BuildTile(job, result, cells[i]));
 
     /// <summary>
     /// 把結果裝成一格：寫回範圍以外接舊的內容，算不到的部分是透明。null＝全透明。
@@ -155,6 +204,13 @@ public static partial class LayerEffectRenderer
     {
         var tileRect = idx.ToPixelRect();
         var write = SKRectI.Intersect(tileRect, job.Write);
+        if (job.Touched is { } touched && !touched.IntersectsWith(tileRect))
+        {
+            var untouched = write.Width > 0 && write.Height > 0 ? job.RasterSource!.GetTile(idx) : null;
+            untouched?.AddRef();
+            return untouched;
+        }
+
         var inside = SKRectI.Intersect(write, job.Compute);
         var hasInside = inside.Width > 0 && inside.Height > 0;
         var previous = job.Previous!.GetTile(idx);
@@ -218,14 +274,13 @@ public static partial class LayerEffectRenderer
         var covered = LayerEffectCache.Union(cache.LastRegion, job.Region);
         cache.LastRegion = complete ? job.Region : covered;
         var firstTime = complete && !cache.Rendered; // 從這一刻起畫面改看快取，整層都換了樣子
-        if (complete) cache.Rendered = true;
+        cache.End(job, complete);
 
         var write = job.Full || firstTime ? LayerEffectCache.Union(covered, job.Write) : job.Write;
         var off = layer.EffectOffset;
         layer.InvalidateComposite(new SKRectI(
             write.Left + off.X, write.Top + off.Y,
             write.Right + off.X, write.Bottom + off.Y));
-        cache.End(job);
         return true;
     }
 
@@ -254,7 +309,7 @@ public static partial class LayerEffectRenderer
         }
 
         var doc = layer.Document;
-        return ApplyStack(layer, layer.Effects.Where(e => e.Enabled).ToList(), pixels, bounds, maskOffset: null,
+        return ApplyStack(layer, layer.FxCache.Stack, pixels, bounds, maskOffset: null,
             doc == null ? new SKSizeI(bounds.Width, bounds.Height) : new SKSizeI(doc.Width, doc.Height),
             element is Vectors.TextElement rotated ? rotated.Rotation : 0f, CancellationToken.None);
     }
@@ -312,25 +367,29 @@ public static partial class LayerEffectRenderer
     }
 
     /// <summary>
-    /// 把遮罩讀成圖層座標範圍的 byte 陣列。<paramref name="offset"/>＝圖層座標 → 遮罩座標的位移
+    /// 把遮罩讀成 <paramref name="rect"/>（圖層座標，縮小了 2^<paramref name="level"/> 倍）那麼大的陣列；
+    /// 縮小時每一塊看正中央那一格。<paramref name="offset"/>＝圖層座標 → 遮罩座標的位移
     /// （<see cref="LayerEffect.MaskAnchor"/>：遮罩建立當時的圖層位移，不是現在的）。
+    /// 選取與效果的遮罩建好就不再改，不必握鎖；逐列分給背景執行緒，所以也不可以握著鎖呼叫。
     /// </summary>
-    internal static byte[] ReadMask(MaskSurface mask, SKRectI layerRect, SKPointI offset)
+    internal static byte[] ReadMask(MaskSurface mask, SKRectI rect, SKPointI offset, int level = 0)
     {
-        var result = new byte[layerRect.Width * layerRect.Height];
-        var docRect = new SKRectI(layerRect.Left + offset.X, layerRect.Top + offset.Y,
-            layerRect.Right + offset.X, layerRect.Bottom + offset.Y);
-        foreach (var (idx, tile) in mask.Tiles)
+        var result = GC.AllocateUninitializedArray<byte>(rect.Width * rect.Height);
+        var middle = (1 << level) >> 1;
+        Parallel.For(0, rect.Height, BackgroundCores.Options(), y =>
         {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, docRect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            for (var y = inter.Top; y < inter.Bottom; y++)
+            var row = result.AsSpan(y * rect.Width, rect.Width);
+            var maskX = (rect.Left << level) + offset.X;
+            var maskY = ((rect.Top + y) << level) + middle + offset.Y;
+            if (level == 0)
             {
-                Array.Copy(tile.Alpha, (y - tileRect.Top) * MaskTile.Size + (inter.Left - tileRect.Left),
-                    result, (y - docRect.Top) * layerRect.Width + (inter.Left - docRect.Left), inter.Width);
+                mask.CopyRow(maskX, maskY, row);
+                return;
             }
-        }
+            Span<byte> full = stackalloc byte[rect.Width << level];
+            mask.CopyRow(maskX, maskY, full);
+            for (var x = 0; x < row.Length; x++) row[x] = full[(x << level) + middle];
+        });
         return result;
     }
 }

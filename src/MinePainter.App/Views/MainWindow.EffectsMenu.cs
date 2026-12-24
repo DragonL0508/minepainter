@@ -81,7 +81,7 @@ public partial class MainWindow
     private void BuildEffectMenus()
     {
         var auto = new MenuItem { Header = "自動色階", Tag = "adjust.autoLevel", Icon = MenuIcon(MaterialIconKind.AutoFix) };
-        auto.Click += (_, _) => ApplyAutoLevel();
+        auto.Click += (_, _) => _ = ApplyAutoLevelAsync();
         AdjustmentsMenu.Items.Add(auto);
 
         // 順序表沒列到的登錄項也要出現（2026-09-06 新增的調整就是因為漏列而在選單上看不到）
@@ -132,37 +132,28 @@ public partial class MainWindow
         _ = ApplyEffectAsync(effect, effect.Name, showDialog: true);
     }
 
-    private void ApplyAutoLevel()
+    private async Task ApplyAutoLevelAsync()
     {
         var session = CommitPending();
         if (session == null) return;
-        // 群組：自動色階也走群組的效果堆疊（直方圖取整組合成後的樣子）
-        if (session.Document.ActiveLayer is GroupLayer group)
-        {
-            var groupEntry = LayerEffect.CreateFor(group, session.Document.Bounds,
-                new AdjustmentEffect(new LevelsAdjustment()), session.Selection, session.Foreground);
-            using var groupPreview = new LayerEffectPreview(session, group, groupEntry, isNew: true);
-            var groupLevels = LevelsAdjustment.FromHistogram(groupPreview.Histogram());
-            groupPreview.Commit(new AdjustmentEffect(groupLevels));
-            _lastEffect = new AdjustmentEffect(groupLevels);
-            Toasts.Show("自動色階（已記錄在群組）");
-            AfterEffect();
-            return;
-        }
-        if (session.Document.ActiveLayer is not RasterLayer layer)
+        if (session.Document.ActiveLayer is not { CanHaveEffects: true } layer)
         {
             Toasts.Show("請先選擇一個圖層");
             return;
         }
-        using var fx = new EffectSession(session, layer);
-        if (fx.IsEmpty) return;
-        var levels = LevelsAdjustment.FromHistogram(fx.Histogram());
         // 效果一律記錄在圖層效果堆疊（非破壞性；使用者 2026-09-06 明示不再提供直接寫入像素的選項）
-        var effect = new AdjustmentEffect(levels);
-        LayerEffectCommands.Add(session.Document, session.History, layer,
-            LayerEffect.CreateFor(layer, session.Document.Bounds, effect, session.Selection, session.Foreground));
+        var entry = LayerEffect.CreateFor(layer, session.Document.Bounds,
+            new AdjustmentEffect(new LevelsAdjustment()), session.Selection, session.Foreground);
+        // 直方圖要讀過整張圖，群組更要先合成一遍：不在介面執行緒上算
+        using var source = new LayerEffectPreview(session, layer, entry, isNew: false);
+        var histogram = await Task.Run(() => source.Histogram());
+        if (Canvas.Session != session || layer.Document != session.Document) return; // 算的時候切走了，或圖層被刪了
+        if (histogram.All(count => count == 0)) return; // 沒有內容可以拉
+
+        var effect = new AdjustmentEffect(LevelsAdjustment.FromHistogram(histogram));
+        LayerEffectCommands.Add(session.Document, session.History, layer, entry with { Effect = effect });
         _lastEffect = effect;
-        Toasts.Show("自動色階（已記錄在圖層）");
+        Toasts.Show($"自動色階（已記錄在{(layer is GroupLayer ? "群組" : "圖層")}）");
         AfterEffect();
     }
 

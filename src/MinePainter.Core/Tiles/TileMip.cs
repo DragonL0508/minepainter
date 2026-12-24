@@ -127,6 +127,34 @@ public static unsafe class TileMip
         NativeMemory.Free(scratch);
     }
 
+    /// <summary>
+    /// 把一塊讀成連續的陣列，<paramref name="rect"/> 是縮小 2^level 倍之後的座標，沒有內容的地方是透明。
+    /// 逐列格分給背景執行緒，不可以握著 Document.SyncRoot 呼叫（有快照就夠了）。
+    /// </summary>
+    public static uint[] Read(TileSnapshot tiles, int level, SKRectI rect, CancellationToken ct = default)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return [];
+        var pixels = GC.AllocateUninitializedArray<uint>(rect.Width * rect.Height);
+        var size = Size(level);
+        var shift = 8 - level;
+        Parallel.For(rect.Top >> shift, ((rect.Bottom - 1) >> shift) + 1, BackgroundCores.Options(ct), row =>
+        {
+            for (var column = rect.Left >> shift; column <= (rect.Right - 1) >> shift; column++)
+            {
+                var cell = SKRectI.Create(column << shift, row << shift, size, size);
+                var part = SKRectI.Intersect(cell, rect);
+                var from = tiles.GetTile(new TileIndex(column, row)) is { } tile ? (uint*)Get(tile, level) : null;
+                for (var y = part.Top; y < part.Bottom; y++)
+                {
+                    var to = pixels.AsSpan((y - rect.Top) * rect.Width + part.Left - rect.Left, part.Width);
+                    if (from == null) to.Clear();
+                    else new ReadOnlySpan<uint>(from + (y - cell.Top) * size + part.Left - cell.Left, part.Width).CopyTo(to);
+                }
+            }
+        });
+        return pixels;
+    }
+
     internal static void Build(uint* tile, uint* mips)
     {
         var quarter = mips + 128 * 128;

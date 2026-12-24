@@ -42,11 +42,12 @@ public sealed unsafe partial class GpuLayerRenderer
     private readonly record struct BlockPart(BlockKey Key, SKRect From, SKRect To);
 
     /// <summary>同一個來源這一幀要貼的塊。</summary>
-    private sealed class BlockSet(BlockSource source, SKPointI offset = default)
+    private sealed class BlockSet(BlockSource source, SKPointI offset = default, int shrink = 0)
     {
         public readonly BlockSource Source = source;
         public readonly SKPointI Offset = offset; // 表面在文件裡的位移
         public SKRectI Visible;                   // 表面：看得到哪一段（文件座標）
+        public readonly int Shrink = shrink;      // 表面本身就是縮小 2^Shrink 倍算的（效果的代理）
         public int Level;                         // 該用第幾階
         public SKRectI Part;                      // 影像：看得到哪一段（那一階的貼圖像素）
         public readonly List<(BlockKey Key, int X, int Y)> Wanted = new(); // 看得到、有內容的塊
@@ -133,9 +134,9 @@ public sealed unsafe partial class GpuLayerRenderer
     // ---- 挑階與排定（鎖內；只查快取、佔引用，不碰像素）----
 
     /// <summary>這一幀要貼這張表面；貼哪幾塊等整棵樹走完再一起決定。</summary>
-    private BlockSet Want(TileSurface surface, SKPointI offset)
+    private BlockSet Want(TileSurface surface, SKPointI offset, int shrink = 0)
     {
-        var set = new BlockSet(new BlockSource(surface), offset) { Visible = _visible };
+        var set = new BlockSet(new BlockSource(surface), offset, shrink) { Visible = _visible };
         _sets.Add(set);
         return set;
     }
@@ -160,10 +161,10 @@ public sealed unsafe partial class GpuLayerRenderer
                 }
                 else
                 {
-                    set.Level = level;
+                    set.Level = Math.Max(0, level - set.Shrink);
                     blocks = BlocksIn(new SKRectI(
                         set.Visible.Left - set.Offset.X, set.Visible.Top - set.Offset.Y,
-                        set.Visible.Right - set.Offset.X, set.Visible.Bottom - set.Offset.Y), TileShift + level);
+                        set.Visible.Right - set.Offset.X, set.Visible.Bottom - set.Offset.Y), TileShift + set.Level + set.Shrink);
                 }
                 set.Wanted.Clear();
                 set.Wanted.EnsureCapacity(blocks.Width * blocks.Height); // 每一幀都重來一次，別邊加邊搬
@@ -332,9 +333,9 @@ public sealed unsafe partial class GpuLayerRenderer
             Color = new SKColor(255, 255, 255, (byte)(opacity * 255)),
             BlendMode = blend.ToSkia(),
             // 縮小過的貼上去大約是 1:1（0.5～1 倍），不是整倍時靠雙線性把鋸齒吃掉
-            FilterQuality = set.Level > 0 ? SKFilterQuality.Low : SKFilterQuality.None,
+            FilterQuality = set.Level + set.Shrink > 0 ? SKFilterQuality.Low : SKFilterQuality.None,
         };
-        DrawBlocks(canvas, set, new SKPoint(set.Offset.X, set.Offset.Y), Tile.Size << set.Level, _docBounds, paint);
+        DrawBlocks(canvas, set, new SKPoint(set.Offset.X, set.Offset.Y), Tile.Size << (set.Level + set.Shrink), _docBounds, paint);
     }
 
     /// <summary>

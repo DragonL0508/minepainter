@@ -105,14 +105,15 @@ public static partial class LayerEffectRenderer
     /// <summary>
     /// 領一份到期的工作算完。回傳多久（毫秒）之後才有下一份：0＝剛做完一份，馬上再來問；int.MaxValue＝沒有事。
     /// <paramref name="priority"/>＝畫面上看得到的範圍（doc 座標）：碰得到它的圖層先算。
+    /// <paramref name="viewLevel"/>＝檢視用第幾階（見 <see cref="CanPreview"/>），-1＝畫面不看預覽，一律照算。
     /// <paramref name="ct"/> 被取消時丟 OperationCanceledException，算到一半的範圍會還回去。
     /// </summary>
     public static int RenderNext(Document doc, CancellationToken ct = default,
-        GroupPixelReader? groupReader = null, SKRectI priority = default)
+        GroupPixelReader? groupReader = null, SKRectI priority = default, int viewLevel = -1)
     {
         EffectJob? job;
         int wait;
-        lock (doc.SyncRoot) job = TakeLocked(doc, null, priority, Environment.TickCount64, ct, out wait);
+        lock (doc.SyncRoot) job = TakeLocked(doc, null, priority, viewLevel, Environment.TickCount64, ct, out wait);
         if (job == null) return wait;
         try
         {
@@ -137,7 +138,7 @@ public static partial class LayerEffectRenderer
             lock (doc.SyncRoot)
             {
                 if (!layer.HasActiveEffects || layer.Document != doc) return;
-                job = TakeLocked(doc, layer, default, long.MaxValue, CancellationToken.None, out _);
+                job = TakeLocked(doc, layer, default, -1, long.MaxValue, CancellationToken.None, out _);
                 if (job == null)
                 {
                     if (!layer.FxCache.Busy) return;
@@ -216,8 +217,13 @@ public static partial class LayerEffectRenderer
     {
         // 群組：效果吃的是整組合成起來的樣子，範圍就是這一組的內容（doc 座標＝快取座標）
         if (node is not RasterLayer layer) return node.ContentBounds;
+        return LayerEffectCache.Union(layer.Surface.ContentBounds, ElementRegion(layer));
+    }
 
-        var bounds = layer.Surface.ContentBounds;
+    /// <summary>看得到的物件在圖層座標的範圍。</summary>
+    private static SKRectI ElementRegion(RasterLayer layer)
+    {
+        var bounds = SKRectI.Empty;
         foreach (var el in layer.Elements)
         {
             if (layer.IsElementHidden(el.Id)) continue;
@@ -235,7 +241,7 @@ public static partial class LayerEffectRenderer
     /// 不影響「算什麼」，只影響「先算誰」—— GIMP 的 projection 也是這個形狀：
     /// 失效範圍照算，但看得到的那塊先排。沒有到期的就回 null，<paramref name="wait"/>＝最快還要幾毫秒。
     /// </summary>
-    private static EffectJob? TakeLocked(Document doc, LayerNode? only, SKRectI priority, long now,
+    private static EffectJob? TakeLocked(Document doc, LayerNode? only, SKRectI priority, int viewLevel, long now,
         CancellationToken ct, out int wait)
     {
         wait = int.MaxValue;
@@ -255,6 +261,7 @@ public static partial class LayerEffectRenderer
             TrackPlacement(doc, layer);
 
             var due = cache.DueIn(now);
+            if (due == 0) due = PreviewLead(layer, priority, viewLevel, now);
             // 正在算的、和底下有人正在算的群組先跳過：群組吃的是子層算完的樣子，拿舊的算等於白做
             if (cache.InFlight ||
                 (due == 0 && layer is GroupLayer group && busy?.Exists(b => IsDescendantOf(b, group)) == true))
@@ -349,7 +356,7 @@ public static partial class LayerEffectRenderer
     private static EffectJob? BuildJobLocked(Document doc, LayerNode layer, CancellationToken ct)
     {
         var cache = layer.FxCache;
-        var effects = layer.Effects.Where(e => e.Enabled).ToList();
+        var effects = cache.Stack;
         var margin = 0;
         var wholeLayer = false;
         var canvasDependent = false;
@@ -417,14 +424,14 @@ public static partial class LayerEffectRenderer
         {
             // 沒內容，快取也本來就是空的（合成器拿到空表面 = 什麼都不畫），不必排工作
             cache.LastRegion = region;
-            cache.Rendered = true;
-            cache.End(job);
+            cache.End(job, complete: true);
             job.Dispose();
             return null;
         }
 
         // 上次裁掉一部分、這次整份都要：以前沒算的那些從來沒有人標髒過，得整層補齊
-        job.Full = job.TakenAll || !job.Local || region.IsEmpty || (wasClipped && !cache.LastClipped);
+        job.TakenAll |= wasClipped && !cache.LastClipped;
+        job.Full = job.TakenAll || !job.Local || job.Restacked || region.IsEmpty;
         if (job.Full)
         {
             job.Write = region;
@@ -444,12 +451,18 @@ public static partial class LayerEffectRenderer
             if (compute.Width <= 0 || compute.Height <= 0) compute = SKRectI.Empty;
             (job.Write, job.Compute) = (write, compute);
         }
+        job.Touched = TouchedCells(layer, effects);
+        if (job.Touched is { } touched)
+        {
+            job.Compute = SKRectI.Intersect(job.Compute, LayerEffectCache.Inflated(touched, margin));
+            if (job.Compute.Width <= 0 || job.Compute.Height <= 0) job.Compute = SKRectI.Empty;
+        }
 
         try
         {
             job.Previous = job.Full ? cache.Surface.Snapshot() : cache.Surface.Snapshot(job.Write);
-            if (!job.Compute.IsEmpty && layer is RasterLayer raster)
-                job.RasterSource = RasterEffectSource.Capture(raster, job.Compute);
+            if (layer is RasterLayer raster)
+                job.RasterSource = RasterEffectSource.Capture(raster, job.Compute, job.Touched == null ? default : job.Write);
         }
         catch
         {
@@ -458,6 +471,22 @@ public static partial class LayerEffectRenderer
             throw;
         }
         return job;
+    }
+
+    /// <summary>
+    /// 每一條效果都只作用在遮罩裡面的話，別的格算出來就是底圖：成本跟選取的大小走，不是跟圖層走。
+    /// null＝整層都會變。物件是畫在底圖上面的，它們那幾格也不等於底圖。
+    /// </summary>
+    private static SKRectI? TouchedCells(LayerNode layer, IReadOnlyList<LayerEffect> effects)
+    {
+        if (layer is not RasterLayer raster) return null;
+        var touched = ElementRegion(raster);
+        foreach (var entry in effects)
+        {
+            if (entry.Mask == null || !CanRenderPart(entry.Effect)) return null;
+            touched = LayerEffectCache.Union(touched, MaskExtent(entry.Mask, entry.MaskAnchor ?? layer.EffectOffset));
+        }
+        return SnapOutToTiles(touched);
     }
 
     /// <summary>

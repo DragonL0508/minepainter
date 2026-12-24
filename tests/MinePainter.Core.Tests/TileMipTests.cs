@@ -153,4 +153,32 @@ public unsafe class TileMipTests
         }
         fixed (uint* dst = block) Assert.False(TileMip.AssembleBlock(surface, level, 5, 5, (IntPtr)dst));
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void 讀成一塊_跟一個一個像素查一樣_缺的格透明_負座標也行(int level)
+    {
+        using var surface = new TileSurface();
+        foreach (var cell in new TileIndex[] { new(-2, -1), new(-1, 0), new(0, 0), new(1, 1) })
+            FillRandom(surface.GetTileForWrite(cell), 100 + cell.X * 10 + cell.Y);
+        using var tiles = surface.Snapshot();
+        var size = TileMip.Size(level);
+        var rect = new SKRectI(-size - size / 2, -7, size + 5, size + size / 3);
+
+        var pixels = TileMip.Read(tiles, level, rect);
+
+        var expected = new uint[rect.Width * rect.Height];
+        for (var i = 0; i < expected.Length; i++)
+        {
+            int x = rect.Left + i % rect.Width, y = rect.Top + i / rect.Width;
+            var cell = new TileIndex((int)Math.Floor(x / (double)size), (int)Math.Floor(y / (double)size));
+            if (surface.GetTileForRead(cell) is { } tile)
+                expected[i] = ((uint*)TileMip.Get(tile, level))[(y - cell.Y * size) * size + x - cell.X * size];
+        }
+        Assert.Equal(expected, pixels);
+        Assert.Empty(TileMip.Read(tiles, level, SKRectI.Empty));
+    }
 }

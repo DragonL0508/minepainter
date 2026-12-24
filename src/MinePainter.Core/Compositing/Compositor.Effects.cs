@@ -15,12 +15,13 @@ public sealed partial class Compositor
     /// <summary>最久多久自己醒來看一次（毫秒）：單筆編輯與畫布外的變更沒有人來叫，靠這個發現。</summary>
     private const int EffectPollMs = 100;
 
-    private readonly Thread[] _effectThreads;
+    private readonly Thread[] _effectThreads; // 最後一條只畫代理：那是使用者正盯著看的，不排在別層的正式運算後面
     private readonly object _effectGate = new();
     private CancellationTokenSource _effectCts = new(); // 暫停時取消，恢復時換一個新的
     private long _effectSignal;                          // 每叫一次 +1：查完工作、還沒睡下之前被叫的也不會漏掉
 
-    private void EffectLoop()
+    /// <param name="next">做一份工作，回傳幾毫秒之後才有下一份；0＝馬上再來。</param>
+    private void EffectLoop(Func<CancellationToken, int> next)
     {
         while (true)
         {
@@ -36,7 +37,7 @@ public sealed partial class Compositor
             var wait = EffectPollMs;
             try
             {
-                if (!suspended) wait = LayerEffectRenderer.RenderNext(_document, token, ReadGroupSourceLocked, VisibleDocRect);
+                if (!suspended) wait = next(token);
             }
             catch (Exception)
             {
@@ -52,7 +53,19 @@ public sealed partial class Compositor
         }
     }
 
-    private void WakeEffects()
+    private int RenderNextEffects(CancellationToken token) => LayerEffectRenderer.RenderNext(
+        _document, token, ReadGroupSourceLocked, VisibleDocRect, _onDemand ? _viewLevel : -1);
+
+    /// <summary>預覽只有 GPU 畫面會看（合成器不畫）。畫好一張就請畫面重畫，等著它的正式運算也可以開工了。</summary>
+    private int RenderNextProxy(CancellationToken token)
+    {
+        if (!_onDemand || !LayerEffectRenderer.RenderProxy(_document, VisibleDocRect, _viewLevel, token)) return EffectPollMs;
+        TilesReady?.Invoke();
+        WakeEffects();
+        return 0;
+    }
+
+    internal void WakeEffects()
     {
         lock (_effectGate)
         {
