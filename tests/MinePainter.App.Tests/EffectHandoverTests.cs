@@ -42,12 +42,7 @@ public sealed class EffectHandoverTests : IDisposable
         var doc = ImageCodec.CreateBlankDocument(FrameStage.Width, FrameStage.Height, SKColors.White);
         var group = new GroupLayer();
         var layer = new RasterLayer();
-        if (element)
-        {
-            using var path = new SKPath();
-            path.AddRect(Home);
-            layer.AddElement(new PathElement { Color = red, Contours = PathElement.ContoursFrom(path, p => p) });
-        }
+        if (element) layer.AddElement(Square(Home, red));
         else if (!empty) layer.Surface.Fill(Home, red);
         LayerNode framed = onGroup ? group : layer;
         framed.SetEffects([LayerEffect.Create(new ObjectOutlineEffect { Width = 6 })]);
@@ -67,6 +62,13 @@ public sealed class EffectHandoverTests : IDisposable
         session.ActiveTool = session.Move;
         LayerEffectRenderer.RenderAllNow(doc);
         return session;
+    }
+
+    private static PathElement Square(SKRectI at, SKColor color)
+    {
+        using var path = new SKPath();
+        path.AddRect(at);
+        return new PathElement { Color = color, Contours = PathElement.ContoursFrom(path, p => p) };
     }
 
     private static SKPoint Center(SKRectI rect) => new(rect.MidX, rect.MidY);
@@ -420,6 +422,58 @@ public sealed class EffectHandoverTests : IDisposable
         uint At(SKPoint point) => Frame(session)[(int)point.Y * FrameStage.Width + (int)point.X];
         void Stays(string when) =>
             Assert.True(FrameStage.Difference(color, At(spot)) <= 3, $"{when}：該是 {color:X8}，實際 {At(spot):X8}");
+    }
+
+    /// <summary>
+    /// 文字圖層上補過幾筆：變形中像素是一張跟著走的圖，物件另外畫在它上面，兩樣都要在、都是調過的顏色。
+    /// 連同一層只有物件的（<paramref name="withAnother"/>）：那一層由快照代表，不能害這一層的物件留在原地。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 像素跟物件在同一層又有效果_變形中物件也跟著走(bool withAnother)
+    {
+        using var session = Open(onGroup: false, covered: false);
+        var doc = session.Document;
+        var layer = (RasterLayer)doc.ActiveLayer!;
+        var inner = SKRectI.Create(Home.Left + 20, Home.Top + 20, 20, 20);
+        lock (doc.SyncRoot)
+        {
+            layer.SetEffects([LayerEffect.Create(new AdjustmentEffect(new InvertAdjustment())), .. layer.Effects]);
+            layer.AddElement(Square(inner, SKColors.Yellow));
+            if (withAnother)
+            {
+                var other = new RasterLayer();
+                other.AddElement(Square(Midway, SKColors.Blue));
+                layer.Parent!.Add(other);
+                doc.ActiveLayer = layer.Parent;
+            }
+        }
+        LayerEffectRenderer.RenderAllNow(doc);
+        SKPoint onElement = Center(inner), onPixels = new(Home.Left + 10, Home.MidY);
+        var (element, pixels) = (At(onElement), At(onPixels));
+        Assert.True(FrameStage.Difference(element, pixels) > 100, "前提：兩樣分得出來");
+
+        var transform = session.BeginTransform()!;
+        var from = transform.SourceRect;
+        transform.BeginGesturePreview(session.LiveElementRendering);
+        transform.TargetRect = SKRect.Create(from.Left + 90, from.Top + 60, from.Width * 1.5f, from.Height * 1.5f);
+        transform.Apply(preview: true);
+        Follows("拖曳中");
+        transform.EndGesture();
+        Follows("剛放開");
+        CatchUp(session, Background.預覽到了);
+        Follows("預覽到了");
+        CatchUp(session, Background.算好了);
+        Follows("算好了");
+
+        uint At(SKPoint point) => Frame(session)[(int)point.Y * FrameStage.Width + (int)point.X];
+        SKPoint Moved(SKPoint p) => new(from.Left + 90 + (p.X - from.Left) * 1.5f, from.Top + 60 + (p.Y - from.Top) * 1.5f);
+        void Follows(string when)
+        {
+            Assert.True(FrameStage.Difference(element, At(Moved(onElement))) <= 3, $"{when}：物件不在該在的地方");
+            Assert.True(FrameStage.Difference(pixels, At(Moved(onPixels))) <= 3, $"{when}：像素不在該在的地方");
+        }
     }
 
     /// <summary>沿著 y 畫半透明的一劃，畫到一半就停。</summary>

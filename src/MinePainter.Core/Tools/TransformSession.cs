@@ -662,8 +662,7 @@ public sealed partial class TransformSession : IDisposable
         if (_gestureOverlay)
         {
             PublishOverlay(handingOver: false);
-            // 物件已由快照代表：手勢期間不動原件（動一下就整串圖層效果重算一次）
-            if (!_elementPreviews.Frozen) UpdateElements();
+            UpdateElements();
             return;
         }
         // 放開了但效果還在算、覆疊還頂著：接著搬動的話它要跟著走，不然內容看起來釘在原地
@@ -767,14 +766,15 @@ public sealed partial class TransformSession : IDisposable
     private static SKRectI OffsetRect(SKRectI r, SKPointI d) =>
         r.IsEmpty ? r : new SKRectI(r.Left + d.X, r.Top + d.Y, r.Right + d.X, r.Bottom + d.Y);
 
-    /// <summary>把文字物件更新到目前的累積矩陣（一律從起始快照換算）。</summary>
+    /// <summary>把文字物件更新到目前的累積矩陣（一律從起始快照換算）。已由快照代表的不動：動一下就整串圖層效果重算一次。</summary>
     private void UpdateElements()
     {
-        _elementsReshaped = true;
         var m = Matrix;
         var (sx, sy) = Scales;
         foreach (var item in _items)
         {
+            if (_elementPreviews.Frozen && item.ElementPreview != null) continue;
+            _elementsReshaped = true;
             lock (_doc.SyncRoot)
             {
                 foreach (var start in item.StartElements)

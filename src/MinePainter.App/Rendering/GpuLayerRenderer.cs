@@ -176,7 +176,7 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
         if (preview) DrawPreview(canvas, layer);
         else
         {
-            if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
+            DrawPixels(canvas, layer);
             DrawLanded(canvas, layer, Missing.Pixels);
         }
         foreach (var image in layer.Images) DrawPlaced(canvas, image);
@@ -206,9 +206,15 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
     {
         using var paint = layer.Filter == null ? null : new SKPaint { ColorFilter = layer.Filter };
         if (paint != null) canvas.SaveLayer(paint);
-        if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
+        DrawPixels(canvas, layer);
         DrawElements(canvas, layer);
         if (paint != null) canvas.Restore();
+    }
+
+    private void DrawPixels(SKCanvas canvas, SceneLayer layer)
+    {
+        if (layer.Pixels is { } pixels) DrawSurface(canvas, pixels);
+        if (layer.Moving is { } moving) DrawPlaced(canvas, moving);
     }
 
     /// <summary>落地殘影與筆劃：只疊在 <paramref name="where"/> 那一份上，而且是那一份裡還沒有的。</summary>

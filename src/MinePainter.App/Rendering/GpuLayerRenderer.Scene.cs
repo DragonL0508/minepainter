@@ -55,9 +55,10 @@ public sealed unsafe partial class GpuLayerRenderer
 
     private sealed class SceneLayer(RasterLayer layer) : SceneNode(layer)
     {
-        public BlockSet? Pixels;  // 圖層的樣子（效果也套好了）；變形手勢中沒有
-        public bool FromCache;    // Pixels 是套過效果的那一份，不是圖層自己的像素
-        public SceneImage? Cover; // 變形手勢中頂替它的那張圖，或墊在它上面的落地殘影
+        public BlockSet? Pixels;   // 圖層的樣子（效果也套好了）；變形手勢中沒有
+        public bool FromCache;     // Pixels 是套過效果的那一份，不是圖層自己的像素
+        public SceneImage? Moving; // 變形手勢中頂替 Pixels 的那張圖
+        public SceneImage? Cover;  // 墊在上面的落地殘影
         public Missing CoverOn = Missing.Everywhere;
         public SKColorFilter? Filter; // 預覽：像素與物件還差這道色彩濾鏡
         public BlockSet? Proxy;   // 預覽：Window 以內改看這一份，物件也在裡面了
@@ -221,8 +222,9 @@ public sealed unsafe partial class GpuLayerRenderer
         {
             // 變形手勢中的這一層：圖層裡還是手勢開始前的樣子，改用手勢矩陣把那張圖畫在**這個層序位置**。
             // 放開之後也一直頂到新像素換進圖層、它的效果有預覽可看（或算好）為止，中間不會露出舊的樣子
-            scene.Cover = Place(PlacedImage.Of(moving, gesture!.Warp), moving.IsElements ? null : ColorsOf(raster));
-            hasElements = raster.EffectsRendered || moving.IsElements;
+            scene.Moving = Place(PlacedImage.Of(moving, gesture!.Warp));
+            hasElements = moving.IsElements;
+            if (!hasElements) scene.Filter = ColorsOf(raster);
         }
         else
         {
