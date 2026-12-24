@@ -141,4 +141,23 @@ public sealed class GroupStrokeTests : IDisposable
         LayerEffectRenderer.RenderAllNow(session.Document);
         Shows(session, "效果算好了", erased);
     }
+
+    /// <summary>剛畫完就去調群組的效果：預覽裡已經有那一筆了，不能再蓋一份沒套效果的上去。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 剛畫完就調群組的效果_筆跡也跟著變(bool psd)
+    {
+        using var session = Open(psd);
+        var doc = session.Document;
+        var group = (GroupLayer)doc.ActiveLayer!.Parent!;
+        Draw(session, session.Brush, 200);
+        Release(session, session.Brush, 200);
+        using var preview = new LayerEffectPreview(session, group,
+            LayerEffect.Create(new ObjectFillEffect { Color = SKColors.Blue }), isNew: true);
+        LayerEffectRenderer.RenderLayerNow(doc, group); // 像素變了，對話框開著也照算；算好之前滑桿又動了
+        preview.Preview(new ObjectFillEffect { Color = SKColors.Orange }, CancellationToken.None);
+        Assert.True(LayerEffectRenderer.RenderProxy(doc, doc.Bounds, 0));
+        Shows(session, "拖滑桿", (Outside, SKColors.Orange), (OnGreen, SKColors.Orange), (OnBlue, SKColors.Orange));
+    }
 }

@@ -26,7 +26,7 @@ public class EffectPreviewFrameTests
     private static readonly ViewportTransform Actual = new(1, -20, -10);
 
     /// <param name="threads">效果的執行緒照開（代理是它們畫的）；不然都停掉，算不算由測試決定。</param>
-    private static EditorSession Open(RasterLayer layer, bool threads = false)
+    private static EditorSession Open(LayerNode layer, bool threads = false)
     {
         var doc = ImageCodec.CreateBlankDocument(700, 520, SKColors.White);
         lock (doc.SyncRoot)
@@ -164,17 +164,17 @@ public class EffectPreviewFrameTests
         return frame;
     }
 
-    /// <summary>等代理畫好，回傳它蓋住的範圍（文件座標）。</summary>
-    private static SKRectI WaitForProxy(EditorSession session, RasterLayer layer)
+    /// <summary>等代理畫好，而且跟檢視一樣清楚了，回傳它蓋住的範圍（文件座標）。</summary>
+    private static SKRectI WaitForProxy(EditorSession session, LayerNode layer, int viewLevel = 0)
     {
         var window = SKRectI.Empty;
         Assert.True(SpinWait.SpinUntil(() =>
         {
             lock (session.Document.SyncRoot)
             {
-                if (layer.FxCache.Proxy is not { } proxy) return false;
+                if (!layer.FxCache.HasCurrentProxy || layer.FxCache.Proxy is not { } proxy || proxy.Level > viewLevel) return false;
                 window = proxy.Window;
-                window.Offset(layer.Offset.X, layer.Offset.Y);
+                window.Offset(layer.EffectOffset.X, layer.EffectOffset.Y);
                 return true;
             }
         }, Patience), "代理沒有畫出來");
@@ -182,29 +182,53 @@ public class EffectPreviewFrameTests
     }
 
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(2, true)]
-    public void 代理蓋住的地方跟正式結果一樣_蓋不到的照舊(int lastVisibleTile, bool everywhere)
+    [InlineData("圖層", 0, false)]
+    [InlineData("圖層", 2, true)]
+    [InlineData("群組", 0, false)]
+    [InlineData("群組", 2, true)]
+    [InlineData("群組，文件裡有直通群組", 0, false)] // 走另一條合成路徑
+    [InlineData("群組，文件裡有直通群組", 2, true)]
+    public void 代理蓋住的地方跟正式結果一樣_蓋不到的照舊(string owner, int lastVisibleTile, bool everywhere)
     {
-        var layer = NoisyLayer();
+        LayerNode layer = NoisyLayer();
+        if (owner != "圖層")
+        {
+            var above = new RasterLayer { Opacity = .6f };
+            above.Surface.Fill(new SKRectI(200, 150, 480, 330), SKColors.Orange);
+            var group = new GroupLayer { Opacity = .55f, BlendMode = BlendMode.Multiply };
+            group.Add(layer);
+            group.Add(above);
+            layer = group;
+        }
         using var session = Open(layer, threads: true);
+        if (owner.Contains("直通"))
+            lock (session.Document.SyncRoot) session.Document.Root.Add(new GroupLayer { IsPassThrough = true });
         session.Compositor.SetVisibleTiles(new SKRectI(0, 0, lastVisibleTile, lastVisibleTile));
         using var stage = new FrameStage();
-        var before = Settled(stage, session, Actual);
 
-        var effect = new ObjectOutlineEffect { Width = 12, Color = SKColors.Crimson };
-        using var preview = new LayerEffectPreview(session, layer, Fx(effect), isNew: true);
-        var window = WaitForProxy(session, layer);
-        var during = Settled(stage, session, Actual);
-        preview.Commit(effect);
-        Assert.True(SpinWait.SpinUntil(() => layer.FxCache.UpToDate, Patience), "確定之後沒有算出正式的");
-        var after = Settled(stage, session, Actual);
+        // 先是還沒算過（蓋不到的地方看原樣），再來是改已經算好的（看算好的那份）
+        var outline = new ObjectOutlineEffect { Width = 12, Color = SKColors.Crimson };
+        Check(outline, () => new LayerEffectPreview(session, layer, Fx(outline), isNew: true));
+        Check(outline with { Width = 30 }, () => new LayerEffectPreview(session, layer, layer.Effects[0], isNew: false));
 
-        bool Covered(int i) => window.Contains(i % FrameStage.Width + 20, i / FrameStage.Width + 10);
-        Assert.Equal(everywhere, Enumerable.Range(0, during.Length).All(Covered));
-        Assert.Contains(Enumerable.Range(0, during.Length), i => Covered(i) && before[i] != after[i]);
-        FrameStage.Same(after, during, where: Covered);
-        FrameStage.Same(before, during, where: i => !Covered(i));
+        void Check(IEffect effect, Func<LayerEffectPreview> open)
+        {
+            var before = Settled(stage, session, Actual);
+            using var preview = open();
+            preview.Preview(effect, CancellationToken.None);
+            var window = WaitForProxy(session, layer);
+            var during = Settled(stage, session, Actual);
+            preview.Commit(effect);
+            Assert.True(SpinWait.SpinUntil(() => layer.FxCache.UpToDate, Patience), "確定之後沒有算出正式的");
+            var after = Settled(stage, session, Actual);
+
+            bool Covered(int i) => window.Contains(i % FrameStage.Width + 20, i / FrameStage.Width + 10);
+            Assert.Equal(everywhere, Enumerable.Range(0, during.Length).All(Covered));
+            Assert.Contains(Enumerable.Range(0, during.Length), i => Covered(i) && before[i] != after[i]);
+            var tolerance = layer is GroupLayer ? 2 : 0; // 整組的不透明度先套再疊、還是一次套，捨入不同
+            FrameStage.Same(after, during, tolerance, Covered);
+            FrameStage.Same(before, during, tolerance, i => !Covered(i));
+        }
     }
 
     /// <summary>縮放之後代理的邊落在兩個螢幕像素中間，跟外面那圈舊的樣子接起來不能露出底下的棋盤格。</summary>
@@ -227,7 +251,7 @@ public class EffectPreviewFrameTests
         AssertFilled(SKColors.Red, Settled(stage, session, viewport));
 
         using var preview = new LayerEffectPreview(session, layer, Fx(new ObjectFillEffect { Color = SKColors.Lime }), isNew: true);
-        WaitForProxy(session, layer);
+        WaitForProxy(session, layer, GpuLayerRenderer.LodLevelFor(scale));
         Assert.Equal(new[] { (uint)SKColors.Lime, (uint)SKColors.Red }, Settled(stage, session, viewport).Distinct().Order());
     }
 

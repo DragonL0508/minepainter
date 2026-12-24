@@ -163,6 +163,32 @@ public static unsafe class TileMip
         return pixels;
     }
 
+    /// <summary>
+    /// 把一張連續的像素縮小 2^<paramref name="by"/> 倍（長寬都要除得盡；0＝照抄），從 <paramref name="to"/> 的第
+    /// <paramref name="start"/> 個寫起。平均的方式同 <see cref="Halve"/>。不可以握著 Document.SyncRoot 呼叫。
+    /// </summary>
+    internal static void Shrink(uint[] from, int width, int by, uint[] to, int start = 0)
+    {
+        const uint Mask = 0x00FF00FF;
+        var size = 1 << by;
+        var round = (uint)(size * size / 2) * 0x00010001;
+        Parallel.For(0, from.Length / width >> by, BackgroundCores.Options(), y =>
+        {
+            var row = to.AsSpan(start + y * (width >> by), width >> by);
+            for (var x = 0; x < row.Length; x++)
+            {
+                uint rb = round, ag = round; // 最多 64 個 255 相加，兩個通道擠在一起也不會溢位
+                for (var line = 0; line < size; line++)
+                    foreach (var pixel in from.AsSpan(((y << by) + line) * width + (x << by), size))
+                    {
+                        rb += pixel & Mask;
+                        ag += (pixel >> 8) & Mask;
+                    }
+                row[x] = ((rb >> 2 * by) & Mask) | (((ag >> 2 * by) & Mask) << 8);
+            }
+        });
+    }
+
     internal static void Build(uint* tile, uint* mips)
     {
         var quarter = mips + 128 * 128;

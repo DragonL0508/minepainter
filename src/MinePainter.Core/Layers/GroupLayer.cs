@@ -12,6 +12,8 @@ public sealed class GroupLayer : LayerNode, IDisposable
 {
     private readonly List<LayerNode> _children = new();
 
+    public GroupLayer() => FxCache.IsGroup = true;
+
     /// <summary>由下而上排序（index 0 = 最底層）。</summary>
     public IReadOnlyList<LayerNode> Children => _children;
 

@@ -96,6 +96,7 @@ public sealed class StrokeBuffer
     public IEnumerable<MaskSurface> MissingFrom(Layers.GroupLayer group)
     {
         DropCaughtUp();
+        if (group.FxCache.ProxyHas(group.FxCache.Edits)) yield break; // 看的是預覽，它是照現在的內容畫的
         // 還在畫的一路都算少：每一步都重算、算好又過期，有時看這份、有時看子層的話，會調色的效果就一明一暗地閃
         if (IsActive && !IsLingering && group.Document?.FindLayer(TargetLayerId) is { } target &&
             Effects.LayerEffectRenderer.IsDescendantOf(target, group))

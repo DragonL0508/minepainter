@@ -35,6 +35,7 @@ public static partial class LayerEffectRenderer
     /// <summary>
     /// 算好的那份還沒跟上，而畫面有辦法先給預覽（色彩濾鏡或代理）。
     /// 看不到的、在有效果的群組裡的（畫面拿的是整組算好的那份），預覽沒有人看。
+    /// 群組只有對話框試參數的時候有：組裡有東西在動的話，畫面改看子層（GpuLayerRenderer.OpenGroups）。
     /// </summary>
     /// <param name="viewLevel">檢視用第幾階（1/2^L）。-1＝畫面不看預覽。</param>
     /// <param name="part">代理要蓋住哪裡：看得到、而且還不對的那一塊（圖層座標）。</param>
@@ -43,7 +44,7 @@ public static partial class LayerEffectRenderer
     {
         (part, level) = (SKRectI.Empty, 0);
         var cache = layer.FxCache;
-        if (viewLevel < 0 || visible.IsEmpty || layer is not RasterLayer || !cache.IsBehind) return false;
+        if (viewLevel < 0 || visible.IsEmpty || !cache.IsBehind || (cache.IsGroup && !cache.IsHeld)) return false;
         for (LayerNode? node = layer; node != null; node = node.Parent)
             if (!node.IsVisible || (node != layer && node.HasActiveEffects)) return false;
         var stale = cache.Stale;
@@ -98,7 +99,8 @@ public static partial class LayerEffectRenderer
     /// 縮小了算的話長度參數跟著縮。原寸（第 0 階）的每個像素都跟正式結果一樣。
     /// 回傳 false＝沒有要畫的；true＝畫了一張，馬上再來問（途中參數多半又動了）。
     /// </summary>
-    internal static bool RenderProxy(Document doc, SKRectI visible, int viewLevel, CancellationToken ct = default)
+    internal static bool RenderProxy(Document doc, SKRectI visible, int viewLevel, CancellationToken ct = default,
+        GroupPixelReader? groupReader = null)
     {
         EffectJob? job = null;
         EffectProxy? proxy = null;
@@ -113,7 +115,7 @@ public static partial class LayerEffectRenderer
                 sharpening = cache.HasCurrentProxy && cache.Proxy!.Window.Contains(part);
                 if (sharpening && (!cache.IsHeld || cache.Proxy!.Level <= viewLevel)) continue;
 
-                (job, proxy) = BuildProxyLocked(doc, (RasterLayer)layer, part, sharpening ? viewLevel : level, ct);
+                (job, proxy) = BuildProxyLocked(doc, layer, part, sharpening ? viewLevel : level, ct);
                 if (sharpening) cache.Sharpen(job);
                 break;
             }
@@ -129,9 +131,10 @@ public static partial class LayerEffectRenderer
             uint[] result = [];
             if (job.Compute.Width > 0)
             {
+                if (job.Layer is GroupLayer group) proxy = proxy with { Source = SourceOf(doc, group, job, proxy, groupReader) };
                 var started = Stopwatch.GetTimestamp();
-                result = ApplyStack(job.Layer, job.Effects, job.RasterSource!.Read(job.Token, proxy.Level), job.Compute,
-                    job.Offset, job.DocSize, job.ContentRotation, job.Token, proxy.Level);
+                var source = proxy.Source?.Read(job.Compute) ?? job.RasterSource!.Read(job.Token, proxy.Level);
+                result = ApplyStack(job.Layer, job.Effects, source, job.Compute, job.Offset, job.DocSize, job.ContentRotation, job.Token, proxy.Level);
                 target.Measured(job.Compute, proxy.Level, Stopwatch.GetElapsedTime(started));
             }
             BuildTiles(job, result, cells, built);
@@ -167,7 +170,31 @@ public static partial class LayerEffectRenderer
             : small;
     }
 
-    private static (EffectJob, EffectProxy) BuildProxyLocked(Document doc, RasterLayer layer, SKRectI part, int level,
+    /// <summary>
+    /// 群組的來源要先把整組疊起來再縮小，一張大圖就要上百毫秒。拖滑桿時組裡沒有變，上一張用過的夠用就接著用；
+    /// 上一張比較清楚（手停下來補過的）也是，縮小就好。
+    /// </summary>
+    private static GroupSource SourceOf(Document doc, GroupLayer group, EffectJob job, EffectProxy proxy, GroupPixelReader? reader)
+    {
+        var rect = TileMip.Grow(job.Compute, proxy.Level);
+        GroupSource? last;
+        lock (doc.SyncRoot) last = group.FxCache.Proxy is { } shown && shown.Edits == proxy.Edits ? shown.Source : null;
+        if (last != null && last.Level <= proxy.Level && TileMip.Grow(last.Rect, last.Level).Contains(rect))
+            return last.Shrink(proxy.Level);
+
+        rect = SnapOutToTiles(LayerEffectCache.Inflated(rect, Tile.Size)); // 多讀一圈：外框再拉寬一點也還夠用
+        var small = TileMip.Shrink(rect, proxy.Level);
+        var source = new GroupSource(ScratchArrays.Rent<uint>(small.Width * small.Height), small, proxy.Level);
+        for (var top = rect.Top; top < rect.Bottom; top += Tile.Size)
+        {
+            var row = ReadGroupSource(doc, group, SKRectI.Create(rect.Left, top, rect.Width, Tile.Size), reader, job.Token);
+            TileMip.Shrink(row, rect.Width, proxy.Level, source.Pixels, (top - rect.Top >> proxy.Level) * small.Width);
+            ScratchArrays.Return(row);
+        }
+        return source;
+    }
+
+    private static (EffectJob, EffectProxy) BuildProxyLocked(Document doc, LayerNode layer, SKRectI part, int level,
         CancellationToken ct)
     {
         var cache = layer.FxCache;
@@ -196,12 +223,12 @@ public static partial class LayerEffectRenderer
             Local = true,
             Region = region,
             DocSize = new SKSizeI(doc.Width >> level, doc.Height >> level), // 除不盡的那一排混了畫布外的透明，不算畫布裡
-            Offset = layer.Offset,
+            Offset = layer.EffectOffset,
             ContentRotation = ContentRotationOf(layer),
             Full = true,
             Write = write,
             Compute = compute,
-            RasterSource = RasterEffectSource.Capture(layer, TileMip.Grow(compute, level)),
+            RasterSource = layer is RasterLayer raster ? RasterEffectSource.Capture(raster, TileMip.Grow(compute, level)) : null,
             Previous = shown.Snapshot(write),
         };
         return (job, new EffectProxy(new TileSurface(), level, TileMip.Grow(window, level), cache.Stack, cache.Edits));

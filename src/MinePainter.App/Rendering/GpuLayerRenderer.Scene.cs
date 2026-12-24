@@ -33,7 +33,11 @@ public sealed unsafe partial class GpuLayerRenderer
         /// <summary>整組套過效果的那一份；有它就不看子層，除了 <see cref="Strokes"/> 蓋到的地方。</summary>
         public BlockSet? Rendered;
 
-        /// <summary>還沒算進 <see cref="Rendered"/> 的筆跡。</summary>
+        /// <summary>對話框正在試的參數：<see cref="Window"/> 以內改看這一份。</summary>
+        public BlockSet? Proxy;
+        public SKRectI Window;
+
+        /// <summary>還沒算進上面那兩份的筆跡。</summary>
         public readonly List<(SKImage Image, SKRectI At)> Strokes = new();
 
         /// <summary>看得見的子層，由下往上。</summary>
@@ -128,7 +132,7 @@ public sealed unsafe partial class GpuLayerRenderer
     /// </summary>
     private void OpenGroups(EditorSession session, TransformSession.GestureOverlay? gesture)
     {
-        _open.RemoveWhere(group => group.FxCache.UpToDate || group.Document != session.Document);
+        _open.RemoveWhere(group => group.FxCache.UpToDate || group.FxCache.HasCurrentProxy || group.Document != session.Document);
         if (session.Floating is { } floating)
             Open(session.Document.FindLayer(floating.LayerId), floating.IsPasted || floating.TargetRect != (SKRect)floating.SourceBounds);
         if (session.ElementOverlay is { } drag) Open(drag.Layer, drag.CurrentRect != drag.InitialRect || drag.Rotation != 0);
@@ -160,17 +164,29 @@ public sealed unsafe partial class GpuLayerRenderer
                     break;
                 case GroupLayer nested:
                     var inner = new SceneGroup(nested);
-                    // 整組套過效果的那份已經算好了就直接畫它（外框／陰影包住整組，而不是每個子層各一份）。
-                    if (nested.EffectsRendered && !_open.Contains(nested))
-                    {
-                        inner.Rendered = Want(nested.FxCache.Surface, SKPointI.Empty);
-                        ShootUnderStrokes(inner, nested, session, gesture);
-                    }
+                    if (!_open.Contains(nested) && ShootWhole(inner, nested)) ShootUnderStrokes(inner, nested, session, gesture);
                     else ShootChildren(inner, nested, session, gesture);
                     scene.Children.Add(inner);
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// 整組套過效果的樣子有得看就直接畫它（外框／陰影包住整組，而不是每個子層各一份）。
+    /// 哪一塊看哪一份同 <see cref="ShootPixels"/>。false＝還有蓋不到的地方，子層也要畫。
+    /// </summary>
+    private bool ShootWhole(SceneGroup scene, GroupLayer group)
+    {
+        var cache = group.FxCache;
+        if (cache.Proxy is { } proxy)
+        {
+            scene.Proxy = Want(proxy.Surface, SKPointI.Empty, proxy.Level);
+            scene.Window = proxy.Window;
+            if (scene.Window.Contains(_visible)) return true;
+        }
+        if (group.EffectsRendered) scene.Rendered = Want(cache.Surface, SKPointI.Empty);
+        return scene.Rendered != null;
     }
 
     /// <summary>

@@ -22,6 +22,7 @@ public sealed partial class LargeImagePerf
         Scene(() => DialogSlider("對話框拖「外框」寬度", i => new ObjectOutlineEffect { Width = 3 + i % 40 }));
         Scene(() => DialogSlider("對話框拖「色相」", i => new AdjustmentEffect(new HueSaturationAdjustment(Hue: i))));
         Scene(() => DialogSlider("對話框拖「高斯模糊」半徑", i => new GaussianBlurEffect { Radius = 3 + i % 40 }));
+        Scene(() => DialogSlider("對話框拖群組的「外框」寬度", i => new ObjectOutlineEffect { Width = 3 + i % 40 }, onGroup: true));
         Scene(DialogOpens);
         Scene(CancelDialog);
         Scene(BlurInSelection);
@@ -154,12 +155,24 @@ public sealed partial class LargeImagePerf
     /// 再單獨換幾次，量「換一次到看得到」；最後按確定，量到正式結果算好。
     /// 等鎖另外重跑一趟：測的那條執行緒會佔住一個核心，混在一起量兩邊都不準。
     /// </summary>
-    private void DialogSlider(string op, Func<int, IEffect> at)
+    /// <param name="onGroup">效果掛在群組上，相片在群組裡。</param>
+    private void DialogSlider(string op, Func<int, IEffect> at, bool onGroup = false)
     {
         const int changes = 60, single = 8;
         using var s = PhotoSession();
         var doc = s.Document;
-        var layer = (RasterLayer)doc.ActiveLayer!;
+        var layer = doc.ActiveLayer!;
+        if (onGroup)
+        {
+            var group = new GroupLayer();
+            lock (doc.SyncRoot)
+            {
+                doc.Root.Remove(layer);
+                group.Add(layer);
+                doc.Root.Add(group);
+            }
+            layer = group;
+        }
         var updates = 0;
         void Count() => Interlocked.Increment(ref updates);
         Action<LayerNode> rendered = _ => Count();

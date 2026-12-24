@@ -51,6 +51,9 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary>正拿這一層試參數的對話框。</summary>
     internal LayerEffectPreview? Preview;
 
+    /// <summary>這是群組的快取。</summary>
+    internal bool IsGroup;
+
     /// <summary>還沒量過的堆疊先當它算一百萬像素要這麼久（毫秒）。</summary>
     private const double UnmeasuredMs = 15;
 
@@ -216,12 +219,13 @@ public sealed class LayerEffectCache : IDisposable
     /// <summary>
     /// 現在的堆疊只比畫面手上有的多一條整層的色彩調整：套一道色彩濾鏡就是最新的樣子，不必等算好。
     /// OnBase＝濾鏡套在底圖＋物件上；不然是套在算好的那份（前面那幾條的結果）上。null＝不是這種情況。
+    /// 群組一律看代理：底圖要先把子層疊起來才有。
     /// </summary>
     public (LayerEffect Entry, bool OnBase)? PendingAdjustment
     {
         get
         {
-            if (!IsBehind || Stack is not [.., { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } } last])
+            if (IsGroup || !IsBehind || Stack is not [.., { Mask: null, Effect: AdjustmentEffect { Adjustment.RequiresPixelPath: false } } last])
                 return null;
             if (Stack.Count == 1) return (last, true);
             return Rendered && Same(RenderedStack, Stack.Take(Stack.Count - 1)) ? (last, false) : null;
@@ -255,7 +259,7 @@ public sealed class LayerEffectCache : IDisposable
     }
 
     /// <summary>手上的代理就是現在的像素、現在的堆疊。</summary>
-    internal bool HasCurrentProxy => Proxy is { } proxy && proxy.Edits == Edits && Same(proxy.Stack, Stack);
+    public bool HasCurrentProxy => Proxy is { } proxy && proxy.Edits == Edits && Same(proxy.Stack, Stack);
 
     /// <summary>
     /// 換上剛畫好的代理。畫的途中內容又變了照樣換：舊一點總比上一張新，只收最新的話，手不停就一張都看不到。

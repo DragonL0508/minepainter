@@ -59,7 +59,8 @@ public sealed partial class Compositor
     /// <summary>預覽只有 GPU 畫面會看（合成器不畫）。畫好一張就請畫面重畫，等著它的正式運算也可以開工了。</summary>
     private int RenderNextProxy(CancellationToken token)
     {
-        if (!_onDemand || !LayerEffectRenderer.RenderProxy(_document, VisibleDocRect, _viewLevel, token)) return EffectPollMs;
+        if (!_onDemand || !LayerEffectRenderer.RenderProxy(_document, VisibleDocRect, _viewLevel, token, ReadGroupSourceLocked))
+            return EffectPollMs;
         TilesReady?.Invoke();
         WakeEffects();
         return 0;

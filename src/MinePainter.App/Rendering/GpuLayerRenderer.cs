@@ -102,29 +102,40 @@ public sealed unsafe partial class GpuLayerRenderer : IDisposable
 
     private void DrawNestedGroup(SKCanvas canvas, SceneGroup group)
     {
-        if (group.Rendered is { } rendered && group.Strokes.Count == 0)
+        if (group is { Rendered: { } rendered, Proxy: null, Strokes.Count: 0 })
         {
             DrawSurface(canvas, rendered, group.Opacity, group.BlendMode);
             return;
         }
 
-        var isolate = group.Rendered != null || !group.IsPassThrough || group.Opacity < 1f || group.BlendMode != BlendMode.Normal;
+        var isolate = group.Rendered != null || group.Proxy != null || !group.IsPassThrough || group.Opacity < 1f ||
+                      group.BlendMode != BlendMode.Normal;
         if (isolate)
         {
             using var paint = LayerPaint(group);
             canvas.SaveLayer(paint);
         }
-        if (group.Rendered is { } behind)
+        if (group.Rendered is { } behind) DrawSurface(canvas, behind);
+        else if (group.Strokes.Count == 0) DrawGroup(canvas, group); // 有筆跡的話，子層是留給筆跡底下的
+        DrawGroupPreview(canvas, group);
+        if (group.Strokes.Count > 0)
         {
-            DrawSurface(canvas, behind);
             DrawTouched(canvas, group.Strokes, SKBlendMode.DstOut);
             canvas.SaveLayer();
             DrawGroup(canvas, group);
             KeepTouched(canvas, group.Strokes);
             canvas.Restore();
         }
-        else DrawGroup(canvas, group);
         if (isolate) canvas.Restore();
+    }
+
+    /// <summary>預覽蓋得到的地方整塊換成預覽。canvas 這一層上只有這個群組。</summary>
+    private void DrawGroupPreview(SKCanvas canvas, SceneGroup group)
+    {
+        if (group.Proxy is not { } proxy) return;
+        using var clear = new SKPaint { BlendMode = SKBlendMode.Clear };
+        canvas.DrawRect(group.Window, clear);
+        DrawSurface(canvas, proxy, within: group.Window);
     }
 
     /// <summary>筆跡蓋到就算，不管多淡。</summary>
