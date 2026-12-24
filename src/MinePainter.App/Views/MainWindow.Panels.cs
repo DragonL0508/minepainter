@@ -110,7 +110,9 @@ public partial class MainWindow
             _panelSaveTimer.Tick += (_, _) => SavePanelLayout(withWindowState: false);
             _panelsPlaced = true;
             var frame = MainWorkArea();
-            Place(_toolsPanel, new PanelAnchor(false, false, Px(18), Px(96)));
+            // 從畫布上緣排起：寫死的高度趕不上上面幾列長高，曾經蓋住選項列開頭的工具名稱
+            Place(_toolsPanel, new PanelAnchor(false, false, Px(18),
+                Px((CanvasHost.TranslatePoint(default, this)?.Y ?? 120) + 8)));
             Place(_palettePanel, new PanelAnchor(false, true, Px(18), Px(470)));
             Place(_layersPanel, new PanelAnchor(true, false, Px(348), Px(96)));
             Place(_historyPanel, new PanelAnchor(true, true, Px(286), Px(380)));
