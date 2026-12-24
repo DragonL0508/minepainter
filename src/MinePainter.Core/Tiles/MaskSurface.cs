@@ -7,6 +7,13 @@ public sealed class MaskTile
 {
     public const int Size = 256;
     public readonly byte[] Alpha = new byte[Size * Size];
+
+    private static long _versionSeed;
+
+    /// <summary>內容版本：每次有人取得寫入權就換號，取自全域種子（理由同 <see cref="Tile.Version"/>）。</summary>
+    public long Version { get; private set; }
+
+    internal void BumpVersion() => Version = Interlocked.Increment(ref _versionSeed);
 }
 
 /// <summary>
@@ -32,6 +39,7 @@ public sealed class MaskSurface
             tile = new MaskTile();
             _tiles[idx] = tile;
         }
+        tile.BumpVersion();
         return tile;
     }
 

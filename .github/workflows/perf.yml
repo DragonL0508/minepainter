@@ -10,7 +10,7 @@ on:
       areas:
         description: 要量的領域（JSON 陣列）
         required: false
-        default: '["ClipboardOps","CompositorOps","EffectOps","GeometryOps","IoOps","LayerOps","PaintOps","SelectionOps","TransformOps"]'
+        default: '["ClipboardOps","CompositorOps","EffectOps","GeometryOps","IoOps","LayerOps","PaintOps","RenderOps","SelectionOps","TransformOps"]'
       base:
         description: 拿來比的 commit 或分支（空白＝只量目前分支）
         required: false
@@ -49,9 +49,13 @@ jobs:
         run: |
           foreach ($side in 'base', 'head') {
             if (-not (Test-Path $side)) { continue }
+            $env:MINEPAINTER_PERF_OUT = "$PWD/$side-$env:AREA.txt"
+            if ($env:AREA -eq 'RenderOps') { # 畫一幀的成本要真的 GPU 路徑，不在測試專案裡
+              dotnet run --project $side/tools/PerfBench -c Release -- --render
+              continue
+            }
             dotnet build $side/tests/MinePainter.Core.Tests -c Release --nologo -v q
             if ($LASTEXITCODE -ne 0) { throw "$side 編不過" }
-            $env:MINEPAINTER_PERF_OUT = "$PWD/$side-$env:AREA.txt"
             dotnet test $side/tests/MinePainter.Core.Tests -c Release --no-build --nologo --filter "FullyQualifiedName~LargeImagePerf.$env:AREA"
           }
 

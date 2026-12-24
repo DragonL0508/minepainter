@@ -21,6 +21,11 @@ if (args.Contains("--gpu"))
     GpuBench.Run();
     return;
 }
+if (args.Contains("--render"))
+{
+    RenderBench.Run();
+    return;
+}
 Console.WriteLine("Median of 5 samples after 2 warmups. Rendering backend: CPU raster (not GPU timing).");
 const int size = 1024;
 var mask = new byte[size * size];

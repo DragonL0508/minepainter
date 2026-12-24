@@ -1,0 +1,172 @@
+using System.Diagnostics;
+using System.Globalization;
+using MinePainter.App.Rendering;
+using MinePainter.Core.Documents;
+using MinePainter.Core.History;
+using MinePainter.Core.Layers;
+using MinePainter.Core.Tiles;
+using MinePainter.Core.Tools;
+using SkiaSharp;
+
+/// <summary>
+/// 大圖（8000×4501）畫一幀要多久：真的 GPU 路徑、離螢幕、不開視窗。
+/// 「握鎖」＝畫面執行緒握著文件鎖的毫秒（這段時間介面執行緒碰文件就要等），「整幀」＝到 GPU 做完為止。
+/// 有設 MINEPAINTER_PERF_OUT 就照 LargeImagePerf 的格式附加進檔案，perf.yml 才能並排列出前後。
+/// GitHub 的機器沒有顯示卡，GPU 那一段是軟體模擬：只能比同一輪的前後，不能當成真機的毫秒。
+/// </summary>
+internal static class RenderBench
+{
+    private const int DocW = 8000, DocH = 4501, ViewW = 1920, ViewH = 1080, Samples = 5;
+    private const double Fit = 0.24;
+
+    private static OffscreenGpu _gpu = null!;
+    private static SKSurface _target = null!;
+
+    public static void Run()
+    {
+        using var gpu = _gpu = new OffscreenGpu();
+        Console.WriteLine($"Renderer: {gpu.Renderer}");
+        using var target = _target = SKSurface.Create(gpu.Context, true,
+            new SKImageInfo(ViewW, ViewH, SKColorType.Bgra8888, SKAlphaType.Premul)) ?? throw new InvalidOperationException();
+
+        using (var warm = PhotoSession(1024, 576))
+        using (var renderer = new GpuLayerRenderer()) Draw(warm, renderer, 1); // JIT 與著色器先編好
+
+        using (var s = PhotoSession(DocW, DocH))
+        {
+            var surface = ((RasterLayer)s.Document.ActiveLayer!).Surface;
+            void TouchAll()
+            {
+                lock (s.Document.SyncRoot)
+                    foreach (var idx in surface.Tiles.Keys.ToList()) surface.GetTileForWrite(idx);
+            }
+            void TouchOne()
+            {
+                lock (s.Document.SyncRoot) surface.GetTileForWrite(new TileIndex(9, 6));
+            }
+
+            Measure("沒有變動的一幀（符合視窗）", s, Fit, () => { });
+            Measure("整層換新後第一幀（符合視窗）", s, Fit, TouchAll);
+            Measure("只改一格後的一幀（符合視窗）", s, Fit, TouchOne);
+            Measure("整層換新後第一幀（100%）", s, 1, TouchAll);
+            Measure("放大跨過 50% 的第一幀", s, 0.51, () => { }, from: 0.49);
+            Measure("縮小跨過 50% 的第一幀", s, 0.49, () => { }, from: 0.51);
+        }
+
+        using (var s = PhotoSession(DocW, DocH))
+        {
+            // 來回塗滿半張畫布：遮罩約三百格，之後每一幀只多一小段
+            s.ActiveTool = s.Brush;
+            s.Brush.Settings.Radius = 60;
+            ToolPointerEvent At(float x, float y) => new(new SKPoint(x, y), 1f, ToolModifiers.None, 1, (float)Fit);
+            s.Brush.OnPointerDown(At(200, 200), s);
+            for (var i = 1; i <= 60; i++) s.Brush.OnPointerMove(At(i % 2 == 0 ? 200 : 7800, 200 + i * 50), s);
+            var step = 0;
+            Measure("長筆劃進行中的一幀（符合視窗）", s, Fit, () => s.Brush.OnPointerMove(At(300 + 30 * step++, 3300), s));
+            s.Brush.OnPointerUp(At(300, 3300), s);
+        }
+
+        using (var s = PhotoSession(DocW, DocH))
+        using (var photo = Photo(DocW, DocH))
+        {
+            Measure("貼上同尺寸影像後第一幀（浮動、符合視窗）", s, Fit, () =>
+            {
+                s.CancelFloating();
+                if (!s.PasteImage(SKImage.FromBitmap(photo), SKPointI.Empty)) throw new InvalidOperationException("貼不上去");
+            });
+            Measure("浮動內容停著的一幀（符合視窗）", s, Fit, () => { });
+        }
+
+        using (var s = PhotoSession(DocW, DocH))
+        {
+            for (var i = 0; i < 7; i++) LayerCommands.DuplicateNode(s.Document, s.History, s.Document.ActiveLayer!);
+            var renderer = new GpuLayerRenderer();
+            for (var i = 0; i < 2; i++) Draw(s, renderer, 0.6);
+            Write("8 層相片、沒有變動的一幀（60%）", Median(() => Draw(s, renderer, 0.6)));
+            renderer.Dispose();
+        }
+    }
+
+    /// <summary>每個樣本：畫到快取全熱 → 做改動 → 量下一幀。<paramref name="from"/>＝換倍率的項目從哪個倍率過來。</summary>
+    private static void Measure(string op, EditorSession s, double scale, Action change, double? from = null)
+    {
+        GpuLayerRenderer? renderer = null;
+        Write(op, Median(() =>
+        {
+            if (renderer == null || from != null)
+            {
+                renderer?.Dispose(); // 換倍率要量「第一次」跨過去，上一輪留下的貼圖不能算數
+                renderer = new GpuLayerRenderer();
+                Draw(s, renderer, from ?? scale);
+            }
+            Draw(s, renderer, from ?? scale);
+            change();
+            return Draw(s, renderer, scale);
+        }));
+        renderer!.Dispose();
+    }
+
+    private static (double Lock, double Frame) Draw(EditorSession s, GpuLayerRenderer renderer, double scale)
+    {
+        var canvas = _target.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        canvas.Save();
+        canvas.Scale((float)scale);
+        var visible = SKRectI.Intersect(s.Document.Bounds, new SKRectI(0, 0, (int)(ViewW / scale), (int)(ViewH / scale)));
+        var start = Stopwatch.GetTimestamp();
+        double held;
+        lock (s.Document.SyncRoot)
+        {
+            if (!renderer.TryDraw(canvas, s, visible, scale, _gpu.Context))
+                throw new InvalidOperationException("退回 CPU 路徑：" + renderer.LastError);
+            held = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        _gpu.Finish();
+        canvas.Restore();
+        return (held, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+    }
+
+    private static (double Lock, double Frame) Median(Func<(double Lock, double Frame)> sample)
+    {
+        var all = Enumerable.Range(0, Samples).Select(_ => sample()).ToList();
+        return (all.Select(x => x.Lock).Order().ElementAt(Samples / 2), all.Select(x => x.Frame).Order().ElementAt(Samples / 2));
+    }
+
+    private static void Write(string op, (double Lock, double Frame) ms)
+    {
+        var line = string.Create(CultureInfo.InvariantCulture, $"畫面 | {op} | 握鎖 {ms.Lock:0.##}、整幀 {ms.Frame:0.##}");
+        Console.WriteLine(line);
+        if (Environment.GetEnvironmentVariable("MINEPAINTER_PERF_OUT") is { Length: > 0 } path)
+            File.AppendAllText(path, line + Environment.NewLine);
+    }
+
+    private static EditorSession PhotoSession(int w, int h)
+    {
+        var doc = new Document(w, h);
+        var layer = new RasterLayer { Name = "相片" };
+        using (var photo = Photo(w, h))
+        using (var pixmap = photo.PeekPixels())
+            layer.Surface.CopyFrom(pixmap, SKPointI.Empty);
+        doc.Root.Add(layer);
+        doc.ActiveLayer = layer;
+        var s = new EditorSession(doc) { LiveElementRendering = true };
+        s.Compositor.StopRendering(); // 量的是畫面執行緒自己的成本，不讓背景合成搶鎖
+        return s;
+    }
+
+    /// <summary>漸層加雜訊：純色圖的縮小與上傳可能走捷徑，量不到真的成本。</summary>
+    private static unsafe SKBitmap Photo(int w, int h)
+    {
+        var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+        var pixels = (uint*)bitmap.GetPixels();
+        Parallel.For(0, h, y =>
+        {
+            for (var x = 0; x < w; x++)
+            {
+                var noise = unchecked((uint)(x * 374761393 + y * 668265263)) >> 27;
+                pixels[y * w + x] = 0xFF000080u | (uint)(x * 220 / w) + noise << 16 | (uint)(y * 220 / h) + noise << 8;
+            }
+        });
+        return bitmap;
+    }
+}
