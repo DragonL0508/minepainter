@@ -6,24 +6,47 @@ namespace MinePainter.Core.Tiles;
 public sealed class MaskTile
 {
     public const int Size = 256;
-    public readonly byte[] Alpha = new byte[Size * Size];
-
     private static long _versionSeed;
+
+    /// <summary>整格 255 的共用格：全選、反轉、魔術棒選到整片底色時幾百格都是它。不可寫。</summary>
+    internal static readonly MaskTile Solid = new(Enumerable.Repeat((byte)255, Size * Size).ToArray());
+
+    /// <summary>把一格包成 Skia 影像／表面時的格式。</summary>
+    internal static readonly SKImageInfo Info = new(Size, Size, SKColorType.Alpha8, SKAlphaType.Premul);
+
+    public readonly byte[] Alpha;
 
     /// <summary>內容版本：每次有人取得寫入權就換號，取自全域種子（理由同 <see cref="Tile.Version"/>）。</summary>
     public long Version { get; private set; }
 
+    public MaskTile() : this(new byte[Size * Size]) { }
+
+    private MaskTile(byte[] alpha)
+    {
+        Alpha = alpha;
+        BumpVersion();
+    }
+
     internal void BumpVersion() => Version = Interlocked.Increment(ref _versionSeed);
+
+    /// <summary>算好的一格收成最省的樣子：沒有任何覆蓋＝null（不留空格）、整格滿＝共用的 <see cref="Solid"/>。</summary>
+    internal static MaskTile? Compact(byte[] alpha)
+    {
+        if (alpha[0] is not (0 or 255) || alpha.AsSpan().IndexOfAnyExcept(alpha[0]) >= 0) return new MaskTile(alpha);
+        return alpha[0] == 0 ? null : Solid;
+    }
 }
 
 /// <summary>
 /// 稀疏 8-bit 遮罩面：筆劃覆蓋度緩衝（M2）與選取遮罩（M4）共用。
-/// 非執行緒安全 —— 與 TileSurface 相同，由 Document.SyncRoot 保護。
+/// 還在寫的（筆劃）非執行緒安全，與 TileSurface 相同，由 Document.SyncRoot 保護；
+/// 選取的遮罩一建好就 <see cref="Freeze"/>，之後任何執行緒不取鎖就能讀、格子也能在多份選取之間共用。
 /// </summary>
 public sealed class MaskSurface
 {
     private readonly Dictionary<TileIndex, MaskTile> _tiles = new();
     private SKRectI _bounds = SKRectI.Empty;
+    private bool _frozen;
 
     public int TileCount => _tiles.Count;
 
@@ -32,8 +55,16 @@ public sealed class MaskSurface
 
     public MaskTile? GetForRead(TileIndex idx) => _tiles.GetValueOrDefault(idx);
 
+    /// <summary>直接放進一格（可以是別面遮罩的格，共用不複製）。</summary>
+    internal void Set(TileIndex idx, MaskTile tile)
+    {
+        ThrowIfFrozen();
+        _tiles[idx] = tile;
+    }
+
     public MaskTile GetForWrite(TileIndex idx)
     {
+        ThrowIfFrozen();
         if (!_tiles.TryGetValue(idx, out var tile))
         {
             tile = new MaskTile();
@@ -78,6 +109,7 @@ public sealed class MaskSurface
         foreach (var idx in TileIndex.CoveringRect(rect))
         {
             if (!_tiles.TryGetValue(idx, out var tile)) return false;
+            if (tile == MaskTile.Solid) continue;
             var tileRect = idx.ToPixelRect();
             var part = SKRectI.Intersect(tileRect, rect);
             for (var y = part.Top; y < part.Bottom; y++)
@@ -161,11 +193,12 @@ public sealed class MaskSurface
 
     /// <summary>
     /// 丟掉覆蓋度全為 0 的格。
-    /// 減法／交集後必須做這件事，否則會留下「有 tile 但全空」的遮罩：
+    /// 縮放、裁切後必須做這件事，否則會留下「有 tile 但全空」的遮罩：
     /// IsEmpty 會誤判為 false，工具就會以為有選取卻什麼都畫不出來。
     /// </summary>
     public void RemoveEmptyTiles()
     {
+        ThrowIfFrozen();
         List<TileIndex>? empty = null;
         foreach (var (idx, tile) in _tiles)
         {
@@ -184,23 +217,32 @@ public sealed class MaskSurface
         if (_tiles.Count == 0) _bounds = SKRectI.Empty;
     }
 
-    /// <summary>直接寫入 tile 後補記 bounds（FromPath/Combine 等不經 StampMax 的路徑用）。</summary>
+    /// <summary>直接寫入 tile 後補記 bounds（幾何變換、讀檔等不經 StampMax 的路徑用）。</summary>
     public void ExtendBounds(SKRectI rect)
     {
+        ThrowIfFrozen();
         if (rect.Width <= 0 || rect.Height <= 0) return;
         _bounds = _bounds.IsEmpty ? rect : SKRectI.Union(_bounds, rect);
     }
 
     /// <summary>
-    /// 直接指定 bounds（可以縮小）。
-    /// 用於「柵格化後才知道真正覆蓋範圍」的情況 —— 先前只能靠 ExtendBounds 放大，
-    /// 於是 Bounds 會比實際覆蓋大個一兩像素，放大檢視時框就對不齊。
+    /// 寫完了：記下實際覆蓋的範圍（柵格化後才知道，比累計寫入過的範圍小；直接用後者，放大檢視時框會對不齊），
+    /// 從此不准再寫 —— 會改到別人正在讀、或跟別份選取共用的格。
     /// </summary>
-    public void SetBounds(SKRectI rect) =>
-        _bounds = rect.Width <= 0 || rect.Height <= 0 ? SKRectI.Empty : rect;
+    internal void Freeze(SKRectI bounds)
+    {
+        _bounds = bounds;
+        _frozen = true;
+    }
+
+    private void ThrowIfFrozen()
+    {
+        if (_frozen) throw new InvalidOperationException("選取的遮罩建好之後不能再改。");
+    }
 
     public void Clear()
     {
+        ThrowIfFrozen();
         _tiles.Clear();
         _bounds = SKRectI.Empty;
     }

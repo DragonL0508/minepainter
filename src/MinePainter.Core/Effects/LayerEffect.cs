@@ -39,7 +39,7 @@ public sealed record LayerEffect(Guid Id, IEffect Effect, bool Enabled = true, M
     {
         if (selection is not { IsEmpty: false } || CoversCanvas(selection, canvas))
             return Create(effect, null, color);
-        return Create(effect, selection.Clone().Mask, color) with { MaskAnchor = layer.EffectOffset };
+        return Create(effect, selection.Mask, color) with { MaskAnchor = layer.EffectOffset };
     }
 
     private static bool CoversCanvas(Selections.SelectionMask selection, SKRectI canvas)

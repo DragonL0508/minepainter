@@ -5,6 +5,7 @@ using MinePainter.Core.Layers;
 using MinePainter.Core.Selections;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
+using MinePainter.Core.Vectors;
 using SkiaSharp;
 using Xunit;
 
@@ -81,6 +82,27 @@ public class MaskPainterTests
         entry.Dispose();
     }
 
+    /// <summary>整張倒滿不必把 144 MB 各填一份；之後畫到哪一格，才輪到那一格分家。</summary>
+    [Fact]
+    public void 蓋滿的格共用同一個tile_再畫只動到那一格()
+    {
+        using var layer = new RasterLayer();
+        MaskPainter.Paint(layer, null, new SKRectI(0, 0, 1024, 512), SKColors.Red, SKBlendMode.SrcOver);
+        var shared = layer.Surface.GetTileForRead(new TileIndex(0, 0))!;
+        Assert.Equal(8, layer.Surface.TileCount);
+        Assert.All(layer.Surface.Tiles.Values, tile => Assert.Same(shared, tile));
+
+        MaskPainter.Paint(layer, null, new SKRectI(10, 10, 20, 20), SKColors.Blue, SKBlendMode.SrcOver);
+        SKColor At(int x, int y)
+        {
+            using var pixels = layer.Surface.GetTileForRead(TileIndex.FromPixel(x, y))!.AsPixmap();
+            return pixels.GetPixelColor(x & 255, y & 255);
+        }
+        Assert.Equal(SKColors.Blue, At(15, 15));
+        Assert.Equal(SKColors.Red, At(5, 5));
+        Assert.Equal(SKColors.Red, At(256 + 15, 15));
+    }
+
     [Fact]
     public void 整張塗滿與清空_不留空格_復原回到原樣()
     {
@@ -117,5 +139,81 @@ public class MaskPainterTests
         using var image = OutputRender.Render(doc);
         using var pixels = image.PeekPixels();
         Assert.True(pixels.GetPixelColor(125, selection.Bounds.Top - 1).Alpha > 0, "反鋸齒邊被 Bounds 切掉了");
+    }
+
+    private static void DragShape(EditorSession session, SKPoint from, SKPoint to)
+    {
+        session.Shape.OnPointerDown(new ToolPointerEvent(from, 1f), session);
+        session.Shape.OnPointerMove(new ToolPointerEvent(to, 1f), session);
+        session.Shape.OnPointerUp(new ToolPointerEvent(to, 1f), session);
+    }
+
+    /// <summary>
+    /// 形狀與鋼筆以前拿選取的輪廓來裁：輪廓只分「有選到／沒選到」，羽化過的選取裡畫出來就是硬邊。
+    /// 不透明的內容蓋滿整個選取時，圖層上留下的不透明度要剛好等於選取的覆蓋度。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public unsafe void 柔邊選取裡畫形狀與鋼筆路徑_濃淡照覆蓋度(bool pen)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(900, 600, SKColors.Transparent));
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        layer.Offset = new SKPointI(-37, 21); // 圖層格線與選取的格線錯開
+        var mask = new MaskSurface();
+        for (var y = 100; y < 500; y++)
+        for (var x = 200; x < 700; x++) // 左右兩邊淡出，中間有整格滿的
+            mask.GetForWrite(TileIndex.FromPixel(x, y)).Alpha[(y & 255) * 256 + (x & 255)] = (byte)Math.Min(255, Math.Min(x - 199, 700 - x) * 4);
+        var selection = SelectionMask.FromMaskSurface(mask)!;
+        session.Selection = selection;
+        session.Foreground = SKColors.Black;
+
+        if (pen)
+        {
+            session.ActiveTool = session.Pen;
+            foreach (var p in new SKPoint[] { new(50, 50), new(850, 50), new(850, 550), new(50, 550) })
+            {
+                session.Pen.OnPointerDown(new ToolPointerEvent(p, 1f), session);
+                session.Pen.OnPointerUp(new ToolPointerEvent(p, 1f), session);
+            }
+            Assert.True(PenCommands.FillPath(session));
+        }
+        else
+        {
+            session.Shape.Kind = ShapeKind.Rectangle;
+            session.Shape.Filled = true;
+            DragShape(session, new SKPoint(50, 50), new SKPoint(850, 550));
+        }
+
+        for (var y = 0; y < 600; y++)
+        for (var x = 0; x < 900; x++)
+        {
+            int lx = x + 37, ly = y - 21;
+            var tile = layer.Surface.GetTileForRead(TileIndex.FromPixel(lx, ly));
+            var alpha = tile == null ? 0 : ((byte*)tile.Pixels)[((ly & 255) * Tile.Size + (lx & 255)) * 4 + 3];
+            Assert.True(Math.Abs(alpha - selection.CoverageAt(x, y)) <= 1, $"({x},{y}) 覆蓋 {selection.CoverageAt(x, y)}，得到 {alpha}");
+        }
+    }
+
+    [Fact]
+    public void 形狀畫在選取裡_選取外的格不複製()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(2048, 1024, SKColors.White));
+        var surface = ((RasterLayer)session.Document.ActiveLayer!).Surface;
+        using var path = new SKPath();
+        path.AddRect(new SKRect(10, 10, 200, 200));
+        session.Selection = SelectionMask.FromPath(path, session.Document.Bounds);
+        TileIndex near = new(0, 0), far = new(5, 2);
+        Tile nearTile = surface.GetTileForRead(near)!, farTile = surface.GetTileForRead(far)!;
+
+        session.Shape.Kind = ShapeKind.Ellipse;
+        session.Shape.Filled = true;
+        DragShape(session, new SKPoint(0, 0), new SKPoint(2000, 1000));
+        session.Shape.Kind = ShapeKind.Rectangle;
+        DragShape(session, new SKPoint(0, 0), new SKPoint(2000, 1000));
+
+        Assert.NotSame(nearTile, surface.GetTileForRead(near));
+        Assert.Same(farTile, surface.GetTileForRead(far));
+        Assert.True(session.Undo());
     }
 }

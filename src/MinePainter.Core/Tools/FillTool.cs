@@ -31,23 +31,18 @@ public sealed class FillTool : ITool
         if (seed.X < 0 || seed.Y < 0 || seed.X >= doc.Width || seed.Y >= doc.Height) return;
 
         // 選取存在且點在選取外 → 不動作
-        if (session.Selection != null && session.Selection.CoverageAt(seed.X, seed.Y) == 0) return;
+        var selection = session.Selection;
+        if (selection != null && selection.CoverageAt(seed.X, seed.Y) == 0) return;
+
+        var region = FloodFiller.Fill(layer, seed, session.Tolerance, doc.Bounds);
+        if (selection != null) region = SelectionMask.Combine(region, selection, SelectionCombineMode.Intersect)!;
+        var dirty = SKRectI.Intersect(region.Mask.TileExtent, doc.Bounds);
 
         TileDeltaEntry? entry;
-        SKRectI dirty;
         lock (doc.SyncRoot)
         {
-            var region = FloodFiller.Fill(layer, seed, session.Tolerance, doc.Bounds);
-            if (region.IsEmpty) return;
-
-            // 與選取交集
-            var mask = session.Selection != null
-                ? SelectionMask.Combine(region, session.Selection, SelectionCombineMode.Intersect)!
-                : region;
-
             using var before = layer.Surface.Snapshot();
-            dirty = SKRectI.Intersect(mask.Mask.TileExtent, doc.Bounds);
-            MaskPainter.Paint(layer, mask.Mask, dirty, session.Foreground, SKBlendMode.SrcOver);
+            MaskPainter.Paint(layer, region.Mask, dirty, session.Foreground, SKBlendMode.SrcOver);
 
             var affected = new SKRectI(
                 dirty.Left - layer.Offset.X, dirty.Top - layer.Offset.Y,

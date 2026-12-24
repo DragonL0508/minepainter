@@ -18,7 +18,7 @@ public sealed partial class LargeImagePerf
         Scene(ObjectSelection);
     });
 
-    /// <summary>照片上的魔術棒：選到的區域邊緣零碎，之後每個要重建輪廓的操作都跟著貴。</summary>
+    /// <summary>照片上的魔術棒：選到的區域邊緣零碎、裡面滿是小洞，之後每個動到選取的操作都要扛這份零碎。</summary>
     private void WandOnPhoto()
     {
         using var s = PhotoSession();
@@ -35,20 +35,18 @@ public sealed partial class LargeImagePerf
         CombineRect(s, "減去矩形（魔術棒選取）", ToolModifiers.Alt);
         CombineRect(s, "交集矩形（魔術棒選取）", ToolModifiers.Shift | ToolModifiers.Alt);
 
-        // 步數刻意少：每一步都是「整條輪廓重新柵格化＋重建輪廓」，量三步就看得出一步多貴
-        HandleDrag(s, "拖把手縮放魔術棒選取", P(-150, -90), steps: 3);
+        HandleDrag(s, "拖把手縮放魔術棒選取", P(-150, -90), steps: 50);
         NoteSelection(s, "拖把手縮放魔術棒選取之後");
         UndoRedo(s, "拖把手縮放魔術棒選取", restore: true);
 
-        // 留在畫布內的拖曳：輪廓只要跟著平移
         Drag(s, "移動選取範圍（魔術棒選取）", s.MoveSelection, seed, P(5000, 2700), 100);
         UndoRedo(s, "移動選取範圍（魔術棒選取）", restore: true);
 
-        // 貼出畫布邊的那一步走的是另一條路：被裁掉一塊，輪廓不能只平移，得整張遮罩重掃
+        // 有一部分在畫布外：放開後要裁掉，拖曳中就得知道畫布內還剩哪些
         s.MoveSelection.OnPointerDown(Ev(seed), s);
         Measure(s, "移動選取範圍：拖出畫布邊的一步", () => s.MoveSelection.OnPointerMove(Ev(P(7500, 2200)), s));
+        Measure(s, "移動選取範圍：拖出畫布邊後放開", () => s.MoveSelection.OnPointerUp(Ev(P(7500, 2200)), s));
         NoteSelection(s, "拖出畫布邊之後");
-        s.MoveSelection.OnPointerUp(Ev(P(7500, 2200)), s);
         s.Undo();
 
         Measure(s, "反轉選取（魔術棒選取）", () => EditCommands.InvertSelection(s));
@@ -135,20 +133,24 @@ public sealed partial class LargeImagePerf
     /// </summary>
     private void Ants(EditorSession s, string what)
     {
-        using var surface = SKSurface.Create(new SKImageInfo((int)(_w * ViewScale), (int)(_h * ViewScale)));
-        surface.Canvas.Scale(ViewScale);
-        MeasureSteps($"螞蟻線（{what}）：視埠或選取剛變的一幀", 5, _ => DrawAnts(surface.Canvas, s.Selection!));
-        MeasureSteps($"螞蟻線（{what}）：之後的每一幀", 5, _ => DrawAnts(surface.Canvas, s.Selection!));
-    }
+        var view = new SKImageInfo((int)(_w * ViewScale), (int)(_h * ViewScale), SKColorType.Alpha8, SKAlphaType.Premul);
+        using var surface = SKSurface.Create(view.WithColorType(SKColorType.Bgra8888));
+        using var edge = new SKBitmap(view);
 
-    private void DrawAnts(SKCanvas canvas, SelectionMask selection)
-    {
-        var screenPx = 1 / ViewScale;
-        using var white = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.White, IsAntialias = true };
-        using var dash = SKPathEffect.CreateDash([6 * screenPx, 6 * screenPx], 0);
-        using var black = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.Black, IsAntialias = true, PathEffect = dash };
-        canvas.DrawPath(selection.OutlinePath, white);
-        canvas.DrawPath(selection.OutlinePath, black);
+        void Draw()
+        {
+            using var pixmap = edge.PeekPixels();
+            using var image = SKImage.FromPixels(pixmap);
+            surface.Canvas.DrawImage(image, 0, 0);
+        }
+
+        MeasureSteps($"螞蟻線（{what}）：視埠或選取剛變的一幀", 5, _ =>
+        {
+            SelectionRaster.Edges(s.Selection!, SKMatrix.CreateScale(ViewScale, ViewScale), view.Rect, 1, null,
+                edge.GetPixels(), IntPtr.Zero);
+            Draw();
+        });
+        MeasureSteps($"螞蟻線（{what}）：之後的每一幀", 5, _ => Draw());
     }
 
     /// <summary>

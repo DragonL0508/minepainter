@@ -87,6 +87,9 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
         }
     }
 
+    // 螞蟻線的影像留到選取或視埠變了才重算（render thread 專用）
+    private static readonly SelectionOverlay Selection = new();
+
     public bool HitTest(Point p) => Bounds.Contains(p);
 
     public bool Equals(ICustomDrawOperation? other) => false;
@@ -479,48 +482,14 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     private void DrawSelectionAndPreview(SKCanvas canvas)
     {
         var screenPx = (float)(1.0 / _viewport.Scale); // 螢幕 1px 對應的 doc 長度
-        var dash = 6f * screenPx;
+        var dash = SelectionOverlay.Dash * screenPx;
         var phase = Environment.TickCount % 1000 / 1000f * dash * 2;
+        var view = SKRect.Create((float)(-_viewport.OffsetX / _viewport.Scale), (float)(-_viewport.OffsetY / _viewport.Scale),
+            (float)(Bounds.Width / _viewport.Scale), (float)(Bounds.Height / _viewport.Scale));
 
         // 螞蟻線圈的是「實際選到的像素」（套索／魔術棒的不規則形狀照著走），
         // 藍框與把手圈的是「可以拖的東西」—— 兩者各答一個問題，不是同一條線。
-        // 浮動中時用變換過的輪廓，選取框跟著內容一起走。
-        using var floatingOutline = _session.Floating?.GetTransformedOutline();
-        var outline = floatingOutline ?? _session.Selection?.OutlinePath;
-        if (outline != null)
-        {
-            // 選取類工具下把選取區填淡藍，讓「正在動框」和「正在動像素」一眼可辨（借鏡 Pinta）
-            if (_highlightSelection && floatingOutline == null)
-            {
-                using var fill = new SKPaint
-                {
-                    Style = SKPaintStyle.Fill,
-                    Color = new SKColor(0xB3, 0xCC, 0xE6, 0x33),
-                    IsAntialias = true,
-                };
-                canvas.DrawPath(outline, fill);
-            }
-
-            using var white = new SKPaint
-            {
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = screenPx,
-                Color = SKColors.White,
-                IsAntialias = true,
-            };
-            canvas.DrawPath(outline, white);
-
-            using var dashEffect = SKPathEffect.CreateDash([dash, dash], phase);
-            using var black = new SKPaint
-            {
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = screenPx,
-                Color = SKColors.Black,
-                PathEffect = dashEffect,
-                IsAntialias = true,
-            };
-            canvas.DrawPath(outline, black);
-        }
+        Selection.Draw(canvas, _session, view, screenPx, phase, _highlightSelection);
 
         // 彎曲模式（扭曲）的把手框：3×3 貝茲網格線＋16 個控制點（角＝方塊、切線把手＝圓、內點＝小方塊）
         if (_session.SelectionHandlesWarp is { } warp)
@@ -674,8 +643,8 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
             var docSize = _session.Document;
             canvas.Save();
             canvas.ClipRect(SKRect.Create(0, 0, docSize.Width, docSize.Height));
-            if (_session.Selection?.OutlinePath is { } clip) canvas.ClipPath(clip, antialias: true);
-            element.Render(canvas);
+            if (_session.Selection is { IsEmpty: false } mask) SelectionOverlay.DrawInside(canvas, mask, view, element.Render);
+            else element.Render(canvas);
             canvas.Restore();
         }
         else if (preview is { Points.Count: > 1 })

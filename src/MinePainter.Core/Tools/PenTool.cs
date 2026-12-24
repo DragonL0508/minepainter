@@ -351,7 +351,10 @@ public static class PenCommands
         return true;
     }
 
-    /// <summary>把繪製動作烙進作用中圖層（doc 座標），記單一步 undo（同形狀工具）。</summary>
+    /// <summary>
+    /// 把繪製動作烙進作用中圖層（doc 座標），記單一步 undo（同形狀工具）。
+    /// <paramref name="draw"/> 會在好幾條執行緒上同時跑：用到的 SKPath 要先讀過 Bounds（外框是第一次讀才算的）。
+    /// </summary>
     private static bool Rasterize(EditorSession session, string label, SKRect docBoundsF, Action<SKCanvas> draw)
     {
         var doc = session.Document;
@@ -377,26 +380,14 @@ public static class PenCommands
         }
 
         TileDeltaEntry? entry;
-        var selectionClip = session.Selection?.OutlinePath;
         lock (doc.SyncRoot)
         {
             using var before = layer.Surface.Snapshot();
-            var layerRect = new SKRectI(
-                docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
-                docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
+            var selection = session.Selection is { IsEmpty: false } selected ? selected.Mask : null;
+            Tiles.MaskPainter.Draw(layer, selection, docRect, doc.Bounds, draw);
 
-            foreach (var idx in Tiles.TileIndex.CoveringRect(layerRect))
-            {
-                var tile = layer.Surface.GetTileForWrite(idx);
-                using var surface = SKSurface.Create(Tiles.Tile.Info, tile.Pixels, Tiles.Tile.RowBytes);
-                var canvas = surface.Canvas;
-                var tileRect = idx.ToPixelRect();
-                canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
-                canvas.ClipRect(SKRect.Create(doc.Bounds.Left, doc.Bounds.Top, doc.Bounds.Width, doc.Bounds.Height));
-                if (selectionClip != null) canvas.ClipPath(selectionClip, antialias: true);
-                draw(canvas);
-                canvas.Flush();
-            }
+            var layerRect = docRect;
+            layerRect.Offset(-layer.Offset.X, -layer.Offset.Y);
             entry = TileDeltaEntry.Capture(label, layer, before, layerRect);
         }
 

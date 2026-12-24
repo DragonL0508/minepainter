@@ -5,6 +5,7 @@ using MinePainter.Core.Adjustments;
 using MinePainter.Core.Compositing;
 using MinePainter.Core.IO;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Selections;
 using MinePainter.Core.Tools;
 using SkiaSharp;
 
@@ -107,7 +108,49 @@ internal static class GpuBench
             if (max > 3) throw new InvalidOperationException("GPU pixels exceed the reference scene's rounding budget");
         }
         ValidateLod(gpu);
+        ValidateSelection(gpu);
         MeasureLargeViewport(gpu);
+    }
+
+    /// <summary>
+    /// 螞蟻線（8-bit 影像＋條紋 shader）與形狀預覽的裁切（SrcIn 圖層）在 GPU 上走的是另一套程式。
+    /// 畫得對不對由 SelectionOverlayTests 在 CPU 畫布上照定義驗過，這裡只要兩邊畫出來一樣。
+    /// </summary>
+    private static void ValidateSelection(OffscreenGpu gpu)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(900, 700, SKColors.White));
+        session.Compositor.StopRendering();
+        using var oval = new SKPath();
+        oval.AddOval(new SKRect(100.3f, 80.6f, 700.2f, 560.9f));
+        SelectionCommands.SetSelection(session, SelectionMask.FromPath(oval, session.Document.Bounds), "選取");
+        var info = new SKImageInfo(400, 300, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var target = SKSurface.Create(gpu.Context, true, info) ?? throw new InvalidOperationException();
+        using var raster = SKSurface.Create(info);
+        using var shape = new SKPaint { Color = new SKColor(220, 90, 30, 180) };
+        foreach (var (scale, x, y) in new[]
+                 { (0.3f, 40.4f, 30.7f), (1f, -80f, -60.5f), (1.7f, -300.2f, -250.9f), (8f, -800f, -2000f) })
+        {
+            byte[] Draw(SKSurface surface)
+            {
+                var canvas = surface.Canvas;
+                canvas.Clear(SKColors.Gray);
+                canvas.Save();
+                canvas.Translate(x, y);
+                canvas.Scale(scale);
+                var view = SKRect.Create(-x / scale, -y / scale, info.Width / scale, info.Height / scale);
+                SelectionOverlay.DrawInside(canvas, session.Selection!, view, c => c.DrawRect(session.Document.Bounds, shape));
+                // 相位別停在半個像素上：那是兩格條紋的交界，兩邊各自進位會差一格
+                new SelectionOverlay().Draw(canvas, session, view, 1 / scale, 3.3f / scale, highlight: true);
+                canvas.Restore();
+                if (surface == target) gpu.Finish();
+                using var image = surface.Snapshot();
+                using var bitmap = SKBitmap.FromImage(image);
+                return bitmap.Bytes;
+            }
+            var max = Draw(target).Zip(Draw(raster), (a, b) => Math.Abs(a - b)).Max();
+            Console.WriteLine($"Selection overlay at {scale}x: max channel error {max}");
+            if (max > 4) throw new InvalidOperationException("GPU selection overlay differs from CPU pixels");
+        }
     }
 
     private static void ValidateLod(OffscreenGpu gpu)

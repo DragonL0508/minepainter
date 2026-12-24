@@ -73,7 +73,6 @@ public sealed class FloatingSelection : IDisposable
     public string CommitLabel =>
         IsCopy ? "複製選取內容" : IsPasted ? "貼上" : IsWholeContent ? "縮放圖層內容" : "移動選取內容";
 
-    private readonly SKPath? _sourceOutline;
     private bool _disposed;
     private bool _pixelsDetached;
 
@@ -87,10 +86,12 @@ public sealed class FloatingSelection : IDisposable
         TargetRect = new SKRect(sourceBounds.Left, sourceBounds.Top, sourceBounds.Right, sourceBounds.Bottom);
         BeforeSnapshot = before;
         SourceSelection = sourceSelection;
-        _sourceOutline = sourceSelection.OutlinePath is { } p ? new SKPath(p) : null;
     }
 
-    /// <summary>SourceBounds → TargetRect 的變換（選取框與像素共用同一個矩陣）。</summary>
+    /// <summary>
+    /// SourceBounds → TargetRect 的變換，選取框與像素共用。拖曳期間螞蟻線就是 <see cref="SourceSelection"/> 套上它，
+    /// 遮罩不重算 —— 多次縮放才不會越來越糊，也不吃效能。
+    /// </summary>
     public SKMatrix TransformMatrix
     {
         get
@@ -102,18 +103,6 @@ public sealed class FloatingSelection : IDisposable
                 TargetRect.Left - SourceBounds.Left * sx,
                 TargetRect.Top - SourceBounds.Top * sy);
         }
-    }
-
-    /// <summary>
-    /// 目前位置的選取輪廓（螞蟻線用）。
-    /// 拖曳期間只變換路徑、不重新柵格化 —— 多次縮放才不會越來越糊，也不吃效能。
-    /// </summary>
-    public SKPath? GetTransformedOutline()
-    {
-        if (_sourceOutline == null) return null;
-        var result = new SKPath();
-        _sourceOutline.Transform(TransformMatrix, result);
-        return result;
     }
 
     /// <summary>
@@ -203,14 +192,6 @@ public sealed class FloatingSelection : IDisposable
 
     private bool _hiResDetached;
 
-    /// <summary>
-    /// 把浮動內容以目前 TargetRect 畫到 canvas。須在 SyncRoot 內呼叫。
-    ///
-    /// <paramref name="preview"/>＝畫面預覽（會一直重畫）：縮放取樣降一級換速度，
-    /// 落地時再用高品質重取樣一次 —— 實測 256×256 一格的重取樣成本
-    /// High+AA 約 1.5ms、Low 約 0.15ms，純平移（None）約 0.02ms。
-    /// 純平移時兩者都用 None：沒有縮放就沒有重取樣的必要，還能避免子像素糊化。
-    /// </summary>
     /// <summary>目前尺寸與像素本身的尺寸不同（要重取樣）。續接時像素是原始那份，所以比的是像素而非 SourceBounds。</summary>
     public bool IsScaled
     {
@@ -221,6 +202,14 @@ public sealed class FloatingSelection : IDisposable
         }
     }
 
+    /// <summary>
+    /// 把浮動內容以目前 TargetRect 畫到 canvas。須在 SyncRoot 內呼叫。
+    ///
+    /// <paramref name="preview"/>＝畫面預覽（會一直重畫）：縮放取樣降一級換速度，
+    /// 落地時再用高品質重取樣一次 —— 實測 256×256 一格的重取樣成本
+    /// High+AA 約 1.5ms、Low 約 0.15ms，純平移（None）約 0.02ms。
+    /// 純平移時兩者都用 None：沒有縮放就沒有重取樣的必要，還能避免子像素糊化。
+    /// </summary>
     public void DrawInto(SKCanvas canvas, bool preview = false)
     {
         var rect = TargetRect; // 只讀一次：render thread 也會走這裡，UI thread 可能同時在改
@@ -358,6 +347,5 @@ public sealed class FloatingSelection : IDisposable
         if (!_pixelsDetached) Pixels.Dispose();
         if (!_hiResDetached) HiResPixels?.Dispose();
         BeforeSnapshot.Dispose();
-        _sourceOutline?.Dispose();
     }
 }

@@ -257,7 +257,8 @@ public sealed class ShapeTool : ITool
         lock (doc.SyncRoot)
         {
             using var before = layer.Surface.Snapshot();
-            Rasterize(layer, shape, session.Selection?.OutlinePath, doc.Bounds);
+            var selection = session.Selection is { IsEmpty: false } selected ? selected.Mask : null;
+            Tiles.MaskPainter.Draw(layer, selection, dirtyDoc, doc.Bounds, shape.Render);
 
             var affected = new SKRectI(
                 dirtyDoc.Left - layer.Offset.X, dirtyDoc.Top - layer.Offset.Y,
@@ -322,29 +323,6 @@ public sealed class ShapeTool : ITool
             if (strokeWidth <= 0f) return MathF.Round(v);
             var odd = ((int)MathF.Round(strokeWidth) & 1) == 1;
             return odd ? MathF.Floor(v) + 0.5f : MathF.Round(v);
-        }
-    }
-
-    private static void Rasterize(RasterLayer layer, ShapeElement shape, SKPath? selectionClip, SKRectI docBounds)
-    {
-        var docRect = SKRectI.Intersect(shape.Bounds, docBounds);
-        if (docRect.Width <= 0 || docRect.Height <= 0) return;
-        var layerRect = new SKRectI(
-            docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
-            docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
-
-        foreach (var idx in Tiles.TileIndex.CoveringRect(layerRect))
-        {
-            var tile = layer.Surface.GetTileForWrite(idx);
-            using var surface = SKSurface.Create(Tiles.Tile.Info, tile.Pixels, Tiles.Tile.RowBytes);
-            var canvas = surface.Canvas;
-            var tileRect = idx.ToPixelRect();
-            // canvas → doc 座標
-            canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
-            canvas.ClipRect(SKRect.Create(docBounds.Left, docBounds.Top, docBounds.Width, docBounds.Height));
-            if (selectionClip != null) canvas.ClipPath(selectionClip, antialias: true);
-            shape.Render(canvas);
-            canvas.Flush();
         }
     }
 }

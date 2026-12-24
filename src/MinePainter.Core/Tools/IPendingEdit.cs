@@ -11,7 +11,7 @@ namespace MinePainter.Core.Tools;
 /// <see cref="EditorSession.RegisterPendingEdit"/> 註冊，
 /// 之後所有入口都會自動涵蓋到（唯一的落地點是 <see cref="EditorSession.CommitPendingEdits"/>）。
 ///
-/// 目前的實作：浮動選取內容（Core）、畫布內文字編輯（App）。
+/// 目前的實作：浮動選取內容、變形框、拖曳中的選取範圍（Core）、畫布內文字編輯（App）。
 /// </summary>
 public interface IPendingEdit
 {

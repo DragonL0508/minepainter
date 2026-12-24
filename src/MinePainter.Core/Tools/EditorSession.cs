@@ -37,6 +37,7 @@ public sealed partial class EditorSession : IDisposable
         set
         {
             _selection = value;
+            _selectionPreview = null; // 先換選取再收預覽：render thread 才不會閃一幀手勢開始前的樣子
             RefreshSelectionHandles();
         }
     }
@@ -517,8 +518,12 @@ public sealed partial class EditorSession : IDisposable
                 CommitFloating();
             }
             _activeTool = value;
-            // 手勢旗標不跨工具（拖到一半被切走時放開事件收不到，框會永遠藏著）
-            if (changed) _selectionGestureActive = false;
+            // 手勢不跨工具（拖到一半被切走時放開事件收不到，框會永遠藏著、選取會永遠停在預覽）
+            if (changed)
+            {
+                _selectionGestureActive = false;
+                CommitSelectionPreview();
+            }
             // 節點的錨點只在節點工具下顯示
             if (ReferenceEquals(value, Node)) Node.Sync(this); else NodeEdit = null;
             // 「收掉的框」跨工具維持收著：使用者已經明示不要那個框了，
@@ -552,6 +557,7 @@ public sealed partial class EditorSession : IDisposable
         History = new HistoryManager(document);
         RegisterPendingEdit(new FloatingPendingEdit(this));
         RegisterPendingEdit(new TransformPendingEdit(this));
+        RegisterPendingEdit(new SelectionPreviewEdit(this));
         History.Changed += _floatingEditor.ReleaseStaleResumes; // 續接點只在「落地那步仍是最後一步」時有效
         Document.ActiveLayerChanged += OnActiveLayerChanged;
 

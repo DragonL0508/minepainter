@@ -162,13 +162,11 @@ public class FloatingSelectionTests
         session.Move.OnPointerDown(new ToolPointerEvent(new SKPoint(150, 150), 1f), session);
         session.Move.OnPointerMove(new ToolPointerEvent(new SKPoint(350, 250), 1f), session);
 
-        // 拖曳期間：輪廓已經在新位置（不重新柵格化，只變換路徑）
-        using (var outline = session.Floating!.GetTransformedOutline())
-        {
-            Assert.NotNull(outline);
-            Assert.Equal(300, outline!.Bounds.Left, 2);
-            Assert.Equal(200, outline.Bounds.Top, 2);
-        }
+        // 拖曳期間：螞蟻線已經在新位置（遮罩不重算，只套變換）
+        var floating = session.Floating!;
+        var ants = floating.TransformMatrix.MapRect(floating.SourceSelection.Bounds);
+        Assert.Equal(300, ants.Left, 2);
+        Assert.Equal(200, ants.Top, 2);
 
         session.Move.OnPointerUp(new ToolPointerEvent(new SKPoint(350, 250), 1f), session);
         session.CommitFloating();

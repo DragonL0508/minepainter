@@ -99,6 +99,8 @@ internal static class RenderBench
         }
     }
 
+    private static readonly SelectionOverlay Overlay = new();
+
     /// <summary>只畫螞蟻線（不含底下的圖層），畫布往右推 <paramref name="shift"/> 個像素。它不取文件鎖。</summary>
     private static (double Lock, double Frame) Ants(EditorSession s, int shift)
     {
@@ -109,14 +111,8 @@ internal static class RenderBench
         canvas.Translate(shift, 0);
         canvas.Scale((float)Fit);
         var start = Stopwatch.GetTimestamp();
-        const float screenPx = 1 / (float)Fit;
-        using (var white = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.White, IsAntialias = true })
-        using (var dash = SKPathEffect.CreateDash([6 * screenPx, 6 * screenPx], 0))
-        using (var black = new SKPaint { Style = SKPaintStyle.Stroke, StrokeWidth = screenPx, Color = SKColors.Black, IsAntialias = true, PathEffect = dash })
-        {
-            canvas.DrawPath(s.Selection!.OutlinePath, white);
-            canvas.DrawPath(s.Selection!.OutlinePath, black);
-        }
+        var view = SKRect.Create((float)(-shift / Fit), 0, (float)(ViewW / Fit), (float)(ViewH / Fit));
+        Overlay.Draw(canvas, s, view, 1 / (float)Fit, 0, highlight: false);
         _gpu.Finish();
         canvas.Restore();
         return (0, Stopwatch.GetElapsedTime(start).TotalMilliseconds);

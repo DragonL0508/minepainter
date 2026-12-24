@@ -77,7 +77,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 ### 文件與像素的鐵律
 
 1. **所有像素讀寫都在 `Document.SyncRoot` 內。** 合成器在背景執行緒讀，工具在 UI 執行緒寫；連 `Snapshot()` 也要在鎖內。長時間的運算（推論、重取樣）在鎖外做，只在讀出／寫回時短暫持鎖。鎖內要分給多核心只能用 `Compositing/CompositeWorkers`，**不要用 `Parallel.For`**：它等的是 ThreadPool，池子裡剛好有人在等同一把鎖，整個行程就卡死。
-   沿遮罩往圖層寫像素（筆劃落地、油漆桶、填色、清除、提起挖洞）只有 `Tiles/MaskPainter` 一條路；整格同色、複製圖層、undo 快照都是**共用 tile**（誰先寫誰才複製）。守門：`MaskPainterTests`、`TileSurfaceTests`。
+   沿遮罩往圖層寫像素（筆劃落地、油漆桶、填色、清除、提起挖洞、選取裡畫形狀與鋼筆路徑）只有 `Tiles/MaskPainter` 一條路；整格同色、複製圖層、undo 快照都是**共用 tile**（誰先寫誰才複製）。守門：`MaskPainterTests`、`TileSurfaceTests`。
 2. **一個使用者動作＝一步 undo。** 每個改文件的指令都 `History.Push` 一個 `IHistoryEntry`；多個子步驟用 `CompositeHistoryEntry` 綁成一步。像素變更用 `TileDeltaEntry.Capture`（只存動到的格）；互為反操作的（翻轉、旋轉）不存像素。undo 之後畫面上「什麼都沒變」的空步驟是 bug。
 3. **UI 走 `EditorSession.Undo/Redo`**，不直接碰 `HistoryManager`（它是 internal）。session 會先落地浮動內容與變形。
    **變形手勢從頭到尾不動圖層。** 畫面端照層序拿 `TransformSession.Overlay` 頂替那一層；放開後在背景重取樣（`EndGesture(defer)`），算好才一次換進去，覆疊頂到效果也算好為止。變形還開著時要讀那一層像素的程式先 `FinishStamp()`。只有退回合成器的文件（有 3D LUT 調整）才照舊先把像素拿掉。算不出來（放大到記憶體不夠）時變形要留在使用者手上並講一聲：成功了才能放掉 session。整張圖的重取樣（蓋章、浮動內容落地、開檔重建）只有 `Tiles/TileStamp` 一條路，它等的是 ThreadPool，**不可以握著 `SyncRoot` 呼叫**。守門：`DeferredStampTests`、`TileStampTests`、`RotationDisplayTests`。
@@ -102,6 +102,8 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 18. **選取類工具選的是畫面上看到的樣子。** 魔術棒、物件選取讀 `DisplaySurface`（效果堆疊算好的那份，先 `RenderLayerNow`），不是基底像素；會寫回基底像素的工具（油漆桶）才讀基底。守門：`RenderedSelectionTests`。
 19. **undo 步驟握著的東西，別的路徑不能先釋放。** 圖層、原始高清來源都可能被某一步握著等 undo／redo 放回來：`RasterLayer.SetPixelSource`／`ValidPixelSource` 只換不釋放（沒人握著的交給 GC）；會釋放圖層的 `ActionHistoryEntry` 用 `onDispose(undone)` 分辨兩種丟法 —— 「新增」類只在已復原（redo 被清掉）時釋放，「刪除」類只在未復原（太舊被淘汰）時釋放，不能只看 `layer.Document == null`。Undo／Redo 做成功才移出堆疊，`CompositeHistoryEntry` 中途失敗會退回已做的子步驟。握著整片表面的步驟要回報 `memoryCost`。守門：`UndoOwnershipTests`。
 20. **寫使用者的檔案一律 `IO/AtomicFile.Write`**（寫到同資料夾暫存檔，成功才蓋過去）；直接 `File.Create` 會先清空舊檔，寫到一半失敗專案就沒了。守門：`AtomicFileTests`。
+21. **選取（`SelectionMask`）建好就不再改。** 要改就算一份新的（寫它的遮罩會丟例外）：沒變的格在新舊兩份、復原紀錄、效果遮罩之間共用，而且任何執行緒不取鎖就在讀。搬選取、拉把手的途中只發布 `EditorSession.SelectionPreview`（手勢開始那份＋矩陣），放開才一次變形到位、記一步 undo —— 每一步都重算的話，相片上的魔術棒選取一步要 0.4 秒。守門：`SelectionMaskTests`、`SelectionGestureTests`、`FloodFillReferenceTests`。
+    **選取在畫面上的樣子（螞蟻線、淡藍底、形狀預覽的裁切）只走 `Rendering/SelectionOverlay`**：以螢幕解析度算成一張影像，視埠或選取變了才重算。不要把選取描成路徑，零碎的選取有幾十萬個轉角，留在畫面上每一幀光重描就要 60 ms 以上。守門：`SelectionRasterTests`、`SelectionOverlayTests`、`PerfBench --gpu`。
 12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。
 
 ### UI 一致性

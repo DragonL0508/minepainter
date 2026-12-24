@@ -32,7 +32,6 @@ public sealed class HandleDragController
     private int _corner;
     private SKRect _startRect;
     private SelectionMask? _startSelection;
-    private SKRect? _lastSelectionTarget; // 上一次算過的目標矩形（吸附到像素後常常連續好幾次都一樣）
     private float _transformPad; // 變形框顯示用的效果外擴量（TargetRect 本身不含）
     // 按下點與把手真正位置的差：把手有命中容差，開始變形時框也可能換一個（內容框 → 續接框），
     // 直接把角設到指標位置，內容會在第一步「跳一下」（2026-09-17 使用者回報）。整趟拖曳都扣掉它。
@@ -199,8 +198,7 @@ public sealed class HandleDragController
         if (session.Selection is { IsEmpty: false } selection)
         {
             kind = TargetKind.Selection;
-            var b = selection.Bounds;
-            return new SKRect(b.Left, b.Top, b.Right, b.Bottom);
+            return session.SelectionPreview?.Frame ?? selection.Bounds;
         }
 
         // 移動工具、什麼都沒被框住：框住的是「整個圖層（或群組）內容」（可超出畫布 ——
@@ -436,7 +434,6 @@ public sealed class HandleDragController
             _startRect = rect;
             SetGrab(p, rect, corner);
             _startSelection = selection;
-            _lastSelectionTarget = null;
             return true;
         }
 
@@ -497,16 +494,9 @@ public sealed class HandleDragController
             }
 
             case TargetKind.Selection when _startSelection != null:
-            {
-                var target = SelectionMask.SnapToPixels(
-                    MoveTool.ResizeRect(_startRect, _corner, Ungrab(p), keepAspect));
-                if (target == _lastSelectionTarget) break; // 同樣的輸入＝同樣的遮罩
-                _lastSelectionTarget = target;
-                var resized = _startSelection.TransformedTo(target, session.Document.Bounds);
-                if (resized != null)
-                    session.Selection = resized; // 拖曳期間即時更新（不進 history）；把手框自動跟上
+                session.PreviewSelection(_startSelection, SelectionMask.SnapToPixels(
+                    MoveTool.ResizeRect(_startRect, _corner, Ungrab(p), keepAspect)), "調整選取範圍");
                 break;
-            }
 
             case TargetKind.Transform when session.Transform is { } transform && _startWarp != null:
             {
@@ -566,7 +556,6 @@ public sealed class HandleDragController
     public void End(EditorSession session)
     {
         var kind = _kind;
-        var startSelection = _startSelection;
         _kind = TargetKind.None;
         _startSelection = null;
         _startQuad = null;
@@ -587,17 +576,9 @@ public sealed class HandleDragController
                 }
                 break;
 
-            case TargetKind.Selection when startSelection != null:
-            {
-                var final = session.Selection;
-                if (ReferenceEquals(final, startSelection)) break;
-
-                // 值已即時套用，這裡只補上 history entry
-                session.History.Push(new ActionHistoryEntry("調整選取範圍", SKRectI.Empty,
-                    undo: _ => session.Selection = startSelection,
-                    redo: _ => session.Selection = final));
+            case TargetKind.Selection:
+                session.CommitSelectionPreview();
                 break;
-            }
 
             case TargetKind.Transform when session.Transform is { } transform:
                 // 手勢結束補一次 High 品質蓋章（覆疊殘影等合成器追上才收）；

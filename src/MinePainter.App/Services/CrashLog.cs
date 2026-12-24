@@ -48,7 +48,7 @@ public static class CrashLog
         };
     }
 
-    private static void Write(string source, Exception? ex)
+    internal static void Write(string source, Exception? ex)
     {
         if (ex == null) return;
         try

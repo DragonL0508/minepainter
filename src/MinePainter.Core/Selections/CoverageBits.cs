@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -8,17 +9,15 @@ namespace MinePainter.Core.Selections;
 
 /// <summary>
 /// 選取遮罩的 1 bit／像素版（覆蓋度 ≥ 128 為 1）。建好之後不可變，任何執行緒都能讀。
-/// 緊外接矩形與輪廓都從這裡來：以前靠 <see cref="SKRegion"/>，它建區域要「高度 × 橫條數」的工作區，
-/// 超過 int32 就回傳空區域、不丟例外 —— 8000×4096 以上的全選會變成「有遮罩、沒有範圍」（2026-12-24）。
+/// 緊外接矩形與螞蟻線（<see cref="SelectionRaster"/>）都從這裡來：以前靠 <see cref="SKRegion"/>，
+/// 它建區域要「高度 × 橫條數」的工作區，超過 int32 就回傳空區域、不丟例外 ——
+/// 8000×4096 以上的全選會變成「有遮罩、沒有範圍」（2026-12-24）。
 /// </summary>
 internal sealed class CoverageBits
 {
     private const int WordsPerTile = MaskTile.Size / 64;
 
-    /// <summary>超過這個格數才平行：小選取排工作的成本比算的還高。</summary>
-    private const int ParallelTileThreshold = 32;
-
-    public static readonly CoverageBits Empty = new(0, 0, 2, 2, new ulong[4], SKRectI.Empty);
+    public static readonly CoverageBits Empty = new(0, 0, 2, 2, new ulong[4]);
 
     /// <summary>每列第 0 個 word 的 bit 0 對應的 doc x（最左格再往左 64：整個 word 是全 0 的護欄）。</summary>
     public readonly int OriginX;
@@ -37,42 +36,39 @@ internal sealed class CoverageBits
     /// <summary>有 bit 的緊外接矩形（doc 座標）；全空＝Empty。</summary>
     public readonly SKRectI Bounds;
 
-    private CoverageBits(int originX, int originY, int stride, int rows, ulong[] words, SKRectI bounds)
+    private CoverageBits(int originX, int originY, int stride, int rows, ulong[] words)
     {
         OriginX = originX;
         OriginY = originY;
         Stride = stride;
         Rows = rows;
         Words = words;
-        Bounds = bounds;
+        Bounds = BoundsIn(new SKRectI(originX, originY, originX + stride * 64, originY + rows));
     }
 
     public static CoverageBits FromMask(MaskSurface mask)
     {
         if (mask.TileCount == 0) return Empty;
 
-        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
-        foreach (var idx in mask.Tiles.Keys)
-        {
-            minX = Math.Min(minX, idx.X);
-            maxX = Math.Max(maxX, idx.X);
-            minY = Math.Min(minY, idx.Y);
-            maxY = Math.Max(maxY, idx.Y);
-        }
-
-        var originX = minX * MaskTile.Size - 64;
-        var originY = minY * MaskTile.Size - 1;
-        var stride = (maxX - minX + 1) * WordsPerTile + 2;
-        var rows = (maxY - minY + 1) * MaskTile.Size + 2;
+        var extent = mask.TileExtent;
+        var stride = extent.Width / 64 + 2;
+        var rows = extent.Height + 2;
         var words = new ulong[checked(stride * rows)];
 
-        // 每格寫的 word 互不重疊，可以直接平行
-        void Pack(KeyValuePair<TileIndex, MaskTile> entry)
+        var cells = mask.Tiles.ToArray();
+        CompositeWorkers.Run(cells.Length, i => // 每格寫的 word 互不重疊
         {
-            ref var alpha = ref MemoryMarshal.GetArrayDataReference(entry.Value.Alpha);
-            var at = ((entry.Key.Y - minY) * MaskTile.Size + 1) * stride + (entry.Key.X - minX) * WordsPerTile + 1;
+            var (idx, tile) = cells[i];
+            var cell = idx.ToPixelRect();
+            var at = (cell.Top - extent.Top + 1) * stride + (cell.Left - extent.Left) / 64 + 1;
+            ref var alpha = ref MemoryMarshal.GetArrayDataReference(tile.Alpha);
             for (var y = 0; y < MaskTile.Size; y++, at += stride)
             {
+                if (tile == MaskTile.Solid)
+                {
+                    words.AsSpan(at, WordsPerTile).Fill(~0UL);
+                    continue;
+                }
                 for (var k = 0; k < WordsPerTile; k++)
                 {
                     // ≥ 128 就是位元組的最高位元，一次取 32 個像素
@@ -82,33 +78,68 @@ internal sealed class CoverageBits
                     words[at + k] = low | ((ulong)high << 32);
                 }
             }
-        }
+        });
 
-        if (mask.TileCount >= ParallelTileThreshold) Parallel.ForEach(mask.Tiles, Pack);
-        else foreach (var entry in mask.Tiles) Pack(entry);
-
-        return new CoverageBits(originX, originY, stride, rows, words, TightBounds(words, stride, rows, originX, originY));
+        return new CoverageBits(extent.Left - 64, extent.Top - 1, stride, rows, words);
     }
 
-    private static SKRectI TightBounds(ulong[] words, int stride, int rows, int originX, int originY)
+    /// <summary>一個 word 裡 [from, to) 的 bit；超出 0..64 的部分夾掉。</summary>
+    public static ulong Range(int from, int to)
     {
-        var first = words.AsSpan().IndexOfAnyExcept(0UL);
-        if (first < 0) return SKRectI.Empty;
-        var top = first / stride;
-        var bottom = words.AsSpan().LastIndexOfAnyExcept(0UL) / stride;
+        from = Math.Max(from, 0);
+        to = Math.Min(to, 64);
+        return from >= to ? 0 : ~0UL >> (64 - (to - from)) << from;
+    }
 
-        var columns = new ulong[stride];
-        for (var y = top; y <= bottom; y++)
+    /// <summary>最低的 8 個 bit 攤成 8 個位元組：1 變 255、0 變 0。</summary>
+    public static ulong ToBytes(ulong bits)
+    {
+        // 每個 bit 各自挑到一個位元組裡，再把非零的位元組變成 255
+        var picked = ((bits & 0xFF) * 0x0101010101010101UL) & 0x8040201008040201UL;
+        return (((picked + 0x7F7F7F7F7F7F7F7FUL) & 0x8080808080808080UL) >> 7) * 255;
+    }
+
+    /// <summary>只看 <paramref name="area"/>（doc 座標）裡面的 bit 時的緊外接矩形；一個都沒有＝Empty。</summary>
+    public SKRectI BoundsIn(SKRectI area)
+    {
+        var left = Math.Max(area.Left - OriginX, 0);
+        var right = Math.Min(area.Right - OriginX, Stride * 64);
+        var top = Math.Max(area.Top - OriginY, 0);
+        var bottom = Math.Min(area.Bottom - OriginY, Rows);
+        if (left >= right || top >= bottom) return SKRectI.Empty;
+
+        // 左右兩端的 word 可能只有一部分在範圍內
+        var firstWord = left >> 6;
+        var keep = new ulong[((right - 1) >> 6) - firstWord + 1];
+        Array.Fill(keep, ~0UL);
+        keep[0] &= ~0UL << (left & 63);
+        keep[^1] &= ~0UL >> (63 - ((right - 1) & 63));
+
+        var columns = new ulong[keep.Length];
+        int firstRow = -1, lastRow = -1;
+        for (var y = top; y < bottom; y++)
         {
-            var row = words.AsSpan(y * stride, stride);
-            for (var i = 0; i < row.Length; i++) columns[i] |= row[i];
+            var row = Words.AsSpan(y * Stride + firstWord, keep.Length);
+            var any = 0UL;
+            for (var i = 0; i < row.Length; i++)
+            {
+                var word = row[i] & keep[i];
+                columns[i] |= word;
+                any |= word;
+            }
+            if (any == 0) continue;
+            if (firstRow < 0) firstRow = y;
+            lastRow = y;
         }
+        if (firstRow < 0) return SKRectI.Empty;
+
         var l = columns.AsSpan().IndexOfAnyExcept(0UL);
         var r = columns.AsSpan().LastIndexOfAnyExcept(0UL);
+        var originX = OriginX + firstWord * 64;
         return new SKRectI(
             originX + l * 64 + BitOperations.TrailingZeroCount(columns[l]),
-            originY + top,
+            OriginY + firstRow,
             originX + r * 64 + 64 - BitOperations.LeadingZeroCount(columns[r]),
-            originY + bottom + 1);
+            OriginY + lastRow + 1);
     }
 }

@@ -63,6 +63,7 @@ public static class SelectionCommands
 
 /// <summary>
 /// 移動選取範圍（paint.net 的 Move Selection）：拖曳只搬選取框，像素不動；Shift 鎖水平／垂直。
+/// 拖曳中只換預覽（<see cref="EditorSession.SelectionPreview"/>），放開才真的搬遮罩。
 /// 拉大小不在這裡 —— 選取框上的把手本來就由 <see cref="HandleDragController"/> 處理（選取類工具共用）。
 /// </summary>
 public sealed class MoveSelectionTool : ITool
@@ -71,7 +72,6 @@ public sealed class MoveSelectionTool : ITool
 
     private SelectionMask? _start;
     private SKPoint _anchor;
-    private SKPointI _last;
 
     public void OnPointerDown(ToolPointerEvent e, EditorSession session)
     {
@@ -82,40 +82,27 @@ public sealed class MoveSelectionTool : ITool
         }
         _start = selection;
         _anchor = e.DocPosition;
-        _last = SKPointI.Empty;
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session)
     {
         if (_start == null) return;
-        var dx = (int)MathF.Round(e.DocPosition.X - _anchor.X);
-        var dy = (int)MathF.Round(e.DocPosition.Y - _anchor.Y);
+        var dx = MathF.Round(e.DocPosition.X - _anchor.X);
+        var dy = MathF.Round(e.DocPosition.Y - _anchor.Y);
         if (e.Modifiers.HasFlag(ToolModifiers.Shift))
         {
             if (Math.Abs(dx) >= Math.Abs(dy)) dy = 0; else dx = 0;
         }
-        var delta = new SKPointI(dx, dy);
-        if (delta == _last) return; // 同一格像素內的抖動
-        _last = delta;
-
-        // 每一步都從起點那份換算，不累積：中途拖出畫布被裁掉的部分，拖回來還在。
-        // 覆蓋度逐像素平移（SelectionMask.Translated），抗鋸齒邊與半透明的選取不會變硬。
-        var moved = delta == SKPointI.Empty ? _start : _start.Translated(dx, dy, session.Document.Bounds);
-        if (moved is { IsEmpty: false }) session.Selection = moved; // 整個拖出畫布＝沒東西可選，停在上一步
+        // 每一步都從起點那份換算，不累積：中途拖出畫布被裁掉的部分，拖回來還在
+        SKRect target = _start.Bounds;
+        target.Offset(dx, dy);
+        session.PreviewSelection(_start, target, Name);
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)
     {
-        var start = _start;
         _start = null;
-        if (start == null) return;
-        var final = session.Selection;
-        if (ReferenceEquals(final, start)) return;
-
-        // 值已即時套用，這裡只補上 history entry
-        session.History.Push(new ActionHistoryEntry("移動選取範圍", SKRectI.Empty,
-            undo: _ => session.Selection = start,
-            redo: _ => session.Selection = final));
+        session.CommitSelectionPreview();
     }
 }
 
@@ -365,13 +352,8 @@ public sealed class MagicWandTool : ITool
         // 選的是畫面上看到的樣子（含效果堆疊的變形／去色…），不是基底像素
         if (layer.HasActiveEffects) Effects.LayerEffectRenderer.RenderLayerNow(session.Document, layer);
 
-        SelectionMask incoming;
-        lock (session.Document.SyncRoot)
-        {
-            incoming = FloodFiller.Fill(layer,
-                new SKPointI((int)e.DocPosition.X, (int)e.DocPosition.Y),
-                session.Tolerance, session.Document.Bounds, rendered: true);
-        }
+        var incoming = FloodFiller.Fill(layer, new SKPointI((int)e.DocPosition.X, (int)e.DocPosition.Y),
+            session.Tolerance, session.Document.Bounds, rendered: true);
         if (incoming.IsEmpty) return;
 
         var combined = SelectionMask.Combine(session.Selection, incoming, SelectionCommands.ModeFrom(e.Modifiers));

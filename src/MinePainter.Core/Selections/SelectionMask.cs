@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -12,46 +15,30 @@ public enum SelectionCombineMode
 }
 
 /// <summary>
-/// 選取區：8-bit 覆蓋度遮罩（唯一權威）+ 顯示用輪廓路徑。
+/// 選取區：8-bit 覆蓋度遮罩。建好就不再改，任何執行緒不取鎖都能讀；沒變的格子在新舊兩份選取之間共用。
 /// 無選取（session.Selection == null）= 全選語意。
-/// 遮罩在 Document.SyncRoot 內讀寫；OutlinePath 發布後不得再變更
-/// （render thread 可能正在讀；淘汰的路徑交給 GC 回收，勿手動 Dispose）。
 ///
-/// **不變量：OutlinePath 一律沿像素邊界，且 OutlinePath.Bounds == Bounds。**
-/// 螞蟻線畫的是 OutlinePath、把手框用的是 Bounds，兩者只要有半個像素的差，
-/// 放大檢視時就會看到兩個對不齊的框。所以兩者都從柵格化後的遮罩取（<see cref="CoverageBits"/>），
+/// **不變量：Bounds 是覆蓋度 ≥ 128 的緊外接矩形，沿像素邊界。**
+/// 把手框用的是 Bounds、螞蟻線（<see cref="SelectionRaster"/>）畫的是 ≥ 128 的邊，兩者只要有半個像素的差，
+/// 放大檢視時就會看到兩個對不齊的框。所以兩者都看同一份位元圖（<see cref="CoverageBits"/>），
 /// 不保留原始的幾何路徑（那可能帶小數座標）。
 /// </summary>
 public sealed class SelectionMask
 {
-    private readonly object _outlineGate = new();
-    private CoverageBits _bits = CoverageBits.Empty;
-    private SKPath? _outline;
-    private volatile bool _outlineBuilt;
+    public SelectionMask() : this(new MaskSurface()) { }
 
-    public MaskSurface Mask { get; } = new();
-
-    /// <summary>
-    /// 顯示螞蟻線用的輪廓（doc 座標，沿像素邊界），發布後 immutable；沒有任何 ≥128 的覆蓋回 null。
-    /// 第一次有人要才描：油漆桶、加減選的中間結果都用不到，而零碎的選取有幾十萬個轉角。
-    /// 任何執行緒都能讀（render thread 也會）。
-    /// </summary>
-    public SKPath? OutlinePath
+    /// <summary>接手這面遮罩：之後誰都不能再寫它。</summary>
+    private SelectionMask(MaskSurface mask)
     {
-        get
-        {
-            if (_outlineBuilt) return _outline;
-            lock (_outlineGate)
-            {
-                if (!_outlineBuilt)
-                {
-                    _outline = OutlineTracer.Trace(_bits);
-                    _outlineBuilt = true;
-                }
-            }
-            return _outline;
-        }
+        Bits = CoverageBits.FromMask(mask);
+        mask.Freeze(Bits.Bounds);
+        Mask = mask;
     }
+
+    public MaskSurface Mask { get; }
+
+    /// <summary>覆蓋度 ≥ 128 的位元圖。</summary>
+    internal CoverageBits Bits { get; }
 
     public SKRectI Bounds => Mask.Bounds;
     public bool IsEmpty => Mask.TileCount == 0;
@@ -80,70 +67,71 @@ public sealed class SelectionMask
     }
 
     /// <summary>
+    /// 逐格算出一份新的選取，格與格平行。<paramref name="build"/> 回 null＝這格沒有任何覆蓋；
+    /// 可以直接回別份選取的格（共用），但不准取 Document.SyncRoot —— 呼叫端可能正握著它。
+    /// </summary>
+    internal static SelectionMask Build(SKRectI area, Func<TileIndex, MaskTile?> build)
+    {
+        var cells = TileIndex.CoveringRect(area).ToArray();
+        var tiles = new MaskTile?[cells.Length];
+        CompositeWorkers.Run(cells.Length, i => tiles[i] = build(cells[i]));
+
+        var mask = new MaskSurface();
+        for (var i = 0; i < cells.Length; i++)
+            if (tiles[i] is { } tile) mask.Set(cells[i], tile);
+        return new SelectionMask(mask);
+    }
+
+    /// <summary>
     /// 以幾何路徑建立遮罩（抗鋸齒邊 = 軟選取邊界）。
     /// 路徑會先裁切到 <paramref name="docBounds"/> —— 通常是畫布範圍；
     /// 貼上比畫布大的影像時傳畫布∪貼上矩形（浮動期間的選取允許超出畫布，落地才裁回）。
     /// </summary>
     public static SelectionMask FromPath(SKPath path, SKRectI docBounds)
     {
-        var mask = new SelectionMask();
-        using var clipped = ClipToBounds(path, docBounds);
+        // SKPath 的外框是第一次讀才算的，這裡先讀過，下面才能多執行緒畫同一條
+        var exact = path.Bounds;
         // 左上取下界、右下取上界 —— 舊版四個邊都用 Ceiling，左上會整整偏一格
-        var rect = SKRectI.Intersect(PixelBounds(clipped.Bounds), docBounds);
-        if (rect.Width <= 0 || rect.Height <= 0) return mask; // 完全在畫布外 = 沒有選取
-        path = clipped;
+        var pixels = PixelBounds(exact);
+        var rect = SKRectI.Intersect(pixels, docBounds);
+        if (rect.Width <= 0 || rect.Height <= 0) return new SelectionMask(); // 完全在畫布外 = 沒有選取
 
-        var info = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-        using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true, Style = SKPaintStyle.Fill };
+        // 全選、矩形選取：邊剛好在像素邊界上，直接填值
+        return path.IsRect && exact == pixels
+            ? Build(rect, idx => FillRect(idx, rect))
+            : Build(rect, idx => Rasterize(idx, path, docBounds));
+    }
 
-        foreach (var idx in TileIndex.CoveringRect(rect))
+    private static MaskTile? FillRect(TileIndex idx, SKRectI rect)
+    {
+        var cell = idx.ToPixelRect();
+        var part = SKRectI.Intersect(cell, rect);
+        if (part == cell) return MaskTile.Solid;
+
+        var alpha = new byte[MaskTile.Size * MaskTile.Size];
+        for (var y = part.Top; y < part.Bottom; y++)
+            alpha.AsSpan((y - cell.Top) * MaskTile.Size + (part.Left - cell.Left), part.Width).Fill(255);
+        return MaskTile.Compact(alpha);
+    }
+
+    private static unsafe MaskTile? Rasterize(TileIndex idx, SKPath path, SKRectI clip)
+    {
+        var alpha = new byte[MaskTile.Size * MaskTile.Size];
+        var cell = idx.ToPixelRect();
+        fixed (byte* pixels = alpha)
         {
-            var tile = mask.Mask.GetForWrite(idx);
-            var tileRect = idx.ToPixelRect();
-            unsafe
-            {
-                fixed (byte* ptr = tile.Alpha)
-                {
-                    using var surface = SKSurface.Create(info, (IntPtr)ptr, MaskTile.Size);
-                    var canvas = surface.Canvas;
-                    canvas.Clear(SKColors.Transparent);
-                    canvas.Translate(-tileRect.Left, -tileRect.Top);
-                    // 夾到文件範圍
-                    canvas.ClipRect(SKRect.Create(docBounds.Left, docBounds.Top, docBounds.Width, docBounds.Height));
-                    canvas.DrawPath(path, paint);
-                    canvas.Flush();
-                }
-            }
+            using var surface = SKSurface.Create(MaskTile.Info, (IntPtr)pixels, MaskTile.Size);
+            using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true };
+            var canvas = surface.Canvas;
+            canvas.Translate(-cell.Left, -cell.Top);
+            canvas.ClipRect(clip);
+            canvas.DrawPath(path, paint);
+            canvas.Flush();
         }
-
-        mask.Seal();
-        return mask;
+        return MaskTile.Compact(alpha);
     }
 
-    /// <summary>把路徑裁切到畫布矩形；回傳新路徑（呼叫者接手擁有權）。</summary>
-    private static SKPath ClipToBounds(SKPath path, SKRectI docBounds)
-    {
-        var bounds = SKRectI.Ceiling(path.Bounds);
-        if (docBounds.Contains(bounds)) return new SKPath(path); // 本來就在畫布內
-
-        using var clip = new SKPath();
-        clip.AddRect(SKRect.Create(docBounds.Left, docBounds.Top, docBounds.Width, docBounds.Height));
-        return path.Op(clip, SKPathOp.Intersect) ?? new SKPath(path);
-    }
-
-    /// <summary>
-    /// 遮罩寫完之後呼叫一次：把 Bounds 收緊成實際覆蓋（≥128）的外接矩形，輪廓等有人要再描。
-    /// 這是維持「螞蟻線與把手框對齊」不變量的地方 —— 兩者都源自同一份位元圖。呼叫之後不得再改遮罩。
-    /// </summary>
-    internal void Seal()
-    {
-        _bits = CoverageBits.FromMask(Mask);
-        _outline = null;
-        _outlineBuilt = false;
-        Mask.SetBounds(_bits.Bounds);
-    }
-
-    /// <summary>與另一個遮罩合併（other 會被讀取，不被修改）。</summary>
+    /// <summary>與另一個遮罩合併（兩邊都只讀）。</summary>
     public static SelectionMask? Combine(SelectionMask? current, SelectionMask incoming, SelectionCombineMode mode)
     {
         if (mode == SelectionCombineMode.Replace || current == null || current.IsEmpty)
@@ -155,161 +143,128 @@ public sealed class SelectionMask
                     : incoming);
         }
 
-        var result = current.Clone();
+        var (a, b) = (current.Mask, incoming.Mask);
+        var area = a.TileExtent;
+        if (mode == SelectionCombineMode.Add) area = SKRectI.Union(area, b.TileExtent);
+        return Build(area, idx => CombineCell(a.GetForRead(idx), b.GetForRead(idx), mode));
+    }
+
+    /// <summary>一格的加、減、交集。沒動到的格直接共用原本那份。</summary>
+    private static MaskTile? CombineCell(MaskTile? a, MaskTile? b, SelectionCombineMode mode)
+    {
         switch (mode)
         {
             case SelectionCombineMode.Add:
-                foreach (var (idx, src) in incoming.Mask.Tiles)
-                {
-                    var dst = result.Mask.GetForWrite(idx);
-                    for (var i = 0; i < dst.Alpha.Length; i++)
-                        if (src.Alpha[i] > dst.Alpha[i]) dst.Alpha[i] = src.Alpha[i];
-                }
+                if (a == null || b == MaskTile.Solid) return b;
+                if (b == null || a == MaskTile.Solid) return a;
                 break;
-
             case SelectionCombineMode.Subtract:
-                foreach (var (idx, src) in incoming.Mask.Tiles)
-                {
-                    var dst = result.Mask.GetForRead(idx);
-                    if (dst == null) continue;
-                    for (var i = 0; i < dst.Alpha.Length; i++)
-                        dst.Alpha[i] = (byte)(dst.Alpha[i] * (255 - src.Alpha[i]) / 255);
-                }
+                if (a == null || b == MaskTile.Solid) return null;
+                if (b == null) return a;
                 break;
-
-            case SelectionCombineMode.Intersect:
-                foreach (var (idx, dst) in result.Mask.Tiles)
-                {
-                    var src = incoming.Mask.GetForRead(idx);
-                    if (src == null)
-                    {
-                        Array.Clear(dst.Alpha);
-                        continue;
-                    }
-                    for (var i = 0; i < dst.Alpha.Length; i++)
-                        if (src.Alpha[i] < dst.Alpha[i]) dst.Alpha[i] = src.Alpha[i];
-                }
+            default:
+                if (a == null || b == null) return null;
+                if (a == MaskTile.Solid) return b;
+                if (b == MaskTile.Solid) return a;
                 break;
         }
 
-        // 減法／交集可能把整格清空 —— 丟掉空格，IsEmpty 才會正確
-        result.Mask.RemoveEmptyTiles();
-        result.Seal();
-        return result;
+        var result = new byte[MaskTile.Size * MaskTile.Size];
+        ref var left = ref MemoryMarshal.GetArrayDataReference(a.Alpha);
+        ref var right = ref MemoryMarshal.GetArrayDataReference(b.Alpha);
+        ref var to = ref MemoryMarshal.GetArrayDataReference(result);
+        for (nuint i = 0; i < (nuint)result.Length; i += (nuint)Vector256<byte>.Count)
+        {
+            var x = Vector256.LoadUnsafe(ref left, i);
+            var y = Vector256.LoadUnsafe(ref right, i);
+            var combined = mode switch
+            {
+                SelectionCombineMode.Add => Vector256.Max(x, y),
+                SelectionCombineMode.Subtract => MultiplyBy255th(x, ~y),
+                _ => Vector256.Min(x, y),
+            };
+            combined.StoreUnsafe(ref to, i);
+        }
+        return MaskTile.Compact(result);
+    }
+
+    /// <summary>逐位元組 x·y／255（無條件捨去，與整數除法逐一相同）。</summary>
+    private static Vector256<byte> MultiplyBy255th(Vector256<byte> x, Vector256<byte> y)
+    {
+        var (xLow, xHigh) = Vector256.Widen(x);
+        var (yLow, yHigh) = Vector256.Widen(y);
+        return Vector256.Narrow(Over255(xLow * yLow), Over255(xHigh * yHigh));
+
+        static Vector256<ushort> Over255(Vector256<ushort> p) =>
+            Vector256.ShiftRightLogical(p + Vector256.Create((ushort)1) + Vector256.ShiftRightLogical(p, 8), 8);
     }
 
     /// <summary>
-    /// 把選取範圍縮放/平移到新的矩形（拖把手用）。
-    /// 以輪廓路徑做變換後重新柵格化，所以矩形、套索、魔術棒的選取都適用。
+    /// 把選取範圍縮放/平移到新的矩形（拖把手用）。從覆蓋度重取樣，羽化過的選取縮放後仍然是柔邊。
     /// </summary>
     public SelectionMask? TransformedTo(SKRect targetRect, SKRectI docBounds)
     {
         var src = Bounds;
         if (src.Width <= 0 || src.Height <= 0) return null;
         if (targetRect.Width < 1 || targetRect.Height < 1) return null;
-        if (OutlinePath is not { } outline) return null;
 
-        // 大小沒變、位移是整數＝純平移：覆蓋度逐像素搬，不要重新柵格化（那會把柔邊變成鋸齒）
+        // 大小沒變、位移是整數＝純平移：覆蓋度逐像素搬，不要重取樣
         var dx = targetRect.Left - src.Left;
         var dy = targetRect.Top - src.Top;
         if (targetRect.Width == src.Width && targetRect.Height == src.Height &&
             dx == MathF.Round(dx) && dy == MathF.Round(dy))
             return Translated((int)dx, (int)dy, docBounds);
 
-        var matrix = SKMatrix.CreateScaleTranslation(
-            targetRect.Width / src.Width,
-            targetRect.Height / src.Height,
-            targetRect.Left - src.Left * (targetRect.Width / src.Width),
-            targetRect.Top - src.Top * (targetRect.Height / src.Height));
-
-        using var transformed = new SKPath();
-        outline.Transform(matrix, transformed);
-        return FromPath(transformed, docBounds);
+        return MaskResampler.Scale(Mask, src, targetRect, docBounds);
     }
 
     /// <summary>
-    /// 整數位移後的版本：覆蓋度逐像素搬過去，抗鋸齒邊與半透明的選取原樣保留
-    /// （從輪廓重新柵格化的話只剩 0／255）。超出 <paramref name="docBounds"/> 的部分裁掉。
+    /// 整數位移後的版本：覆蓋度逐像素搬過去，抗鋸齒邊與半透明的選取原樣保留。
+    /// 超出 <paramref name="docBounds"/> 的部分裁掉。
     /// </summary>
     public SelectionMask Translated(int dx, int dy, SKRectI docBounds)
     {
-        var result = new SelectionMask();
-        foreach (var (idx, tile) in Mask.Tiles)
+        var area = Mask.TileExtent;
+        area.Offset(dx, dy);
+        return Build(SKRectI.Intersect(area, docBounds), idx =>
         {
-            var src = idx.ToPixelRect();
-            var visible = SKRectI.Intersect(
-                new SKRectI(src.Left + dx, src.Top + dy, src.Right + dx, src.Bottom + dy), docBounds);
-            if (visible.Width <= 0 || visible.Height <= 0) continue;
-
-            foreach (var dstIdx in TileIndex.CoveringRect(visible))
+            var cell = idx.ToPixelRect();
+            var visible = SKRectI.Intersect(cell, docBounds);
+            var from = visible;
+            from.Offset(-dx, -dy);
+            if (visible == cell)
             {
-                var dstRect = dstIdx.ToPixelRect();
-                var inter = SKRectI.Intersect(dstRect, visible);
-                if (inter.Width <= 0 || inter.Height <= 0) continue;
-                var dst = result.Mask.GetForWrite(dstIdx);
-                for (var y = inter.Top; y < inter.Bottom; y++)
+                // 整格搬整格就共用，不複製
+                if (((dx | dy) & (MaskTile.Size - 1)) == 0) return Mask.GetForRead(TileIndex.FromPixel(from.Left, from.Top));
+                if (Mask.IsSolid(from)) return MaskTile.Solid;
+            }
+
+            byte[]? alpha = null;
+            foreach (var (srcIdx, tile) in Mask.TilesIn(from))
+            {
+                alpha ??= new byte[MaskTile.Size * MaskTile.Size];
+                var src = srcIdx.ToPixelRect();
+                var part = SKRectI.Intersect(src, from);
+                for (var y = part.Top; y < part.Bottom; y++)
                 {
-                    tile.Alpha.AsSpan((y - dy - src.Top) * MaskTile.Size + (inter.Left - dx - src.Left), inter.Width)
-                        .CopyTo(dst.Alpha.AsSpan((y - dstRect.Top) * MaskTile.Size + (inter.Left - dstRect.Left), inter.Width));
+                    tile.Alpha.AsSpan((y - src.Top) * MaskTile.Size + (part.Left - src.Left), part.Width)
+                        .CopyTo(alpha.AsSpan((y + dy - cell.Top) * MaskTile.Size + (part.Left + dx - cell.Left)));
                 }
             }
-        }
-        result.Mask.RemoveEmptyTiles();
-        result.Seal();
-
-        // 沒被裁到、輪廓又已經描過：跟著平移就好（拖曳中每一步都會走到這裡）
-        var bounds = Bounds;
-        if (_outlineBuilt && _outline is { } outline && docBounds.Contains(
-                new SKRectI(bounds.Left + dx, bounds.Top + dy, bounds.Right + dx, bounds.Bottom + dy)))
-        {
-            var shifted = new SKPath();
-            outline.Transform(SKMatrix.CreateTranslation(dx, dy), shifted);
-            result._outline = shifted;
-            result._outlineBuilt = true;
-        }
-        return result;
+            return alpha == null ? null : MaskTile.Compact(alpha);
+        });
     }
 
     /// <summary>
     /// 回傳裁切到 <paramref name="docBounds"/> 內的版本；已在範圍內就回傳自身。
     /// 唯一會產生超出畫布之遮罩的是「貼上比畫布大的影像」，落地時走這裡裁回。
     /// </summary>
-    public SelectionMask ClippedTo(SKRectI docBounds)
-    {
-        if (IsEmpty || docBounds.Contains(Bounds) || OutlinePath is not { } outline) return this;
-        return FromPath(outline, docBounds);
-    }
+    public SelectionMask ClippedTo(SKRectI docBounds) =>
+        IsEmpty || docBounds.Contains(Bounds) ? this : Translated(0, 0, docBounds);
 
-    /// <summary>從既有的遮罩面建立選取（幾何變換後用），範圍與輪廓由遮罩決定。</summary>
-    public static SelectionMask? FromMaskSurface(MaskSurface mask)
-    {
-        if (mask.TileCount == 0) return null;
-        var result = new SelectionMask();
-        foreach (var (idx, tile) in mask.Tiles)
-        {
-            var dst = result.Mask.GetForWrite(idx);
-            tile.Alpha.CopyTo(dst.Alpha, 0);
-        }
-        result.Seal();
-        return result;
-    }
-
-    public SelectionMask Clone()
-    {
-        var clone = new SelectionMask();
-        foreach (var (idx, tile) in Mask.Tiles)
-        {
-            var dst = clone.Mask.GetForWrite(idx);
-            tile.Alpha.CopyTo(dst.Alpha, 0);
-        }
-        // 位元圖與描好的輪廓都不可變，直接共用；複本若要再改遮罩，改完會重新 Seal
-        clone.Mask.SetBounds(Bounds);
-        clone._bits = _bits;
-        lock (_outlineGate)
-        {
-            clone._outline = _outline;
-            clone._outlineBuilt = _outlineBuilt;
-        }
-        return clone;
-    }
+    /// <summary>
+    /// 接手一面寫好的遮罩變成選取（幾何變換後用），範圍由遮罩決定。交出來之後就不能再寫它。
+    /// </summary>
+    public static SelectionMask? FromMaskSurface(MaskSurface mask) =>
+        mask.TileCount == 0 ? null : new SelectionMask(mask);
 }

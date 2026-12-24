@@ -12,31 +12,32 @@ namespace MinePainter.Core.Tests;
 /// <summary>
 /// 選取框的像素對齊。
 ///
-/// 螞蟻線畫的是 OutlinePath、把手框用的是 Bounds；兩者只要差半個像素，
-/// 放大檢視時就會看到兩個對不齊的框。所以不變量是
-/// 「OutlinePath 沿像素邊界，且 OutlinePath.Bounds == Bounds」。
+/// 螞蟻線畫的是覆蓋度 ≥ 128 的像素的邊、把手框用的是 Bounds；兩者只要差半個像素，
+/// 放大檢視時就會看到兩個對不齊的框。所以不變量是「Bounds 就是 ≥ 128 的緊外接矩形」。
+/// 螞蟻線那一半守在 <see cref="SelectionRasterTests"/>。
 /// </summary>
 public class SelectionPixelAlignmentTests
 {
     private static EditorSession NewSession() =>
         new(ImageCodec.CreateBlankDocument(512, 512, SKColors.White));
 
-    private static void AssertOutlineMatchesBounds(SelectionMask mask)
+    private static void AssertBoundsHugCoverage(SelectionMask mask)
     {
-        Assert.NotNull(mask.OutlinePath);
-        var outline = mask.OutlinePath!.Bounds;
-        var bounds = mask.Bounds;
-
-        Assert.Equal(bounds.Left, outline.Left, 3);
-        Assert.Equal(bounds.Top, outline.Top, 3);
-        Assert.Equal(bounds.Right, outline.Right, 3);
-        Assert.Equal(bounds.Bottom, outline.Bottom, 3);
-
-        // 而且落在整數像素上
-        Assert.Equal(MathF.Round(outline.Left), outline.Left, 3);
-        Assert.Equal(MathF.Round(outline.Top), outline.Top, 3);
-        Assert.Equal(MathF.Round(outline.Right), outline.Right, 3);
-        Assert.Equal(MathF.Round(outline.Bottom), outline.Bottom, 3);
+        int left = int.MaxValue, top = int.MaxValue, right = int.MinValue, bottom = int.MinValue;
+        foreach (var (idx, tile) in mask.Mask.Tiles)
+        {
+            var cell = idx.ToPixelRect();
+            for (var i = 0; i < tile.Alpha.Length; i++)
+            {
+                if (tile.Alpha[i] < 128) continue;
+                int x = cell.Left + i % MaskTile.Size, y = cell.Top + i / MaskTile.Size;
+                left = Math.Min(left, x);
+                top = Math.Min(top, y);
+                right = Math.Max(right, x + 1);
+                bottom = Math.Max(bottom, y + 1);
+            }
+        }
+        Assert.Equal(new SKRectI(left, top, right, bottom), mask.Bounds);
     }
 
     /// <summary>
@@ -44,63 +45,33 @@ public class SelectionPixelAlignmentTests
     /// 於是全選之後 Ctrl+C、Delete、油漆桶都沒有反應（2026-12-24）。
     /// </summary>
     [Fact]
-    public void 超大畫布全選與反向_範圍與輪廓都在()
+    public void 超大畫布全選與反向_範圍都在()
     {
         var canvas = new SKRectI(0, 0, 8000, 4501);
         using var path = new SKPath();
         path.AddRect(new SKRect(0, 0, 8000, 4501));
         var all = SelectionMask.FromPath(path, canvas);
         Assert.Equal(canvas, all.Bounds);
-        AssertOutlineMatchesBounds(all);
-        Assert.Equal(4, all.OutlinePath!.PointCount);
+        AssertBoundsHugCoverage(all);
 
         using var hole = new SKPath();
         hole.AddRect(new SKRect(1000, 1000, 1100, 1100));
         var inverted = SelectionMask.Combine(all, SelectionMask.FromPath(hole, canvas), SelectionCombineMode.Subtract)!;
         Assert.Equal(canvas, inverted.Bounds);
-        AssertOutlineMatchesBounds(inverted);
-        Assert.Equal(8, inverted.OutlinePath!.PointCount); // 外圈＋洞
+        AssertBoundsHugCoverage(inverted);
         Assert.Equal(0, inverted.CoverageAt(1050, 1050));
         Assert.Equal(255, inverted.CoverageAt(1100, 1100));
     }
 
-    [Theory]
-    [InlineData(2)]  // 一半是前景：對角相接最多
-    [InlineData(12)] // 零星的洞
-    public void 輪廓描邊_零碎形狀填回去逐像素相同(int sparsity)
-    {
-        // 跨 tile、含負座標（貼上比畫布大的影像時選取會超出畫布）
-        var area = new SKRectI(-70, -40, 230, 160);
-        var random = new Random(sparsity);
-        var surface = new MaskSurface();
-        for (var y = area.Top; y < area.Bottom; y++)
-        for (var x = area.Left; x < area.Right; x++)
-        {
-            if (random.Next(sparsity) == 0) continue;
-            var tile = surface.GetForWrite(TileIndex.FromPixel(x, y));
-            tile.Alpha[(y & 255) * MaskTile.Size + (x & 255)] = 255;
-        }
-
-        var mask = SelectionMask.FromMaskSurface(surface)!;
-        AssertOutlineMatchesBounds(mask);
-
-        var refilled = SelectionMask.FromPath(mask.OutlinePath!, area);
-        var different = 0;
-        for (var y = area.Top; y < area.Bottom; y++)
-        for (var x = area.Left; x < area.Right; x++)
-            if (mask.CoverageAt(x, y) != refilled.CoverageAt(x, y)) different++;
-        Assert.Equal(0, different);
-    }
-
     [Fact]
-    public void FromPath_FractionalRect_OutlineIsPixelAligned()
+    public void FromPath_FractionalRect_BoundsHugCoverage()
     {
         using var doc = ImageCodec.CreateBlankDocument(512, 512, SKColors.White);
         using var path = new SKPath();
         path.AddRect(SKRect.Create(100.4f, 100.6f, 100.3f, 100.7f));
 
         var mask = SelectionMask.FromPath(path, doc.Bounds);
-        AssertOutlineMatchesBounds(mask);
+        AssertBoundsHugCoverage(mask);
     }
 
     [Fact]
@@ -125,7 +96,7 @@ public class SelectionPixelAlignmentTests
         tool.OnPointerDown(new ToolPointerEvent(new SKPoint(100.4f, 50.6f), 1f), session);
         tool.OnPointerUp(new ToolPointerEvent(new SKPoint(300.7f, 250.2f), 1f), session);
 
-        AssertOutlineMatchesBounds(session.Selection!);
+        AssertBoundsHugCoverage(session.Selection!);
         var frame = session.SelectionHandles!.Value;
         Assert.Equal(100, frame.Left, 3);
         Assert.Equal(51, frame.Top, 3);
@@ -134,7 +105,7 @@ public class SelectionPixelAlignmentTests
     }
 
     [Fact]
-    public void LassoSelection_OutlineFollowsPixelEdges()
+    public void LassoSelection_BoundsHugCoverage()
     {
         using var session = NewSession();
         var tool = session.Lasso;
@@ -150,7 +121,7 @@ public class SelectionPixelAlignmentTests
         }
         tool.OnPointerUp(new ToolPointerEvent(new SKPoint(110.1f, 190.9f), 1f), session);
 
-        AssertOutlineMatchesBounds(session.Selection!);
+        AssertBoundsHugCoverage(session.Selection!);
     }
 
     [Fact]
@@ -172,13 +143,13 @@ public class SelectionPixelAlignmentTests
         Assert.Equal(MathF.Round(rect.Right), rect.Right, 3);
         Assert.Equal(MathF.Round(rect.Bottom), rect.Bottom, 3);
 
-        // 螞蟻線（變換後的輪廓）與把手框重合
-        using var outline = floating.GetTransformedOutline();
+        // 螞蟻線（來源選取套上同一個變換）與把手框重合
+        var ants = floating.TransformMatrix.MapRect(floating.SourceSelection.Bounds);
         var frame = session.SelectionHandles!.Value;
-        Assert.Equal(frame.Left, outline!.Bounds.Left, 2);
-        Assert.Equal(frame.Top, outline.Bounds.Top, 2);
-        Assert.Equal(frame.Right, outline.Bounds.Right, 2);
-        Assert.Equal(frame.Bottom, outline.Bounds.Bottom, 2);
+        Assert.Equal(frame.Left, ants.Left, 2);
+        Assert.Equal(frame.Top, ants.Top, 2);
+        Assert.Equal(frame.Right, ants.Right, 2);
+        Assert.Equal(frame.Bottom, ants.Bottom, 2);
     }
 
     [Fact]
@@ -240,25 +211,6 @@ public class SelectionPixelAlignmentTests
             result = (TextElement)layer.FindElement(text.Id)!;
         }
         Assert.True(result.ScaleX > 1.1f, $"沒按 Shift 應該可以自由拉寬，實得 ScaleX={result.ScaleX}");
-    }
-
-    [Fact]
-    public void RebuildOutline_IsFastEnoughForInteractiveDragging()
-    {
-        // 拖把手時每次滑鼠移動都會重新柵格化 + 重建輪廓
-        using var doc = ImageCodec.CreateBlankDocument(1600, 1200, SKColors.White);
-        using var path = new SKPath();
-        path.AddRect(SKRect.Create(0, 0, 1600, 1200));
-
-        SelectionMask.FromPath(path, doc.Bounds); // 暖機
-
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        const int iterations = 10;
-        for (var i = 0; i < iterations; i++) SelectionMask.FromPath(path, doc.Bounds);
-        sw.Stop();
-
-        var per = sw.Elapsed.TotalMilliseconds / iterations;
-        Assert.True(per < 60, $"全畫布選取重建一次要 {per:0.#} ms，拖曳會卡");
     }
 
     private static SKPath RectPath(float x, float y, float w, float h)

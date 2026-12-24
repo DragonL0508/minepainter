@@ -98,14 +98,13 @@ public class SelectionTests
 
         Assert.Equal(255, mask.CoverageAt(50, 50));
         Assert.Equal(0, mask.CoverageAt(200, 200));
-        Assert.NotNull(mask.OutlinePath);
+        Assert.Equal(new SKRectI(10, 10, 110, 110), mask.Bounds);
     }
 
     [Fact]
     public void SelectionOutsideCanvas_IsClipped()
     {
-        // 框選超出畫布時，遮罩與輪廓都必須夾在畫布內 ——
-        // 兩者不一致會讓浮動內容的變換基準錯位。
+        // 框選超出畫布時，遮罩必須夾在畫布內 —— 它的範圍就是浮動內容的變換基準
         var docBounds = new SKRectI(0, 0, 256, 256);
         using var path = new SKPath();
         path.AddRect(SKRect.Create(180, 180, 400, 400)); // 大半在畫布外
@@ -113,14 +112,8 @@ public class SelectionTests
         var mask = SelectionMask.FromPath(path, docBounds);
 
         Assert.Equal(255, mask.CoverageAt(200, 200));
-        Assert.NotNull(mask.OutlinePath);
-
-        // 輪廓不得超出畫布
-        var outline = SKRectI.Ceiling(mask.OutlinePath!.Bounds);
-        Assert.True(docBounds.Contains(outline), $"輪廓 {outline} 超出畫布 {docBounds}");
-
-        // 遮罩範圍與輪廓一致
-        Assert.True(docBounds.Contains(mask.Bounds), $"遮罩範圍 {mask.Bounds} 超出畫布");
+        Assert.Equal(0, mask.CoverageAt(256, 200));
+        Assert.Equal(new SKRectI(180, 180, 256, 256), mask.Bounds);
     }
 
     [Fact]
@@ -194,7 +187,7 @@ public class SelectionTests
         Assert.Equal(255, mask.CoverageAt(100, 256));  // 左側填到
         Assert.Equal(0, mask.CoverageAt(256, 256));    // 黑柱不填
         Assert.Equal(0, mask.CoverageAt(400, 256));    // 右側不填
-        Assert.NotNull(mask.OutlinePath);
+        Assert.Equal(new SKRectI(0, 0, 250, 512), mask.Bounds);
     }
 
     [Fact]
