@@ -1,0 +1,89 @@
+# 大圖效能量測（8000×4501）：在 GitHub 的機器上跑，不佔用自己的電腦。
+# 觸發：Actions 頁面 →「大圖效能量測」→ Run workflow，選要量的分支；結果在那一輪的 Summary。
+# 填了 base 就在同一台機器上先量 base 再量目前分支、並排列出 —— 機器每次分到的不一樣快，
+# 只有同一輪裡的兩欄能比，跟自己電腦上的數字不能比（這裡只有 4 核）。
+name: 大圖效能量測
+
+on:
+  workflow_dispatch:
+    inputs:
+      areas:
+        description: 要量的領域（JSON 陣列）
+        required: false
+        default: '["ClipboardOps","CompositorOps","EffectOps","GeometryOps","IoOps","LayerOps","PaintOps","SelectionOps","TransformOps"]'
+      base:
+        description: 拿來比的 commit 或分支（空白＝只量目前分支）
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        area: ${{ fromJSON(inputs.areas) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: head
+
+      - if: inputs.base != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 量測
+        shell: pwsh
+        env:
+          AREA: ${{ matrix.area }}
+        run: |
+          foreach ($side in 'base', 'head') {
+            if (-not (Test-Path $side)) { continue }
+            dotnet build $side/tests/MinePainter.Core.Tests -c Release --nologo -v q
+            if ($LASTEXITCODE -ne 0) { throw "$side 編不過" }
+            $env:MINEPAINTER_PERF_OUT = "$PWD/$side-$env:AREA.txt"
+            dotnet test $side/tests/MinePainter.Core.Tests -c Release --no-build --nologo --filter "FullyQualifiedName~LargeImagePerf.$env:AREA"
+          }
+
+      - name: 並排列出
+        if: always()
+        shell: pwsh
+        env:
+          AREA: ${{ matrix.area }}
+        run: |
+          function Read-Rows($path) {
+            $rows = [ordered]@{}
+            if (Test-Path $path) {
+              foreach ($line in Get-Content $path -Encoding utf8) {
+                if ($line.StartsWith('#')) { continue }
+                $parts = $line -split ' \| ', 3
+                if ($parts.Count -eq 3) { $rows[$parts[1]] = $parts[2] }
+              }
+            }
+            $rows
+          }
+          $base = Read-Rows "base-$env:AREA.txt"
+          $head = Read-Rows "head-$env:AREA.txt"
+          $out = @("### $env:AREA", '', '| 操作 | 之前（毫秒） | 之後（毫秒） |', '|---|---|---|')
+          foreach ($op in @($head.Keys) + @($base.Keys | Where-Object { -not $head.Contains($_) })) {
+            $out += "| $op | $($base[$op]) | $($head[$op]) |"
+          }
+          $out | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $out | Write-Output
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-${{ matrix.area }}
+          path: "*.txt"
+          if-no-files-found: ignore

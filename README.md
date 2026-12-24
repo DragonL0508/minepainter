@@ -143,6 +143,10 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 `PERF`／`PERF_CYCLE`／`PERF_BENCH`（效能記錄）、`PERF_FRAMES=<檔案>`（每秒記畫布幀成本：fps、等文件鎖、整幀毫秒、GPU／tile 路徑、合成器格數；搭配 `PERF_STRESS=zoom|drag` 用視口與移動工具 API 連續施壓，不注入輸入）、`OPEN_MODE=full|fast`（開大檔時替使用者選解析度模式，離螢幕驗證沒人能按對話框）、`OFFSCREEN`（離螢幕啟動供截圖）、`EFFECT`（直接開某個效果／模式）、`OVERLAY`、`HIDECANVAS`、`MENU_CYCLE`、`TEXTFX`、`TEXTBENCH`、`FONTCACHE`、`STREAMFONT`、`NOFALLBACK`、`NOTOUI`、`NOANIM`、`SPLASH_HOLD`、`PRESETS`／`PRESETS_DIR`／`PRESETS_DROP`／`PRESETS_EDIT`。
 離螢幕驗證程序的單一實例名字含 `|debug`，不會接走使用者正在用的實例。
 
+### 效能量測
+
+8000×4501 的整套量測是 `tests/MinePainter.Core.Tests/Perf/LargeImagePerf*.cs`，平常不跑（設了 `MINEPAINTER_PERF_OUT` 才量，開關寫在檔頭）。要量就在 GitHub 上跑，不要佔用自己的電腦：Actions →「大圖效能量測」→ 選分支、`base` 填要比的 commit，結果並排列在 Summary；只有同一輪的兩欄能比。改了效能就附上前後數字，新的慢操作先加一項量測再改。
+
 ### 流程
 
 - **每個功能做完就 commit + push**，不累積。commit message 繁中、Conventional Commits 前綴（`feat` `fix` `refactor` `perf` `chore`），第一行講使用者看得到的結果，內文講為什麼與怎麼做。
