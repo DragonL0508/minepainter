@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -202,6 +203,17 @@ public partial class MainWindow
         TilePool.Shared.Trim(64); // 整份文件的 tile 剛還回池子，別讓它留著
         return true;
     }
+
+    /// <summary>
+    /// 切到別的程式：閒置的 tile 緩衝還給系統（可達幾百 MB）。點自己的面板、開對話框時主視窗也會失去焦點，
+    /// 那不算離開 —— 要等新的視窗啟用完才問得出來，所以排到後面。
+    /// </summary>
+    private static void TrimWhenLeavingApp() => Dispatcher.UIThread.Post(() =>
+    {
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop &&
+            !desktop.Windows.Any(w => w.IsActive))
+            Task.Run(() => TilePool.Shared.Trim(64));
+    }, DispatcherPriority.Background);
 
     /// <summary>文件尺寸變了（含 undo/redo）：同步狀態列與捲動範圍。可能在非 UI 執行緒發出。</summary>
     private void OnDocumentSizeChanged(DocumentTabView tab) =>

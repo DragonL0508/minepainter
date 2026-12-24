@@ -498,7 +498,11 @@ public partial class MainWindow : Window
         // 焦點導航掛在 bubble 階段，要用 tunnel 才攔得在它前面。
         AddHandler(KeyDownEvent, OnGlobalKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnGlobalKeyUp, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        Deactivated += (_, _) => SetAlignMode(false); // 按住時切走視窗，KeyUp 收不到
+        Deactivated += (_, _) =>
+        {
+            SetAlignMode(false); // 按住時切走視窗，KeyUp 收不到
+            TrimWhenLeavingApp();
+        };
     }
 
     private readonly string? _initialFile;
