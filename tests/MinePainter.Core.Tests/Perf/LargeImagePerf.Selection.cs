@@ -150,6 +150,8 @@ public sealed partial class LargeImagePerf
         using var edge = new SKBitmap(view);
         using var slash = new SKBitmap(view);
         var slanted = false;
+        // 一秒份的幀：只量幾幀，量到的是 JIT 還沒最佳化的程式碼，每一輪差好幾倍（發佈版是預先編譯好的）
+        const int frames = 120;
 
         void Draw()
         {
@@ -161,13 +163,13 @@ public sealed partial class LargeImagePerf
             }
         }
 
-        MeasureSteps($"螞蟻線（{what}）：視埠或選取剛變的一幀", 5, _ =>
+        MeasureSteps($"螞蟻線（{what}）：視埠或選取剛變的一幀", frames, _ =>
         {
             slanted = SelectionRaster.Edges(s.Selection!, SKMatrix.CreateScale(ViewScale, ViewScale), view.Rect, 1, null,
                 edge.GetPixels(), slash.GetPixels(), IntPtr.Zero);
             Draw();
         });
-        MeasureSteps($"螞蟻線（{what}）：之後的每一幀", 5, _ => Draw());
+        MeasureSteps($"螞蟻線（{what}）：之後的每一幀", frames, _ => Draw());
     }
 
     /// <summary>
