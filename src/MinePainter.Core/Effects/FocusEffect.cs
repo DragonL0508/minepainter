@@ -1,3 +1,4 @@
+using MinePainter.Core.Tiles;
 using static MinePainter.Core.Effects.EffectMath;
 
 namespace MinePainter.Core.Effects;
@@ -128,7 +129,7 @@ public sealed record FocusEffect : IEffect
         var yScale = Elliptical && ctx.Height > 0 ? (float)ctx.Width / ctx.Height : 1f;
         var invert = Invert;
 
-        var w = GC.AllocateUninitializedArray<float>(ctx.Width * ctx.Height);
+        var w = ScratchArrays.Rent<float>(ctx.Width * ctx.Height);
         ctx.ForRows(y =>
         {
             var py = (y + 0.5f - cy) * yScale;

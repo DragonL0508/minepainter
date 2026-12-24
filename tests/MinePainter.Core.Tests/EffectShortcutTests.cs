@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
 using MinePainter.Core.IO;
@@ -10,7 +11,7 @@ using Xunit;
 
 namespace MinePainter.Core.Tests;
 
-/// <summary>效果省下來的工（大陣列不清零、調色分帶、只算選取碰得到的那一塊、直方圖逐格數），結果都跟照定義整塊算一樣。</summary>
+/// <summary>效果省下來的工（大陣列不清零、暫存借來借去、調色分帶、只算選取碰得到的那一塊、直方圖逐格數），結果都跟照定義整塊算一樣。</summary>
 public unsafe class EffectShortcutTests
 {
     /// <summary>左邊一截全透明、右邊一截全不透明，中間混著：「透明就跳過」「不透明就直抄」的分支都走得到。</summary>
@@ -64,6 +65,84 @@ public unsafe class EffectShortcutTests
             }
             if (!Render(0).AsSpan().SequenceEqual(Render(0xCDCDCDCD))) Assert.Fail($"有像素沒寫到：{effect}");
         }
+    }
+
+    [Fact]
+    public void 還回來的暫存下一個人拿得到_還沒還的拿不到()
+    {
+        const int length = 123_457; // 別的測試不會剛好要這麼長的
+        var first = ScratchArrays.Rent<float>(length);
+        Assert.NotSame(first, ScratchArrays.Rent<float>(length));
+        ScratchArrays.Return(first);
+        Assert.Same(first, ScratchArrays.Rent<float>(length));
+
+        float[]? inside = null;
+        Assert.Throws<OperationCanceledException>(() => ScratchArrays.Reclaim(() =>
+        {
+            inside = ScratchArrays.Rent<float>(length);
+            throw new OperationCanceledException(); // 被叫停的也要收回來
+        }));
+        Assert.Same(inside, ScratchArrays.Rent<float>(length));
+    }
+
+    /// <summary>收得走的話，拖滑桿途中一次垃圾回收就清空整套，重配又逼出下一次。</summary>
+    [Fact]
+    public void 剛還回來的暫存_垃圾回收收不走()
+    {
+        // 抓著的只有最近幾塊，別的測試同時也在還：被擠掉就再試一次
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var used = Use();
+            GC.Collect();
+            return used.IsAlive;
+        }, TimeSpan.FromSeconds(10)));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference Use()
+        {
+            var array = ScratchArrays.Rent<float>(123_461);
+            ScratchArrays.Return(array);
+            return new WeakReference(array);
+        }
+    }
+
+    /// <summary>
+    /// 小張的暫存是各配各的，大張的借來借去。同一個東西放在兩種大小的圖裡，算出來要一樣
+    /// （平滑是浮點累加，起點不同會捨入到隔壁那個值）：有人還了還在看、或以為借來的是乾淨的，大張就會不對。
+    /// 好幾條執行緒一起算，搶的是同一堆。
+    /// </summary>
+    [Fact]
+    public void 借暫存算出來的_跟各自新配的一樣()
+    {
+        var canvas = new SKSizeI(600, 500);
+        var block = SKRectI.Create(280, 240, 24, 18);
+        var effects = EffectRegistry.All.Select(e => e.Create())
+            .SelectMany(e => Variants(e).Concat(e.Parameters.OfType<SliderParam>()
+                .Select(slider => (IEffect)slider.With(e, Math.Clamp(6, slider.Min, slider.Max)))))
+            .Where(e => e.SourceMargin is >= 0 and <= 30 && // 再大的話，小張的暫存也大到要用借的
+                        LayerEffectRenderer.CoarsestProxy([LayerEffect.Create(e)]) == TileMip.MaxLevel)
+            .ToList();
+        Assert.Contains(effects, e => e is ObjectOutlineEffect { Smooth: > 0 });
+
+        Parallel.ForEach(effects.Concat(effects), effect =>
+        {
+            var entry = LayerEffect.Create(effect);
+            var area = LayerEffectCache.Inflated(block, Math.Max(effect.SourceMargin, effect.OutputMargin) + 1);
+            var around = LayerEffectCache.Inflated(area, effect.SourceMargin);
+            var pixels = new uint[around.Width * around.Height];
+            for (var y = block.Top; y < block.Bottom; y++)
+            for (var x = block.Left; x < block.Right; x++)
+                pixels[(y - around.Top) * around.Width + x - around.Left] = PixelProbe.Pattern(x, y);
+            var alone = new EffectContext(area, around, pixels, canvas) { PrimaryColor = entry.Color };
+            effect.Render(alone);
+
+            using var doc = ImageCodec.CreateBlankDocument(canvas.Width, canvas.Height, SKColors.Transparent);
+            var layer = (RasterLayer)doc.ActiveLayer!;
+            PixelProbe.Paint(layer, block);
+            lock (doc.SyncRoot) layer.SetEffects([entry]);
+            LayerEffectRenderer.RenderLayerNow(doc, layer);
+            PixelProbe.Equal(alone.Dst, LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, area), tolerance: 1);
+        });
     }
 
     [Fact]

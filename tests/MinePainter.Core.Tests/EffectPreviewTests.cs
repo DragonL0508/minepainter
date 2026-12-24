@@ -104,6 +104,28 @@ public class EffectPreviewTests
         AssertProxyIsExact(session, EffectReference.Tolerance(effect));
     }
 
+    /// <summary>代理的外擴進位過，比正式的寬一點：長到內容外面的那一圈也要一樣，不能多畫也不能濃淡不同。</summary>
+    [Theory]
+    [MemberData(nameof(Previewable))]
+    public void 檢視原寸的代理_內容外面那一圈也跟正式結果一樣(string id)
+    {
+        using var session = Open(600, 500, SKColors.Transparent);
+        var layer = LayerOf(session);
+        layer.Offset = new SKPointI(60, 50);
+        PixelProbe.Paint(layer, SKRectI.Create(60, 50, Tile.Size, Tile.Size)); // 剛好填滿一格：外擴從內容的邊上開始
+        var effect = EffectSerializer.Load(id, null);
+        var outline = LayerEffect.Create(new ObjectOutlineEffect { Width = 3 });
+        foreach (var stack in new LayerEffect[][] { [LayerEffect.Create(effect)], [outline, LayerEffect.Create(effect)] })
+        {
+            Restack(layer, stack);
+            layer.FxCache.Speed = (15, 0); // 別讓跑測試的機器快慢決定畫多清楚
+            Assert.True(RenderProxy(session, session.Document.Bounds));
+            var proxy = layer.FxCache.Proxy!;
+            PixelProbe.Equal(EffectReference.FromScratch(layer, proxy.Window),
+                LayerEffectRenderer.ReadPixels(proxy.Surface, proxy.Window), EffectReference.Tolerance(effect));
+        }
+    }
+
     [Fact]
     public void 疊了好幾道_有的只套在選取裡_代理一樣逐位元相同()
     {
@@ -501,6 +523,25 @@ public class EffectPreviewTests
         Assert.Null(layer.FxCache.Proxy);
         Assert.True(RenderProxy(session));
         Assert.Equal(0u, At(layer.FxCache.Proxy!.Surface, 10, 10));
+    }
+
+    /// <summary>拖滑桿時一秒重畫幾十張：每張都新配好幾塊、一塊好幾 MB 的話，垃圾回收會讓整個程式一頓一頓。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void 拖滑桿時撿上一張用過的暫存_不再一直新配(int level)
+    {
+        using var session = Open(1200, 800, SKColors.Red);
+        var least = long.MaxValue;
+        // 別的測試同時在跑，留著的隨時會被垃圾回收收走：一直往下拉，直到有一張整套都撿得到
+        for (var width = 3; width < 100 && least > 1 << 20; width++)
+        {
+            Restack(LayerOf(session), LayerEffect.Create(new ObjectOutlineEffect { Width = width, Smooth = 4 }));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Assert.True(RenderProxy(session, session.Document.Bounds, level));
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Assert.True(least <= 1 << 20, $"最省的那張也新配了 {least:N0} 位元組");
     }
 
     // ---- 正式結果 ----

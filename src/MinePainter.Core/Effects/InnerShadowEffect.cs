@@ -1,4 +1,5 @@
 using MinePainter.Core.Compositing;
+using MinePainter.Core.Tiles;
 using SkiaSharp;
 using static MinePainter.Core.Effects.EffectMath;
 
@@ -66,7 +67,7 @@ public sealed record InnerShadowEffect : IEffect
         var oy = (int)MathF.Round(MathF.Sin(lightCcw) * distance);
 
         // 位移後的形狀（畫布外／來源外視為透明）
-        var shifted = GC.AllocateUninitializedArray<byte>(w * h);
+        var shifted = ScratchArrays.Rent<byte>(w * h);
         var source = ctx.Src;
         Parallel.For(0, h, BackgroundCores.Options(ctx.Cancellation), y =>
         {
@@ -80,15 +81,12 @@ public sealed record InnerShadowEffect : IEffect
         if (choke > 0) shifted = Erode(shifted, w, h, choke, ctx.Cancellation);
 
         // 陰影 = 原形狀 ∧ ¬位移形狀，上色後模糊
-        var shadow = new uint[w * h];
+        var shadow = ScratchArrays.Rent<uint>(w * h);
         var alphaScale = Opacity / 100f * Color.Alpha / 255f;
         for (var i = 0; i < shadow.Length; i++)
         {
-            var a = A(ctx.Src[i]);
-            if (a == 0) continue;
-            var inside = 255 - shifted[i];
-            if (inside == 0) continue;
-            shadow[i] = FromColor(Color, (int)(inside * alphaScale));
+            var inside = A(ctx.Src[i]) == 0 ? 0 : 255 - shifted[i];
+            shadow[i] = inside == 0 ? 0 : FromColor(Color, (int)(inside * alphaScale));
         }
         if (blur > 0) shadow = GaussianBlur(shadow, w, h, blur, ctx.Cancellation);
 
@@ -114,8 +112,8 @@ public sealed record InnerShadowEffect : IEffect
     /// <summary>分離的最小值濾波（水平 + 垂直），把形狀往內縮 r 格。</summary>
     internal static byte[] Erode(byte[] alpha, int w, int h, int r, CancellationToken ct)
     {
-        var tmp = GC.AllocateUninitializedArray<byte>(w * h);
-        var dst = GC.AllocateUninitializedArray<byte>(w * h);
+        var tmp = ScratchArrays.Rent<byte>(w * h);
+        var dst = ScratchArrays.Rent<byte>(w * h);
         var options = BackgroundCores.Options(ct);
         Parallel.For(0, h, options, y =>
         {

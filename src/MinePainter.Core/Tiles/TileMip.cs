@@ -142,7 +142,7 @@ public static unsafe class TileMip
     public static uint[] Read(TileSnapshot tiles, int level, SKRectI rect, CancellationToken ct = default)
     {
         if (rect.Width <= 0 || rect.Height <= 0) return [];
-        var pixels = GC.AllocateUninitializedArray<uint>(rect.Width * rect.Height);
+        var pixels = ScratchArrays.Rent<uint>(rect.Width * rect.Height);
         var size = Size(level);
         var shift = 8 - level;
         Parallel.For(rect.Top >> shift, ((rect.Bottom - 1) >> shift) + 1, BackgroundCores.Options(ct), row =>

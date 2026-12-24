@@ -1,3 +1,4 @@
+using MinePainter.Core.Tiles;
 using SkiaSharp;
 using static MinePainter.Core.Effects.EffectMath;
 
@@ -83,7 +84,7 @@ public sealed record BevelEmbossEffect : IEffect
         var h = ctx.Height + pad * 2;
 
         var height = HeightField(ctx, pad, size);
-        if (soften > 0) height = DistanceTransform.BoxBlur(DistanceTransform.BoxBlur(height, w, h, soften, ctx.Cancellation), w, h, soften, ctx.Cancellation);
+        if (soften > 0) height = DistanceTransform.BoxBlurTwice(height, w, h, soften, ctx.Cancellation);
 
         // 光源向量（螢幕座標 y 往下）：方位角逆時針、高度角抬起
         var az = ctx.FollowedAngleCcw(Angle, RelativeToObject) * MathF.PI / 180f;
@@ -141,7 +142,7 @@ public sealed record BevelEmbossEffect : IEffect
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var field = GC.AllocateUninitializedArray<float>(w * h);
+        var field = ScratchArrays.RentAtLeast<float>(w * h);
         var inside = Style is 0 or 2 or 3 ? DistanceTransform.ToTransparent(ctx, pad, canvasEdge: false) : null;
         var outside = Style is 1 or 2 or 3 ? DistanceTransform.FromAlpha(ctx, pad) : null;
 

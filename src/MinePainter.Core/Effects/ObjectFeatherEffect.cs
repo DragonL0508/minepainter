@@ -1,5 +1,6 @@
 using SkiaSharp;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Tiles;
 using static MinePainter.Core.Effects.EffectMath;
 
 namespace MinePainter.Core.Effects;
@@ -58,8 +59,8 @@ public sealed record ObjectFeatherEffect : IEffect
         var strength = Math.Clamp(Strength, 0, 100) / 100f;
 
         var padded = DistanceTransform.PaddedSource(ctx, pad, FeatherCanvasEdge);
-        var coverage = GC.AllocateUninitializedArray<byte>(padded.Length);
-        for (var i = 0; i < padded.Length; i++) coverage[i] = A(padded[i]) > 0 ? (byte)255 : (byte)0;
+        var coverage = ScratchArrays.RentAtLeast<byte>(w * h);
+        for (var i = 0; i < w * h; i++) coverage[i] = A(padded[i]) > 0 ? (byte)255 : (byte)0;
         var sd = DistanceTransform.SignedFromCoverage(coverage, w, h, ctx.Cancellation);   // 最外圍那一格的中心 ≈ 0.5
         var ramp = Math.Max(soft, 1f);                                   // 柔邊 0 也留一格抗鋸齒
 

@@ -1,6 +1,7 @@
 using MinePainter.Core.Compositing;
 using SkiaSharp;
 using MinePainter.Core.Layers;
+using MinePainter.Core.Tiles;
 using static MinePainter.Core.Effects.EffectMath;
 
 namespace MinePainter.Core.Effects;
@@ -25,7 +26,7 @@ internal static class DistanceTransform
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var d = GC.AllocateUninitializedArray<float>(w * h);
+        var d = ScratchArrays.RentAtLeast<float>(w * h);
         ParallelFor(0, h, y =>
         {
             for (var x = 0; x < w; x++)
@@ -49,26 +50,28 @@ internal static class DistanceTransform
         var ct = ctx.Cancellation;
         // 膨脹：離邊緣 ≤ r 的都算形狀；接著算「到膨脹形狀之外」的距離。
         // 邊界不二值化：以「在膨脹形狀之外的程度」當覆蓋率（一格內的線性過渡），種子偏移同 FromAlpha。
-        var toOutside = GC.AllocateUninitializedArray<float>(n);
+        var toOutside = ScratchArrays.RentAtLeast<float>(n);
         for (var i = 0; i < n; i++)
             toOutside[i] = SeedFromCoverage((int)MathF.Round(Math.Clamp(dist[i] - r + 0.5f, 0f, 1f) * 255));
         Propagate(toOutside, w, h, ct);
         // 侵蝕：離外側 > r 的才留下 = 閉運算結果（一格內線性覆蓋率）
-        var coverage = GC.AllocateUninitializedArray<float>(n);
+        var coverage = ScratchArrays.RentAtLeast<float>(n);
         for (var i = 0; i < n; i++)
             coverage[i] = Math.Clamp(toOutside[i] - r + 0.5f, 0f, 1f);
+        ScratchArrays.Return(toOutside);
 
         // 閉運算只補凹縫，補不掉 1–2px 的「凸起」——外框外緣還是跟著顆粒抖。
         // 再做一次尺度 r 的低通：覆蓋率用半徑 r 的方框模糊，再以 (2r+1) 倍增益拉回一格寬的過渡
         //（直邊經方框模糊是寬 2r+1 的線性斜坡，乘回去就是原邊；單一像素的凸起則被平均掉、只剩 1/(2r+1) 格）。
         // 代價：比 r 還細的筆畫會被平均到消失 —— 平滑是使用者自己開的，半徑由他決定。
-        var blurred = BoxBlur(BoxBlur(coverage, w, h, r, ct), w, h, r, ct); // 兩趟方框 ≈ 三角核，高頻壓得更乾淨；中心斜率仍是 1/(2r+1)
+        var blurred = BoxBlurTwice(coverage, w, h, r, ct); // 中心斜率仍是 1/(2r+1)
         var gain = 2f * r + 1f;
         for (var i = 0; i < n; i++)
         {
             var c = Math.Clamp((blurred[i] - 0.5f) * gain + 0.5f, 0f, 1f);
             dist[i] = SeedFromCoverage((int)MathF.Round(c * 255));
         }
+        ScratchArrays.Return(blurred);
         Propagate(dist, w, h, ct);
 
         // 最後再把距離場本身低通一次（兩趟方框）：外框外緣是距離場的等值線，
@@ -76,7 +79,7 @@ internal static class DistanceTransform
         // 直邊的距離場是線性的、模糊後不變；離內容 < 2·半徑 的地方會混到內側的 0，
         // 所以半徑由呼叫端依外框寬度限制（外框效果傳 min(r, width/2)），外緣不受影響。
         var rd = distanceBlur < 0 ? r : distanceBlur;
-        return rd <= 0 ? dist : BoxBlur(BoxBlur(dist, w, h, rd, ct), w, h, rd, ct);
+        return rd <= 0 ? dist : BoxBlurTwice(dist, w, h, rd, ct);
     }
 
     /// <summary>
@@ -87,7 +90,7 @@ internal static class DistanceTransform
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var d = GC.AllocateUninitializedArray<float>(w * h);
+        var d = ScratchArrays.RentAtLeast<float>(w * h);
         var docLeft = ctx.Region.Left - pad;
         var docTop = ctx.Region.Top - pad;
         ParallelFor(0, h, y =>
@@ -115,7 +118,7 @@ internal static class DistanceTransform
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var buf = GC.AllocateUninitializedArray<uint>(w * h);
+        var buf = ScratchArrays.RentAtLeast<uint>(w * h);
         var docLeft = ctx.Region.Left - pad;
         var docTop = ctx.Region.Top - pad;
         ParallelFor(0, h, y =>
@@ -148,8 +151,8 @@ internal static class DistanceTransform
     public static float[] SignedFromCoverage(byte[] coverage, int w, int h, CancellationToken ct)
     {
         var n = w * h;
-        var toEmpty = GC.AllocateUninitializedArray<float>(n);
-        var toContent = GC.AllocateUninitializedArray<float>(n);
+        var toEmpty = ScratchArrays.RentAtLeast<float>(n);
+        var toContent = ScratchArrays.RentAtLeast<float>(n);
         for (var i = 0; i < n; i++)
         {
             var c = coverage[i];
@@ -160,14 +163,25 @@ internal static class DistanceTransform
         Propagate(toContent, w, h, ct);
         for (var i = 0; i < n; i++)
             if (coverage[i] == 0) toEmpty[i] = -toContent[i];
+        ScratchArrays.Return(toContent);
         return toEmpty;
     }
 
-    /// <summary>可分離的方框模糊（半徑 r，邊界取最近值），O(w·h)。羽化也拿它疊出三角核。</summary>
-    internal static float[] BoxBlur(float[] src, int w, int h, int r, CancellationToken ct)
+    /// <summary>兩趟方框 ≈ 三角核，高頻壓得更乾淨。<paramref name="src"/> 讀完就還掉，呼叫端不能再用。</summary>
+    internal static float[] BoxBlurTwice(float[] src, int w, int h, int r, CancellationToken ct)
     {
-        var tmp = GC.AllocateUninitializedArray<float>(w * h);
-        var dst = GC.AllocateUninitializedArray<float>(w * h);
+        var once = BoxBlur(src, w, h, r, ct);
+        ScratchArrays.Return(src);
+        var twice = BoxBlur(once, w, h, r, ct);
+        ScratchArrays.Return(once);
+        return twice;
+    }
+
+    /// <summary>可分離的方框模糊（半徑 r，邊界取最近值），O(w·h)。</summary>
+    private static float[] BoxBlur(float[] src, int w, int h, int r, CancellationToken ct)
+    {
+        var tmp = ScratchArrays.RentAtLeast<float>(w * h);
+        var dst = ScratchArrays.RentAtLeast<float>(w * h);
         var inv = 1f / (2 * r + 1);
         ParallelFor(0, h, y =>  // 可分離：橫向每列獨立
         {
@@ -190,6 +204,7 @@ internal static class DistanceTransform
                 sum += tmp[Math.Clamp(y + r + 1, 0, h - 1) * w + x] - tmp[Math.Clamp(y - r, 0, h - 1) * w + x];
             }
         }, ct);
+        ScratchArrays.Return(tmp);
         return dst;
     }
 
@@ -208,8 +223,8 @@ internal static class DistanceTransform
     {
         var inf = (float)(w + h + 1);
         // 第一趟：每欄的垂直距離 g（種子＝0），另帶著「最近種子的偏移」gt 一路傳下去
-        var g = GC.AllocateUninitializedArray<float>(w * h);
-        var gt = GC.AllocateUninitializedArray<float>(w * h);
+        var g = ScratchArrays.RentAtLeast<float>(w * h);
+        var gt = ScratchArrays.RentAtLeast<float>(w * h);
         ParallelFor(0, w, x =>
         {
             var isSeed = d[x] < inf;
@@ -278,6 +293,8 @@ internal static class DistanceTransform
                 if (u == t[q]) q--;
             }
         }, ct);
+        ScratchArrays.Return(g);
+        ScratchArrays.Return(gt);
     }
 
     /// <summary>小工作量就別開執行緒（開銷比省下的多）。</summary>

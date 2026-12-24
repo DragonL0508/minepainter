@@ -135,6 +135,7 @@ public static partial class LayerEffectRenderer
                 target.Measured(job.Compute, proxy.Level, Stopwatch.GetElapsedTime(started));
             }
             BuildTiles(job, result, cells, built);
+            ScratchArrays.Return(result);
             for (var i = 0; i < built.Length; i++) proxy.Surface.RestoreTile(cells[i], built[i]);
             lock (doc.SyncRoot) shown = job.Layer.Document == doc && target.ShowProxy(proxy);
         }
@@ -163,7 +164,12 @@ public static partial class LayerEffectRenderer
                 ? value
                 : Math.Max(Math.Min(slider.Min, 0), Math.Round(value, MidpointRounding.AwayFromZero))),
         }).ToList();
+        // 進位到 16 的倍數：拖滑桿時前後幾步要的暫存才會一樣大，撿得回上一張用過的（ScratchArrays）。
+        // 多出來那一圈是透明的，不影響結果；只有這三個看得出範圍到哪裡（雲朵連透明的地方都畫，
+        // 圓盤模糊碰到邊就少算幾格），原寸時要跟正式的一樣大
         var margin = effects.Sum(e => EffectMargin(e.Effect));
+        if (level > 0 || !effects.Any(e => e.Effect is CloudsEffect or UnfocusEffect or BokehEffect))
+            margin = (margin + 15) & ~15;
 
         // 跟正式結果同一種算法：範圍＝內容往外 margin，寫回一塊就要讀到再往外 margin 的來源
         var window = SnapOutToTiles(TileMip.Shrink(part, level));

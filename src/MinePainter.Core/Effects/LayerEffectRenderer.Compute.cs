@@ -49,6 +49,7 @@ public static partial class LayerEffectRenderer
             if (job.Full) cells = cells.Union(job.Previous!.Tiles.Keys).ToList(); // 範圍外的舊格也要收掉
             built = new Tile?[cells.Count];
             BuildTiles(job, result, cells, built);
+            ScratchArrays.Return(result);
 
             lock (doc.SyncRoot)
             {
@@ -80,7 +81,7 @@ public static partial class LayerEffectRenderer
         GroupPixelReader? reader, CancellationToken ct)
     {
         reader ??= Compositor.StaticGroupSourceLocked; // 烙印、預覽、測試直接呼叫：不含進行中的筆劃／浮動內容
-        var pixels = GC.AllocateUninitializedArray<uint>(rect.Width * rect.Height);
+        var pixels = ScratchArrays.Rent<uint>(rect.Width * rect.Height);
         var cells = SnapOutToTiles(rect);
         fixed (uint* origin = pixels)
         {
@@ -120,7 +121,8 @@ public static partial class LayerEffectRenderer
             var around = area == rect || !CanRenderPart(entry.Effect)
                 ? rect
                 : SKRectI.Intersect(rect, LayerEffectCache.Inflated(area, entry.Effect.SourceMargin));
-            var ctx = new EffectContext(around, around, Crop(current, rect, around), docSize)
+            var source = Crop(current, rect, around);
+            var ctx = new EffectContext(around, around, source, docSize)
             {
                 PrimaryColor = entry.Color,
                 Cancellation = ct,
@@ -128,7 +130,7 @@ public static partial class LayerEffectRenderer
             };
             try
             {
-                entry.Effect.Render(ctx);
+                ScratchArrays.Reclaim(() => entry.Effect.Render(ctx));
             }
             catch (Exception) when (ct.IsCancellationRequested)
             {
@@ -143,8 +145,17 @@ public static partial class LayerEffectRenderer
             ct.ThrowIfCancellationRequested(); // 有的效果被叫停就提早返回，結果只有半張
             ClearFailure(entry);
 
-            if (mask == null) current = ctx.Dst;
-            else BlendMasked(current, rect, ctx, area, ReadMask(mask, area, anchor, level));
+            if (mask == null)
+            {
+                ScratchArrays.Return(current);
+                current = ctx.Dst;
+                continue;
+            }
+            var coverage = ReadMask(mask, area, anchor, level);
+            BlendMasked(current, rect, ctx, area, coverage);
+            ScratchArrays.Return(coverage);
+            ScratchArrays.Return(ctx.Dst);
+            if (source != current) ScratchArrays.Return(source);
         }
         return current;
     }
@@ -169,7 +180,7 @@ public static partial class LayerEffectRenderer
     private static uint[] Crop(uint[] pixels, SKRectI rect, SKRectI part)
     {
         if (part == rect) return pixels;
-        var cropped = GC.AllocateUninitializedArray<uint>(part.Width * part.Height);
+        var cropped = ScratchArrays.Rent<uint>(part.Width * part.Height);
         Parallel.For(0, part.Height, BackgroundCores.Options(), y => pixels
             .AsSpan((part.Top + y - rect.Top) * rect.Width + part.Left - rect.Left, part.Width)
             .CopyTo(cropped.AsSpan(y * part.Width)));
@@ -373,7 +384,7 @@ public static partial class LayerEffectRenderer
     /// </summary>
     internal static byte[] ReadMask(MaskSurface mask, SKRectI rect, SKPointI offset, int level = 0)
     {
-        var result = GC.AllocateUninitializedArray<byte>(rect.Width * rect.Height);
+        var result = ScratchArrays.Rent<byte>(rect.Width * rect.Height);
         var middle = (1 << level) >> 1;
         Parallel.For(0, rect.Height, BackgroundCores.Options(), y =>
         {

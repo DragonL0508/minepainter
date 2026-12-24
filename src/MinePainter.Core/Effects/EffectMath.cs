@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using MinePainter.Core.Compositing;
+using MinePainter.Core.Tiles;
 
 namespace MinePainter.Core.Effects;
 
@@ -121,10 +122,11 @@ public static class EffectMath
     public static uint[] BoxBlur(uint[] src, int w, int h, int radius, CancellationToken ct = default)
     {
         if (radius <= 0) return (uint[])src.Clone();
-        var tmp = GC.AllocateUninitializedArray<uint>(w * h);
-        var dst = GC.AllocateUninitializedArray<uint>(w * h);
+        var tmp = ScratchArrays.Rent<uint>(w * h);
+        var dst = ScratchArrays.Rent<uint>(w * h);
         BoxBlurH(src, tmp, w, h, radius, ct);
         BoxBlurV(tmp, dst, w, h, radius, ct);
+        ScratchArrays.Return(tmp);
         return dst;
     }
 
@@ -186,7 +188,9 @@ public static class EffectMath
         {
             var r = (box - 1) / 2;
             if (r <= 0) continue;
-            cur = BoxBlur(cur, w, h, r, ct);
+            var next = BoxBlur(cur, w, h, r, ct);
+            if (cur != src) ScratchArrays.Return(cur);
+            cur = next;
         }
         return ReferenceEquals(cur, src) ? (uint[])src.Clone() : cur;
     }

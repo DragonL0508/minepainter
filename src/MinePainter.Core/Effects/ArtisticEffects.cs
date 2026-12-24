@@ -1,3 +1,4 @@
+using MinePainter.Core.Tiles;
 using static MinePainter.Core.Effects.EffectMath;
 
 namespace MinePainter.Core.Effects;
@@ -134,7 +135,7 @@ public sealed record PencilSketchEffect : IEffect
     public void Render(EffectContext ctx)
     {
         // 反相灰階（保 alpha）→ 高斯模糊
-        var inv = GC.AllocateUninitializedArray<uint>(ctx.Src.Length);
+        var inv = ScratchArrays.Rent<uint>(ctx.Src.Length);
         for (var i = 0; i < inv.Length; i++)
         {
             var p = ctx.Src[i];

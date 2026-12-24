@@ -1,4 +1,5 @@
 ﻿using MinePainter.Core.Compositing;
+using MinePainter.Core.Tiles;
 using SkiaSharp;
 
 namespace MinePainter.Core.Effects;
@@ -78,7 +79,7 @@ public sealed class EffectContext
         Region = region;
         SrcRect = srcRect;
         Src = src;
-        Dst = GC.AllocateUninitializedArray<uint>(Math.Max(0, region.Width * region.Height));
+        Dst = ScratchArrays.Rent<uint>(Math.Max(0, region.Width * region.Height));
         DocSize = docSize;
     }
 
