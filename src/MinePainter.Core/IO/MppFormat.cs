@@ -3,7 +3,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.Effects;
-using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
@@ -215,69 +214,6 @@ public static partial class MppFormat
     }
 
     // ---- Save ----
-
-    /// <summary>
-    /// 可在背景執行緒呼叫：快照階段在鎖內完成（AddRef 零拷貝），之後只讀不可變資料。
-    /// <paramref name="progress"/> 回報 0..1（PNG 編碼是大頭，按圖層數均分）。
-    /// </summary>
-    /// <param name="background">
-    /// 自動備份：使用者正在畫，只借少數核心，也不附縮圖 —— 縮圖要把整張合成一遍，期間一直在搶文件鎖，
-    /// 而備份檔沒有人會去看它的縮圖。
-    /// </param>
-    public static void Save(Document doc, string path, IProgress<double>? progress = null, bool background = false)
-    {
-        // 在鎖內建 DTO 樹、登記要寫的圖（tile 只加引用）；離鎖後編碼、寫檔
-        using var hold = LayerPixelSource.HoldPixels();
-        using var images = new PendingImages();
-        Manifest manifest;
-        lock (doc.SyncRoot)
-        {
-            manifest = new Manifest
-            {
-                Width = doc.Width,
-                Height = doc.Height,
-                OutputWidth = doc.IsFastMode ? doc.OutputWidth : 0,
-                OutputHeight = doc.IsFastMode ? doc.OutputHeight : 0,
-                Dpi = doc.Dpi,
-                Print = doc.Print is { } print
-                    ? new PrintDto { BleedMm = print.BleedMm, SafeMm = print.SafeMm }
-                    : null,
-                Root = BuildNode(doc.Root, images),
-            };
-            // 只有真的寫了原始高清來源才升版本，一般檔案照舊是 v1（舊版程式仍讀得到）
-            if (images.HasSources) manifest.FormatVersion = PixelSourceFormatVersion;
-            if (doc.Descendants().Any(n => n is RasterLayer r && r.Elements.Any(e => e is PathElement)))
-                manifest.FormatVersion = PathFormatVersion;
-        }
-
-        var total = images.Items.Count + 2; // 縮圖合成 + 縮圖寫入各算一步
-        var done = 0;
-        void Step() => progress?.Report(++done / (double)total);
-
-        using var composite = background ? null : Compositor.RenderComposite(doc);
-        Step();
-
-        AtomicFile.Write(path, file =>
-        {
-            using var zip = new ZipArchive(file, ZipArchiveMode.Create);
-
-            using (var manifestStream = zip.CreateEntry("manifest.json").Open())
-            {
-                JsonSerializer.Serialize(manifestStream, manifest, JsonOptions);
-            }
-
-            foreach (var (entry, write) in images.Items)
-            {
-                // PNG 已經壓縮過，ZIP 再 deflate 一次只是浪費 CPU —— 直接存
-                using var stream = zip.CreateEntry(entry, CompressionLevel.NoCompression).Open();
-                write(stream, background);
-                Step();
-            }
-
-            if (composite != null) WriteThumbnail(zip, composite);
-            Step();
-        });
-    }
 
     private static Node BuildNode(LayerNode layer, PendingImages images)
     {

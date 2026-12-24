@@ -39,7 +39,7 @@ public partial class MainWindow
                 continue;
             }
             var stateId = document.Session.History.StateId;
-            if (stateId == tab.BackupStateId) continue;
+            if (stateId == tab.BackupStateId || !document.Saving.IsCompleted) continue; // 備份過了，或正在存檔
             // 把手拖到一半：不走 GPU 的文件，那一層的像素此刻是拿掉的，存了就是一張空圖層。下一輪再存
             if (document.Session.Transform is { GestureActive: true }) continue;
 
@@ -48,7 +48,8 @@ public partial class MainWindow
             try
             {
                 await Task.Run(() => MppFormat.Save(doc, path, background: true));
-                tab.BackupStateId = stateId;
+                if (tab.RecoveryPath == path) tab.BackupStateId = stateId;
+                else Recovery.Delete(path); // 途中存好檔了：留著的話，下次啟動會被當成當機復原
             }
             catch (Exception ex)
             {

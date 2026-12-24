@@ -17,12 +17,13 @@ internal enum UnsavedChoice
 /// 每等一次、每答一份就重新看還有誰沒存；「問過了」只在呼叫 Close() 的那一下算數，沒關成就重新問。
 /// </summary>
 /// <param name="openGate">開檔一次一個的鎖，啟動時復原備份也全程拿著它。</param>
+/// <param name="busy">背景作業或存檔還沒做完。</param>
 /// <param name="unsaved">此刻有未儲存變更的文件。</param>
 /// <param name="ask">問一份要不要存，要存就存好；沒存成要回 <see cref="UnsavedChoice.Cancel"/>。</param>
 /// <param name="backup">最近一次的自動備份，可能還在寫。</param>
 /// <param name="notClosed">取消了，或被不肯關的子視窗擋了下來。</param>
-internal sealed class ClosingFlow<T>(Window window, SemaphoreSlim openGate, Func<IEnumerable<T>> unsaved,
-    Func<T, Task<UnsavedChoice>> ask, Func<Task> backup, Action notClosed) where T : class
+internal sealed class ClosingFlow<T>(Window window, SemaphoreSlim openGate, Func<bool> busy,
+    Func<IEnumerable<T>> unsaved, Func<T, Task<UnsavedChoice>> ask, Func<Task> backup, Action notClosed) where T : class
 {
     private bool _confirmed;
 
@@ -34,7 +35,7 @@ internal sealed class ClosingFlow<T>(Window window, SemaphoreSlim openGate, Func
     {
         if (_confirmed) return;
         // 沒有要問的、也沒有東西在寫就直接放行：Windows 關機時不能無故擋著
-        if (!Asking && !ProgressDialog.IsRunning && backup().IsCompleted && !unsaved().Any()) return;
+        if (!Asking && !busy() && backup().IsCompleted && !unsaved().Any()) return;
 
         e.Cancel = true;
         if (Asking) return;
@@ -45,7 +46,7 @@ internal sealed class ClosingFlow<T>(Window window, SemaphoreSlim openGate, Func
             var discarded = new HashSet<T>();
             while (true)
             {
-                if (ProgressDialog.IsRunning)
+                if (busy())
                 {
                     await Task.Delay(50); // 存到一半：等它寫完，剛存好的就不必問
                 }

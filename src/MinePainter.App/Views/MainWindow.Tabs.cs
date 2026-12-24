@@ -159,6 +159,7 @@ public partial class MainWindow
     private async Task<bool> CloseTabAsync(DocumentTabView tab)
     {
         if (ProgressDialog.IsRunning) return false; // 背景作業可能正在讀寫這份文件，不能這時候釋放
+        await WaitForSavingAsync(tab.Document);     // 還在背景寫的先寫完，剛存好的就不必問
         // 打到一半的字先落地：不然編輯框會留在下一個分頁的畫布上，字也沒了（中鍵關分頁）
         if (ReferenceEquals(tab, _activeTab)) CommitCanvasTextEdit();
         if (tab.Document.HasUnsavedChanges() && await AskToSaveAsync(tab) == UnsavedChoice.Cancel) return false;
@@ -230,7 +231,7 @@ public partial class MainWindow
 
     private void UpdateTitle() =>
         Title = _activeTab is { } tab
-            ? $"MinePainter — {tab.Document.Name}{(tab.Document.IsDirty ? " *" : "")}"
+            ? $"MinePainter — {tab.Document.Name}{(!tab.Document.Saving.IsCompleted ? "（儲存中…）" : tab.Document.IsDirty ? " *" : "")}"
             : "MinePainter";
 
     // ---- 分頁條 UI ----
@@ -337,7 +338,7 @@ public partial class MainWindow
         foreach (var tab in _tabs)
         {
             var doc = tab.Document;
-            tab.TabLabel.Text = doc.IsDirty ? $"{doc.Name} •" : doc.Name;
+            tab.TabLabel.Text = !doc.Saving.IsCompleted ? $"儲存中… {doc.Name}" : doc.IsDirty ? $"{doc.Name} •" : doc.Name;
             tab.TabItem.Background = ReferenceEquals(tab, _activeTab) ? AppTheme.HeaderBrush : Brushes.Transparent;
             ToolTip.SetTip(tab.TabItem, doc.FilePath ?? doc.Name);
         }

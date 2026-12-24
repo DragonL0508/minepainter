@@ -57,6 +57,7 @@ public sealed partial class LargeImagePerf
             {
                 ((RasterLayer)doc.ActiveLayer!).Surface.Fill(SKRectI.Create(_w / 4, _h / 4, 300, 200), SKColors.Red);
             }
+            Measure(s, "按下存檔（拍下這一刻，寫檔在背景）", () => new MppFormat.Capture(doc).Dispose());
             Measure(s, "再存一次 .mpp（只改了幾格）", () => MppFormat.Save(doc, mpp));
             MeasureInBackground(s, "自動備份", () => MppFormat.Save(doc, Path.Combine(folder, "backup.mpp"), background: true));
 

@@ -162,6 +162,28 @@ public class MppPixelsTests : IDisposable
         using (var zip = ZipFile.OpenRead(_path)) Assert.NotNull(zip.GetEntry("thumbnail.png")); // 使用者自己存的要有
     }
 
+    /// <summary>使用者按下存檔就會接著畫，寫檔在那之後才做。</summary>
+    [Fact]
+    public void 拍好之後文件改了又關掉_寫出來的還是拍的那一刻()
+    {
+        using var original = new RasterLayer { Name = "圖" };
+        Scribble(original.Surface, new TileIndex(1, 1));
+        var doc = new Document(900, 700);
+        var layer = new RasterLayer();
+        foreach (var (idx, tile) in original.Surface.Tiles) layer.Surface.RestoreTile(idx, tile);
+        doc.Root.Add(layer);
+
+        using (var capture = new MppFormat.Capture(doc))
+        {
+            lock (doc.SyncRoot) layer.Surface.Fill(doc.Bounds, SKColors.Red);
+            doc.Dispose();
+            capture.WriteTo(_path);
+        }
+
+        using var saved = MppFormat.Load(_path);
+        AssertSamePixels(original, saved.Root.Children[0]);
+    }
+
     private static LayerPixelSource Source(int size, SKColor color, int revision)
     {
         using var bitmap = new SKBitmap(new SKImageInfo(size, size, SKColorType.Bgra8888, SKAlphaType.Premul));

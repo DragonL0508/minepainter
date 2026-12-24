@@ -1,6 +1,8 @@
 using MinePainter.App.Workspace;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.History;
 using MinePainter.Core.IO;
+using MinePainter.Core.Layers;
 using SkiaSharp;
 using Xunit;
 
@@ -91,6 +93,96 @@ public class OpenDocumentTests
 
         doc.CompleteSave(@"C:\x\a.mpp", version);
         Assert.True(doc.IsDirty, "存檔期間的編輯被存檔完成蓋掉了 —— 關視窗會不問就丟掉");
+    }
+
+    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"minepainter-{Guid.NewGuid():N}.mpp");
+
+    private static void Paint(OpenDocument doc, SKColor color)
+    {
+        var document = doc.Session.Document;
+        lock (document.SyncRoot) ((RasterLayer)document.ActiveLayer!).Surface.Fill(document.Bounds, color);
+        Edit(doc);
+    }
+
+    private static SKColor SavedColor(string path)
+    {
+        using var saved = MppFormat.Load(path);
+        using var image = Compositor.RenderComposite(saved);
+        using var bitmap = SKBitmap.FromImage(image);
+        return bitmap.GetPixel(30, 30);
+    }
+
+    [Fact]
+    public async Task 存檔途中照常可以改_檔案是按下那一刻的樣子()
+    {
+        using var doc = NewDocument();
+        var path = TempFile();
+        try
+        {
+            Paint(doc, SKColors.Red);
+            var saving = doc.SaveAsync(path);
+            Paint(doc, SKColors.Blue);
+            await saving;
+
+            Assert.Equal(SKColors.Red, SavedColor(path));
+            Assert.Equal(path, doc.FilePath);
+            Assert.True(doc.IsDirty, "途中改的不在檔案裡，關視窗卻不會問");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task 還沒寫完又存_同樣的內容不重寫_改過的排在後面()
+    {
+        using var doc = NewDocument();
+        var path = TempFile();
+        try
+        {
+            Paint(doc, SKColors.Red);
+            Task first, repeated, later;
+            using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) // 佔著檔案，第一次就寫不完
+            {
+                first = doc.SaveAsync(path);
+                repeated = doc.SaveAsync(path); // 按住 Ctrl+S 會一直重複送
+                Paint(doc, SKColors.Blue);
+                later = doc.SaveAsync(path);
+            }
+            Assert.Same(first, repeated);
+            Assert.NotSame(first, later);
+
+            await later;
+            Assert.True(first.IsCompletedSuccessfully);
+            Assert.Equal(SKColors.Blue, SavedColor(path));
+            Assert.False(doc.IsDirty);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task 上一次存檔失敗_排在後面的照樣存得成()
+    {
+        using var doc = NewDocument();
+        var path = TempFile();
+        try
+        {
+            Edit(doc);
+            var failed = doc.SaveAsync(Path.Combine(path, "沒有這個資料夾.mpp"));
+            var saved = doc.SaveAsync(path);
+            await Assert.ThrowsAnyAsync<IOException>(() => failed);
+            await saved;
+            Assert.Equal(path, doc.FilePath);
+            Assert.False(doc.IsDirty);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

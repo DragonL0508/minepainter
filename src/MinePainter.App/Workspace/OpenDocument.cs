@@ -1,3 +1,4 @@
+using MinePainter.Core.IO;
 using MinePainter.Core.Tools;
 
 namespace MinePainter.App.Workspace;
@@ -88,6 +89,36 @@ internal sealed class OpenDocument : IDisposable
             _lastNotifiedDirty = dirty;
         }
         if (flipped) StateChanged?.Invoke();
+    }
+
+    private (string Path, long StateId) _writing;
+
+    /// <summary>最近一次存檔（可能失敗）；沒有在寫就是已經完成的。</summary>
+    public Task Saving { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// 存成 .mpp，不擋手：當場拍下現在的樣子就返回，寫檔在背景，途中照常可以改（改的不算在這次裡，存完仍是 dirty）。
+    /// 上一次還沒寫完就排在它後面，同一個檔不能兩邊一起寫。進行中的編輯由呼叫端先落地。
+    /// </summary>
+    /// <param name="background">使用者會接著畫：只借少數核心。</param>
+    public Task SaveAsync(string path, bool background = true)
+    {
+        var version = CaptureSaveVersion();
+        // 正在寫的就是現在這個樣子，等它就好：按住 Ctrl+S 會一直重複送
+        if (!Saving.IsCompleted && _writing == (path, version)) return Saving;
+        var taken = new MppFormat.Capture(Session.Document); // 記憶體不夠會丟出去：先拍到手，才記下「正在寫這個」
+        _writing = (path, version);
+        return Saving = WriteAsync(taken, Saving);
+
+        async Task WriteAsync(MppFormat.Capture capture, Task previous)
+        {
+            using (capture)
+            {
+                await Task.WhenAny(previous); // 它失敗了由等它的人處理，不影響這一次
+                await Task.Run(() => capture.WriteTo(path, background: background));
+            }
+            CompleteSave(path, version);
+        }
     }
 
     /// <summary>存檔開始時先拿狀態身分：存檔期間的編輯不會被這次存檔涵蓋。</summary>

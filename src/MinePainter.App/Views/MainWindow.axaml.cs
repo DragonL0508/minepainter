@@ -78,7 +78,9 @@ public partial class MainWindow : Window
         BuildShortcutActions();
         BuildTabStrip();
         InitRecovery();
-        _closing = new ClosingFlow<DocumentTabView>(this, _openGate, () => _tabs.Where(t => t.Document.HasUnsavedChanges()),
+        _closing = new ClosingFlow<DocumentTabView>(this, _openGate,
+            () => ProgressDialog.IsRunning || _tabs.Any(t => !t.Document.Saving.IsCompleted),
+            () => _tabs.Where(t => t.Document.HasUnsavedChanges()),
             AskToSaveAsync, () => _backupTask, RecreateFloatingPanels);
         Closing += _closing.OnClosing;
         BuildEffectMenus();

@@ -13,6 +13,7 @@ using Material.Icons;
 using Material.Icons.Avalonia;
 using MinePainter.App.Controls;
 using MinePainter.App.Services;
+using MinePainter.App.Workspace;
 using MinePainter.Core.Adjustments;
 using MinePainter.Core.AI;
 using MinePainter.Core.Effects;
@@ -75,11 +76,12 @@ public partial class MainWindow
     private async void OnSaveAsClicked(object? sender, RoutedEventArgs e) => await SaveAsync(saveAs: true);
 
     /// <summary>
-    /// 存一個分頁（沒指定＝目前作用中的）。回傳是否真的存了檔（false = 使用者取消或失敗）。
+    /// 存一個分頁（沒指定＝目前作用中的），寫檔在背景，途中照常可以畫。回傳是否真的存了檔（false = 使用者取消或失敗）。
     /// 未存檔提示一定要指定分頁：提示開著時作用中的分頁可能被換掉（從檔案總管開另一個檔），
     /// 存到別份、原本那份沒存就關了。
     /// </summary>
-    private async Task<bool> SaveAsync(bool saveAs, DocumentTabView? tab = null)
+    /// <param name="closing">存完就要關掉它：寫完之前擋著不給改，不然那一秒畫下去的會跟著分頁一起沒了。</param>
+    private async Task<bool> SaveAsync(bool saveAs, DocumentTabView? tab = null, bool closing = false)
     {
         if (ProgressDialog.IsRunning)
         {
@@ -90,10 +92,6 @@ public partial class MainWindow
         tab ??= _activeTab;
         if (tab == null) return false;
         var document = tab.Document;
-        var session = document.Session;
-
-        CommitCanvasTextEdit();       // 存檔前先把進行中的編輯落地
-        session.CommitPendingEdits(); // 含變形框：開著存檔，存進去的是落地後的樣子
 
         var path = document.FilePath;
         if (saveAs || path == null)
@@ -111,26 +109,45 @@ public partial class MainWindow
 
         try
         {
-            // 寫檔丟背景執行緒（快照階段在 Save 內部鎖住文件，之後只讀不可變資料）。
-            // 存檔期間使用者可能又畫了東西：先拿版本，存完交給 OpenDocument 判斷還 dirty 不 dirty
-            //（快照一定在拿版本之後才拍，此判斷偏保守但安全）。
-            var doc = session.Document;
-            var saveVersion = document.CaptureSaveVersion();
-            await ProgressDialog.RunAsync(this, "儲存專案", p => MppFormat.Save(doc, path, p));
+            CommitCanvasTextEdit(); // 進行中的編輯先落地（含變形框、浮動內容）：存進去的是落地後的樣子
+            document.Session.CommitPendingEdits();
 
-            document.CompleteSave(path, saveVersion); // StateChanged 會刷新標題與分頁
-            if (!document.IsDirty) DropBackup(tab);   // 檔案已經是最新的
+            var earlier = document.Saving;
+            var saving = document.SaveAsync(path, background: !closing); // 寫完它自己發 StateChanged 刷新標題與分頁
+            if (closing) await WaitForSavingAsync(document);
+            if (ReferenceEquals(saving, earlier))
+            {
+                await Task.WhenAny(saving); // 同樣的內容正在寫：好了、壞了都由先按的那一次講
+                return saving.IsCompletedSuccessfully;
+            }
+
+            if (await Task.WhenAny(saving, Task.Delay(150)) != saving)
+            {
+                UpdateTitle(); // 標上「儲存中」
+                UpdateTabVisuals();
+                await saving;
+                Toasts.Show($"已儲存 {document.Name}");
+            }
+            await saving;
+
+            if (!document.IsDirty) DropBackup(tab); // 檔案已經是最新的
             RememberRecentFile(path);
             return true;
         }
         catch (Exception ex)
         {
+            UpdateTabVisuals(); // 拿掉「儲存中」
             Title = $"MinePainter — 儲存失敗：{ex.Message}";
             Toasts.Show($"儲存失敗：{ex.Message}");
             LogError("儲存", ex);
             return false;
         }
     }
+
+    /// <summary>還在背景寫的話等它寫完，期間擋著不給改（接下來就要關掉它了）。</summary>
+    private Task WaitForSavingAsync(OpenDocument document) => document.Saving.IsCompleted
+        ? Task.CompletedTask
+        : ProgressDialog.RunAsync(this, "儲存專案", _ => Task.WaitAny(document.Saving));
 
     /// <summary>
     /// 匯出成別的編輯器的專案檔。.psd：圖層、群組、可編輯文字、圖層樣式、調整圖層盡量保留（見 PsdFormat.Save）；
@@ -359,7 +376,7 @@ public partial class MainWindow
     {
         ActivateTab(tab); // 讓使用者看見要存的是哪一份
         var choice = await ShowUnsavedDialog(tab.Document.Name);
-        return choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab) ? UnsavedChoice.Cancel : choice;
+        return choice == UnsavedChoice.Save && !await SaveAsync(saveAs: false, tab, closing: true) ? UnsavedChoice.Cancel : choice;
     }
 
     private async Task<UnsavedChoice> ShowUnsavedDialog(string? docName = null)

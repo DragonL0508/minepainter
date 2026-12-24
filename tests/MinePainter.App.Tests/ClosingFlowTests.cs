@@ -20,12 +20,13 @@ public class ClosingFlowTests
         public List<string> Asked { get; } = [];
         public Func<UnsavedChoice> Answer { get; set; } = () => UnsavedChoice.Discard;
         public Task Backup { get; set; } = Task.CompletedTask;
+        public bool Busy { get; set; }
         public int NotClosed { get; private set; }
 
         public Harness(params string[] unsaved)
         {
             Unsaved.AddRange(unsaved);
-            var flow = new ClosingFlow<string>(Window, OpenGate, () => Unsaved, doc =>
+            var flow = new ClosingFlow<string>(Window, OpenGate, () => Busy, () => Unsaved, doc =>
             {
                 Asked.Add(doc);
                 return Task.FromResult(Answer());
@@ -120,18 +121,12 @@ public class ClosingFlowTests
     [AvaloniaFact]
     public async Task 存檔存到一半按關閉_等它寫完_剛存好的不再問()
     {
-        var app = new Harness("甲");
-        using var finish = new ManualResetEventSlim();
-        var save = ProgressDialog.RunAsync(app.Window, "儲存專案", _ =>
-        {
-            finish.Wait();
-            app.Unsaved.Clear();
-        });
-        app.PressClose(); // 進度視窗 150 ms 後才出來擋，這一下按得到
+        var app = new Harness("甲") { Busy = true };
+        app.PressClose();
         Assert.True(app.Window.IsVisible);
 
-        finish.Set();
-        await save;
+        app.Unsaved.Clear();
+        app.Busy = false;
         for (var i = 0; i < 1000 && app.Window.IsVisible; i++) await Task.Delay(10);
         Assert.False(app.Window.IsVisible);
         Assert.Empty(app.Asked);
