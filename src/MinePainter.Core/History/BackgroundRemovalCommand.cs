@@ -258,22 +258,8 @@ public static class BackgroundRemovalCommand
     /// <summary>讀 rect（圖層座標）的 premul BGRA 像素；沒有 tile 的地方是 0。</summary>
     internal static unsafe uint[] ReadRegion(TileSurface surface, SKRectI rect)
     {
-        var pixels = new uint[rect.Width * rect.Height];
-        foreach (var idx in TileIndex.CoveringRect(rect))
-        {
-            var tile = surface.GetTileForRead(idx);
-            if (tile == null) continue;
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, rect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            var src = (uint*)tile.Pixels;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var srcRow = src + (y - tileRect.Top) * Tile.Size + (inter.Left - tileRect.Left);
-                new ReadOnlySpan<uint>(srcRow, inter.Width)
-                    .CopyTo(pixels.AsSpan((y - rect.Top) * rect.Width + (inter.Left - rect.Left), inter.Width));
-            }
-        }
+        var pixels = GC.AllocateUninitializedArray<uint>(rect.Width * rect.Height); // CopyTo 會寫滿
+        fixed (uint* p = pixels) surface.CopyTo(rect, (IntPtr)p, rect.Width * 4);
         return pixels;
     }
 

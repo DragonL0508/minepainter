@@ -76,7 +76,8 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 
 ### 文件與像素的鐵律
 
-1. **所有像素讀寫都在 `Document.SyncRoot` 內。** 合成器在背景執行緒讀，工具在 UI 執行緒寫；連 `Snapshot()` 也要在鎖內。長時間的運算（推論、重取樣）在鎖外做，只在讀出／寫回時短暫持鎖。
+1. **所有像素讀寫都在 `Document.SyncRoot` 內。** 合成器在背景執行緒讀，工具在 UI 執行緒寫；連 `Snapshot()` 也要在鎖內。長時間的運算（推論、重取樣）在鎖外做，只在讀出／寫回時短暫持鎖。鎖內要分給多核心只能用 `Compositing/CompositeWorkers`，**不要用 `Parallel.For`**：它等的是 ThreadPool，池子裡剛好有人在等同一把鎖，整個行程就卡死。
+   沿遮罩往圖層寫像素（筆劃落地、油漆桶、填色、清除、提起挖洞）只有 `Tiles/MaskPainter` 一條路；整格同色、複製圖層、undo 快照都是**共用 tile**（誰先寫誰才複製）。守門：`MaskPainterTests`、`TileSurfaceTests`。
 2. **一個使用者動作＝一步 undo。** 每個改文件的指令都 `History.Push` 一個 `IHistoryEntry`；多個子步驟用 `CompositeHistoryEntry` 綁成一步。像素變更用 `TileDeltaEntry.Capture`（只存動到的格）；互為反操作的（翻轉、旋轉）不存像素。undo 之後畫面上「什麼都沒變」的空步驟是 bug。
 3. **UI 走 `EditorSession.Undo/Redo`**，不直接碰 `HistoryManager`（它是 internal）。session 會先落地浮動內容與變形。
 4. **文字圖層不變式：有物件（文字／形狀）的圖層永遠沒有像素。** 任何會往圖層寫像素的入口（筆刷、貼上、填滿、去背、合併）遇到文字圖層要拒絕或改貼到新圖層。守門：`TextLayerInvariantTests`。
@@ -134,7 +135,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 - **App 測試走 Avalonia.Headless**（`[AvaloniaFact]`，`TestApp` 只載 FluentTheme），合成的滑鼠鍵盤只進 headless 視窗。**絕對不對使用者的桌面注入輸入、不搶焦點**；要看真的畫面只用被動截圖。
 - 需要外部資源的測試（模型、API Key）用環境變數開關（`MINEPAINTER_TEST_MODELS`），沒設就跳過或走本機替代，CI 上一定要能跑。
 - 偶發失敗不是「再跑一次」：效果快取、合成器都是多執行緒，偶發＝競態，找到根因（`RenderLayerNow` 等 worker 的那類修法）。
-- **commit 前 `dotnet test MinePainter.sln` 全綠、建置零警告。** CI 跑同一組：每次 push 到 `main` 與每個 PR 都跑（`.github/workflows/ci.yml`），發版前 `release.yml` 再跑一次。
+- **commit 前 `dotnet test MinePainter.sln` 全綠、建置零警告。** CI 跑同一組：每次 push 到 `main` 或 `perf/**` 分支、每個 PR 都跑（`.github/workflows/ci.yml`）；大改動先推 `perf/**` 讓 GitHub 跑完整測試，綠了才進 `main`，不必佔用自己的電腦。發版前 `release.yml` 再跑一次。
 
 ### 除錯鉤子
 

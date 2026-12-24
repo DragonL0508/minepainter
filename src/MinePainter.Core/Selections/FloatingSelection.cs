@@ -168,7 +168,8 @@ public sealed class FloatingSelection : IDisposable
 
         // 3) 從原圖層挖掉這塊（DstOut）
         var before = layer.Surface.Snapshot();
-        EraseFromLayer(layer, selection, docBounds);
+        // 只挖 docBounds 內：那就是上面取出來的範圍，挖多了等於弄丟像素
+        MaskPainter.Paint(layer, selection.Mask, docBounds, SKColors.White, SKBlendMode.DstOut);
 
         return new FloatingSelection(layer.Id, lifted, docBounds, before, selection)
         {
@@ -340,41 +341,6 @@ public sealed class FloatingSelection : IDisposable
         using var maskImage = maskSurface.Snapshot();
         using var paint = new SKPaint { BlendMode = SKBlendMode.DstIn };
         canvas.DrawImage(maskImage, 0, 0, paint);
-    }
-
-    private static unsafe void EraseFromLayer(RasterLayer layer, SelectionMask selection, SKRectI docBounds)
-    {
-        var maskInfo = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-        using var paint = new SKPaint { BlendMode = SKBlendMode.DstOut, Color = SKColors.White };
-
-        var layerRect = new SKRectI(
-            docBounds.Left - layer.Offset.X, docBounds.Top - layer.Offset.Y,
-            docBounds.Right - layer.Offset.X, docBounds.Bottom - layer.Offset.Y);
-
-        foreach (var layerIdx in TileIndex.CoveringRect(layerRect))
-        {
-            if (layer.Surface.GetTileForRead(layerIdx) == null) continue;
-            var tile = layer.Surface.GetTileForWrite(layerIdx);
-            using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-            var tileRect = layerIdx.ToPixelRect();
-            canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
-
-            var tileDoc = SKRectI.Create(
-                tileRect.Left + layer.Offset.X, tileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
-            foreach (var (maskIdx, maskTile) in selection.Mask.TilesIn(tileDoc))
-            {
-                var maskRect = maskIdx.ToPixelRect();
-                fixed (byte* ptr = maskTile.Alpha)
-                {
-                    using var img = SKImage.FromPixels(maskInfo, (IntPtr)ptr, MaskTile.Size);
-                    canvas.DrawImage(img, maskRect.Left, maskRect.Top, paint);
-                }
-            }
-            canvas.Flush();
-
-            if (tile.IsBlank()) layer.Surface.RemoveTile(layerIdx);
-        }
     }
 
     public void Dispose()

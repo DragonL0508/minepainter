@@ -1,10 +1,10 @@
-# 每次 push 到 main、每個 PR 都跑一次：建置零警告（TreatWarningsAsErrors）＋ 全部測試（Core ＋ App headless）。
+# 每次 push 到 main 或 perf/** 分支、每個 PR 都跑一次：建置零警告（TreatWarningsAsErrors）＋ 全部測試（Core ＋ App headless）。
 # release.yml 發版前也跑同一組；這裡是讓它在每個 commit 就擋下來，而不是等到要發版才發現。
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "perf/**"] # 大改動先在分支上跑完整測試，綠了才進 main
     paths-ignore:
       - "docs/**"
       - "**/*.md"

@@ -13,8 +13,14 @@ namespace MinePainter.Core.Tiles;
 /// </summary>
 public sealed class TilePool : IDisposable
 {
-    /// <summary>全域共用池；Document 與快取預設都用這個。</summary>
-    public static TilePool Shared { get; } = new();
+    /// <summary>
+    /// 全域共用池；Document 與快取預設都用這個。保留上限跟著實體記憶體走（1/64，64～512 MB）：
+    /// 8000×4501 一層就 576 格，池子裝不下的話每次整層操作都要跟系統重新要、再還回去，光這樣就十幾毫秒。
+    /// </summary>
+    public static TilePool Shared { get; } = new()
+    {
+        MaxFreeTiles = (int)Math.Clamp((long)AI.SystemMemory.TotalPhysicalBytes / 64 / Tile.BytesPerTile, 256, 2048),
+    };
 
     private readonly ConcurrentBag<IntPtr> _free = new();
     private long _rented;

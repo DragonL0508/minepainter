@@ -436,10 +436,7 @@ public static class LayerCommands
     {
         var copy = new RasterLayer { Offset = source.Offset };
         foreach (var (idx, tile) in source.Surface.Tiles)
-        {
-            var dst = copy.Surface.GetTileForWrite(idx);
-            tile.PixelSpan.CopyTo(dst.PixelSpan);
-        }
+            copy.Surface.RestoreTile(idx, tile); // 共用同一份像素，誰先改哪一格才複製那一格
         foreach (var element in source.Elements)
             copy.AddElement(element with { Id = Guid.NewGuid() });
 

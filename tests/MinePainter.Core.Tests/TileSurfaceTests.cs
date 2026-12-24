@@ -133,4 +133,99 @@ public class TileSurfaceTests
         Assert.Equal(20, span[offset + 1]); // G
         Assert.Equal(10, span[offset + 2]); // R
     }
+
+    [Fact]
+    public void 共用的格_誰先寫誰才分家()
+    {
+        using var a = new TileSurface();
+        using var b = new TileSurface();
+        var idx = new TileIndex(-1, 2);
+        a.GetTileForWrite(idx).PixelSpan[7] = 0x11;
+        var version = a.GetTileForRead(idx)!.Version;
+
+        b.RestoreTile(idx, a.GetTileForRead(idx));
+        Assert.Same(a.GetTileForRead(idx), b.GetTileForRead(idx));
+        Assert.Equal(version, a.GetTileForRead(idx)!.Version); // 內容沒變就不換號，別讓原主人的貼圖重傳
+
+        b.GetTileForWrite(idx).PixelSpan[7] = 0x22;
+        Assert.Equal(0x11, a.GetTileForRead(idx)!.PixelSpan[7]);
+        Assert.Equal(0x22, b.GetTileForRead(idx)!.PixelSpan[7]);
+    }
+
+    [Fact]
+    public void 整格覆寫_不動到握著舊內容的快照()
+    {
+        using var surface = new TileSurface();
+        var idx = new TileIndex(0, 0);
+        surface.GetTileForWrite(idx).PixelSpan.Fill(0x33);
+        using var snapshot = surface.Snapshot();
+        var before = surface.GetTileForRead(idx)!.Version;
+
+        var tile = surface.GetTileForOverwrite(idx);
+        tile.PixelSpan.Fill(0x44);
+
+        Assert.Equal(0x33, snapshot.GetTile(idx)!.PixelSpan[0]);
+        Assert.Equal(0x44, surface.GetTileForRead(idx)!.PixelSpan[0]);
+        Assert.NotEqual(before, surface.GetTileForRead(idx)!.Version); // 顯示端靠它重傳
+        Assert.False(tile.IsShared);
+    }
+
+    [Fact]
+    public void 純色底_整格共用一份像素_畫了才分家()
+    {
+        var pool = new TilePool();
+        using (var surface = new TileSurface(pool))
+        {
+            surface.Fill(new SKRectI(0, 0, 8 * Tile.Size + 10, 4 * Tile.Size), SKColors.White);
+            Assert.Equal(9 * 4, surface.TileCount);
+            Assert.Equal(1 + 4, pool.RentedCount); // 32 格共用一份，只有右緣沒滿的 4 格各自一份
+
+            surface.GetTileForWrite(new TileIndex(3, 1)).PixelSpan[0] = 0;
+            Assert.Equal(255, surface.GetTileForRead(new TileIndex(4, 1))!.PixelSpan[0]);
+        }
+        Assert.Equal(0, pool.RentedCount); // 引用有借有還
+    }
+
+    [Fact]
+    public unsafe void 整塊搬進搬出_跨格與負座標都逐像素相同()
+    {
+        const int w = 1700, h = 1300; // 夠多格，走平行那條路
+        var source = new uint[w * h];
+        for (var i = 0; i < source.Length; i++) source[i] = (uint)i * 2654435761u | 0xFF000000u;
+
+        using var surface = new TileSurface();
+        var at = new SKPointI(-300, -77);
+        fixed (uint* p = source)
+        {
+            using var pixmap = new SKPixmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul), (IntPtr)p, w * 4);
+            surface.CopyFrom(pixmap, at);
+        }
+
+        // 讀比寫進去大一圈的範圍：多出來的部分要是 0，不能是目的緩衝原本的垃圾
+        var rect = new SKRectI(at.X - 5, at.Y - 600, at.X + w + 9, at.Y + h + 3);
+        var read = new uint[rect.Width * rect.Height];
+        Array.Fill(read, 0xDEADBEEFu);
+        fixed (uint* p = read) surface.CopyTo(rect, (IntPtr)p, rect.Width * 4);
+
+        for (var y = 0; y < rect.Height; y++)
+        for (var x = 0; x < rect.Width; x++)
+        {
+            int sx = x - 5, sy = y - 600;
+            var expected = sx >= 0 && sy >= 0 && sx < w && sy < h ? source[sy * w + sx] : 0u;
+            if (read[y * rect.Width + x] != expected)
+                Assert.Fail($"({sx},{sy}) 應為 {expected:X8}，讀到 {read[y * rect.Width + x]:X8}");
+        }
+    }
+
+    [Fact]
+    public void 分工做事_有一份失敗要丟出來()
+    {
+        var done = 0;
+        Assert.Throws<InvalidOperationException>(() => Compositing.CompositeWorkers.Run(100, i =>
+        {
+            if (i == 37) throw new InvalidOperationException();
+            Interlocked.Increment(ref done);
+        }));
+        Assert.Equal(99, done); // 其餘照做完：回來之後不會還有人在寫
+    }
 }

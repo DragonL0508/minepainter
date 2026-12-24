@@ -175,58 +175,14 @@ public class BrushTool : ITool, IBrushCursorTool
     }
 
     /// <summary>把筆劃遮罩以正確語意烙進圖層（在 SyncRoot 內）。</summary>
-    internal static unsafe void CommitStroke(RasterLayer layer, StrokeBuffer buffer)
+    internal static void CommitStroke(RasterLayer layer, StrokeBuffer buffer)
     {
-        var color = buffer.IsEraser
-            ? SKColors.White.WithAlpha((byte)(buffer.Opacity * 255))
-            : buffer.Color.WithAlpha((byte)(buffer.Color.Alpha * buffer.Opacity));
-        var blend = buffer.IsEraser ? SKBlendMode.DstOut : SKBlendMode.SrcOver;
-
-        using var paint = new SKPaint { Color = color, BlendMode = blend };
-        var maskInfo = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-
-        // 受影響的「圖層 tile」：stroke 是 doc 座標，先轉圖層座標
-        var strokeDoc = buffer.DirtyBounds;
-        var strokeLayer = new SKRectI(
-            strokeDoc.Left - layer.Offset.X, strokeDoc.Top - layer.Offset.Y,
-            strokeDoc.Right - layer.Offset.X, strokeDoc.Bottom - layer.Offset.Y);
-
-        foreach (var layerIdx in TileIndex.CoveringRect(strokeLayer))
-        {
-            var layerTileRect = layerIdx.ToPixelRect();
-            var tileDoc = SKRectI.Create(
-                layerTileRect.Left + layer.Offset.X, layerTileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
-
-            // 筆劃外接矩形裡沒被畫到的格不要 GetTileForWrite：快照在，每格都會整格複製、還被當成「有變」
-            // 記進 undo（4K 上一條對角線就是 64 MB）。只保留原本順手回收全透明格的行為。
-            if (!buffer.Mask.TilesIn(tileDoc).Any())
-            {
-                if (layer.Surface.GetTileForRead(layerIdx) is { } idle && idle.IsBlank())
-                    layer.Surface.RemoveTile(layerIdx);
-                continue;
-            }
-
-            var layerTile = layer.Surface.GetTileForWrite(layerIdx);
-            using var surface = SKSurface.Create(Tile.Info, layerTile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-
-            // canvas 座標 = 圖層 tile 內部；把 doc 座標的 mask 對位過來
-            canvas.Translate(-layerTileRect.Left - layer.Offset.X, -layerTileRect.Top - layer.Offset.Y);
-
-            foreach (var (maskIdx, maskTile) in buffer.Mask.TilesIn(tileDoc))
-            {
-                var maskRect = maskIdx.ToPixelRect(); // doc 座標
-                fixed (byte* ptr = maskTile.Alpha)
-                {
-                    using var img = SKImage.FromPixels(maskInfo, (IntPtr)ptr, MaskTile.Size);
-                    canvas.DrawImage(img, maskRect.Left, maskRect.Top, paint);
-                }
-            }
-            canvas.Flush();
-
-            if (layerTile.IsBlank())
-                layer.Surface.RemoveTile(layerIdx); // 橡皮擦擦光的格回收
-        }
+        if (buffer.IsEraser)
+            MaskPainter.Paint(layer, buffer.Mask, buffer.DirtyBounds,
+                SKColors.White.WithAlpha((byte)(buffer.Opacity * 255)), SKBlendMode.DstOut);
+        else
+            MaskPainter.Paint(layer, buffer.Mask, buffer.DirtyBounds,
+                buffer.Color.WithAlpha((byte)(buffer.Color.Alpha * buffer.Opacity)), SKBlendMode.SrcOver);
     }
 }
 

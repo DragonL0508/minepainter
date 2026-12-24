@@ -46,8 +46,8 @@ public sealed class FillTool : ITool
                 : region;
 
             using var before = layer.Surface.Snapshot();
-            dirty = mask.Bounds;
-            FillMasked(layer, mask, session.Foreground);
+            dirty = SKRectI.Intersect(mask.Mask.TileExtent, doc.Bounds);
+            MaskPainter.Paint(layer, mask.Mask, dirty, session.Foreground, SKBlendMode.SrcOver);
 
             var affected = new SKRectI(
                 dirty.Left - layer.Offset.X, dirty.Top - layer.Offset.Y,
@@ -57,39 +57,6 @@ public sealed class FillTool : ITool
 
         if (entry != null) session.History.Push(entry);
         layer.Invalidate(dirty);
-    }
-
-    private static unsafe void FillMasked(RasterLayer layer, SelectionMask mask, SKColor color)
-    {
-        using var paint = new SKPaint { Color = color, BlendMode = SKBlendMode.SrcOver };
-        var maskInfo = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-
-        var docRect = mask.Bounds;
-        var layerRect = new SKRectI(
-            docRect.Left - layer.Offset.X, docRect.Top - layer.Offset.Y,
-            docRect.Right - layer.Offset.X, docRect.Bottom - layer.Offset.Y);
-
-        foreach (var layerIdx in TileIndex.CoveringRect(layerRect))
-        {
-            var layerTile = layer.Surface.GetTileForWrite(layerIdx);
-            using var surface = SKSurface.Create(Tile.Info, layerTile.Pixels, Tile.RowBytes);
-            var canvas = surface.Canvas;
-            var layerTileRect = layerIdx.ToPixelRect();
-            canvas.Translate(-layerTileRect.Left - layer.Offset.X, -layerTileRect.Top - layer.Offset.Y);
-
-            var tileDoc = SKRectI.Create(
-                layerTileRect.Left + layer.Offset.X, layerTileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
-            foreach (var (maskIdx, maskTile) in mask.Mask.TilesIn(tileDoc))
-            {
-                var maskRect = maskIdx.ToPixelRect();
-                fixed (byte* ptr = maskTile.Alpha)
-                {
-                    using var img = SKImage.FromPixels(maskInfo, (IntPtr)ptr, MaskTile.Size);
-                    canvas.DrawImage(img, maskRect.Left, maskRect.Top, paint);
-                }
-            }
-            canvas.Flush();
-        }
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session)

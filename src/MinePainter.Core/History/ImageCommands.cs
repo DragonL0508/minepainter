@@ -188,27 +188,10 @@ public static class ImageCommands
     }
 
     /// <summary>把表面某範圍（圖層座標）讀成 SKBitmap（premul BGRA）。</summary>
-    public static unsafe SKBitmap ReadRegion(TileSurface surface, SKRectI rect)
+    public static SKBitmap ReadRegion(TileSurface surface, SKRectI rect)
     {
         var bitmap = new SKBitmap(new SKImageInfo(rect.Width, rect.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
-        var dst = (uint*)bitmap.GetPixels();
-        new Span<uint>(dst, rect.Width * rect.Height).Clear();
-
-        foreach (var idx in TileIndex.CoveringRect(rect))
-        {
-            var tile = surface.GetTileForRead(idx);
-            if (tile == null) continue;
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, rect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-            var src = (uint*)tile.Pixels;
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var srcRow = src + (y - tileRect.Top) * Tile.Size + (inter.Left - tileRect.Left);
-                var dstRow = dst + (y - rect.Top) * rect.Width + (inter.Left - rect.Left);
-                new ReadOnlySpan<uint>(srcRow, inter.Width).CopyTo(new Span<uint>(dstRow, inter.Width));
-            }
-        }
+        surface.CopyTo(rect, bitmap.GetPixels(), bitmap.RowBytes);
         return bitmap;
     }
 

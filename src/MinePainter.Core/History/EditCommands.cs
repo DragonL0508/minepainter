@@ -49,7 +49,7 @@ public static class EditCommands
         PaintSelection(session, session.Foreground, "填滿選取範圍");
 
     /// <summary>color 為 null = 清除；否則以該色填入。兩者只差一個 blend mode。</summary>
-    private static unsafe void PaintSelection(EditorSession session, SKColor? color, string label)
+    private static void PaintSelection(EditorSession session, SKColor? color, string label)
     {
         var doc = session.Document;
         if (doc.ActiveLayer is not RasterLayer layer)
@@ -66,7 +66,8 @@ public static class EditCommands
         session.CommitFloating();
 
         var selection = session.Selection;
-        var docRect = selection is { IsEmpty: false } ? selection.Bounds : doc.Bounds;
+        // 用有格子的範圍而不是選取的 Bounds：後者只框 ≥128，反鋸齒邊最外圈會畫不到、也不進 undo
+        var docRect = selection is { IsEmpty: false } ? selection.Mask.TileExtent : doc.Bounds;
         docRect = SKRectI.Intersect(docRect, doc.Bounds);
         if (docRect.Width <= 0 || docRect.Height <= 0) return;
 
@@ -105,49 +106,9 @@ public static class EditCommands
                 layer.TakePixelSource(); // 舊的留給 undo
             }
 
-            var paint = new SKPaint
-            {
-                Color = color ?? SKColors.White,
-                BlendMode = color.HasValue ? SKBlendMode.SrcOver : SKBlendMode.DstOut,
-            };
-            var maskInfo = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-
-            foreach (var idx in TileIndex.CoveringRect(layerRect))
-            {
-                var tile = layer.Surface.GetTileForWrite(idx);
-                using var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-                var canvas = surface.Canvas;
-                var tileRect = idx.ToPixelRect();
-                canvas.Translate(-tileRect.Left - layer.Offset.X, -tileRect.Top - layer.Offset.Y);
-                canvas.ClipRect(SKRect.Create(docRect.Left, docRect.Top, docRect.Width, docRect.Height));
-
-                if (selection is { IsEmpty: false } mask)
-                {
-                    // 用遮罩的覆蓋度當筆刷，軟邊界自然保留
-                    var tileDoc = SKRectI.Create(
-                        tileRect.Left + layer.Offset.X, tileRect.Top + layer.Offset.Y, Tile.Size, Tile.Size);
-                    foreach (var (maskIdx, maskTile) in mask.Mask.TilesIn(tileDoc))
-                    {
-                        var maskRect = maskIdx.ToPixelRect();
-                        if (!maskRect.IntersectsWith(docRect)) continue;
-                        fixed (byte* ptr = maskTile.Alpha)
-                        {
-                            using var img = SKImage.FromPixels(maskInfo, (IntPtr)ptr, MaskTile.Size);
-                            canvas.DrawImage(img, maskRect.Left, maskRect.Top, paint);
-                        }
-                    }
-                }
-                else
-                {
-                    canvas.DrawRect(
-                        SKRect.Create(docRect.Left, docRect.Top, docRect.Width, docRect.Height), paint);
-                }
-                canvas.Flush();
-
-                if (tile.IsBlank()) layer.Surface.RemoveTile(idx);
-            }
-
-            paint.Dispose();
+            // 用遮罩的覆蓋度當筆刷，軟邊界自然保留
+            MaskPainter.Paint(layer, selection is { IsEmpty: false } ? selection.Mask : null, docRect,
+                color ?? SKColors.White, color.HasValue ? SKBlendMode.SrcOver : SKBlendMode.DstOut);
             if (!color.HasValue) EraseBeyondCanvas(layer, selection, doc.Bounds, touchedRect);
             entry = TileDeltaEntry.Capture(label, layer, before, touchedRect);
             if (sourceAfter != null)

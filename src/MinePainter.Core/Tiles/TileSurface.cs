@@ -1,4 +1,5 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
@@ -114,6 +115,24 @@ public sealed class TileSurface : IDisposable
         return tile;
     }
 
+    /// <summary>
+    /// 整格都會被寫滿時用：不清零，共享中也不複製舊內容（那 256 KB 馬上就被蓋掉）。
+    /// 呼叫端必須寫滿 65,536 個像素 —— 漏寫的地方會露出池子裡上一個使用者的像素。
+    /// </summary>
+    public Tile GetTileForOverwrite(TileIndex idx)
+    {
+        Interlocked.Increment(ref _revision);
+        if (_tiles.TryGetValue(idx, out var tile) && !tile.IsShared)
+        {
+            tile.BumpVersion();
+            return tile;
+        }
+        var fresh = Tile.Rent(_pool, zeroed: false); // 新的 tile 自帶新版本號
+        _tiles[idx] = fresh;
+        tile?.Release();
+        return fresh;
+    }
+
     /// <summary>移除並釋放一格（例如 commit 後發現全透明）。</summary>
     public void RemoveTile(TileIndex idx)
     {
@@ -151,18 +170,49 @@ public sealed class TileSurface : IDisposable
         return new TileSnapshot(dict);
     }
 
-    /// <summary>把快照的 tile 裝回（undo/redo 用）：整格替換，接手快照的引用。</summary>
+    /// <summary>
+    /// 讓這一格指向既有的 tile（undo／redo 裝回快照、複製圖層共用像素）：不複製，誰先寫誰才複製。
+    ///
+    /// 不換版本號：號碼全域唯一、共享中的 tile 又不可能被就地改寫，同一個號碼一定是同一份內容。
+    /// 換了反而害到別人 —— 純色底的每一格是同一個 tile，還原其中一格會讓整張圖的貼圖全部重傳。
+    /// </summary>
     public void RestoreTile(TileIndex idx, Tile? tile)
     {
         Interlocked.Increment(ref _revision);
+        tile?.AddRef(); // 先佔住再放舊的：兩者可能是同一格
         if (_tiles.TryRemove(idx, out var old)) old.Release();
-        if (tile != null)
-        {
-            tile.AddRef();
-            tile.BumpVersion(); // 換了內容就得換版本號，否則顯示端會沿用上一份貼圖（undo 後畫面不動）
-            _tiles[idx] = tile;
-        }
+        if (tile != null) _tiles[idx] = tile;
     }
+
+    /// <summary>
+    /// 對範圍碰到的每一格做一件事，格數多就分給合成執行緒（單執行緒搬 144 MB 要 40 ms 以上）。
+    /// 呼叫端握著 Document.SyncRoot，所以 body 絕不能取鎖；格與格不重疊，容器可以同時寫。
+    /// </summary>
+    private static void ForEachCell(SKRectI rect, Action<TileIndex> body)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        var first = TileIndex.FromPixel(rect.Left, rect.Top);
+        var last = TileIndex.FromPixel(rect.Right - 1, rect.Bottom - 1);
+        var columns = last.X - first.X + 1;
+        CompositeWorkers.Run(columns * (last.Y - first.Y + 1),
+            i => body(new TileIndex(first.X + i % columns, first.Y + i / columns)));
+    }
+
+    /// <summary>把範圍內的像素抄到一塊連續的緩衝（premul BGRA），沒有 tile 的地方寫 0。</summary>
+    public unsafe void CopyTo(SKRectI rect, IntPtr destination, int rowBytes) => ForEachCell(rect, idx =>
+    {
+        var tileRect = idx.ToPixelRect();
+        var inter = SKRectI.Intersect(tileRect, rect);
+        var tile = GetTileForRead(idx);
+        for (var y = inter.Top; y < inter.Bottom; y++)
+        {
+            var dst = new Span<uint>(
+                (byte*)destination + (long)(y - rect.Top) * rowBytes + (inter.Left - rect.Left) * 4L, inter.Width);
+            if (tile == null) dst.Clear();
+            else new ReadOnlySpan<uint>((uint*)tile.Pixels + (y - tileRect.Top) * Tile.Size + (inter.Left - tileRect.Left), inter.Width)
+                .CopyTo(dst);
+        }
+    });
 
     /// <summary>從 SKPixmap 匯入像素（來源須為 BGRA8888 premul），寫到 destPos 起。</summary>
     public void CopyFrom(SKPixmap src, SKPointI destPos)
@@ -171,37 +221,46 @@ public sealed class TileSurface : IDisposable
             throw new ArgumentException($"來源必須是 Bgra8888，實際為 {src.ColorType}");
 
         var destRect = SKRectI.Create(destPos.X, destPos.Y, src.Width, src.Height);
-        foreach (var idx in TileIndex.CoveringRect(destRect))
+        var srcPixels = src.GetPixels();
+        var srcRowBytes = src.RowBytes;
+        ForEachCell(destRect, idx =>
         {
             var tileRect = idx.ToPixelRect();
-            if (!tileRect.IntersectsWith(destRect)) continue;
             var inter = SKRectI.Intersect(tileRect, destRect);
-
-            var tile = GetTileForWrite(idx);
-            using var dstPixmap = tile.AsPixmap();
+            var tile = inter == tileRect ? GetTileForOverwrite(idx) : GetTileForWrite(idx);
             unsafe
             {
-                var srcBase = (byte*)src.GetPixels();
-                var dstBase = (byte*)dstPixmap.GetPixels();
                 for (var y = inter.Top; y < inter.Bottom; y++)
                 {
-                    var srcRow = srcBase + (y - destPos.Y) * src.RowBytes + (inter.Left - destPos.X) * 4;
-                    var dstRow = dstBase + (y - tileRect.Top) * Tile.RowBytes + (inter.Left - tileRect.Left) * 4;
+                    var srcRow = (byte*)srcPixels + (long)(y - destPos.Y) * srcRowBytes + (inter.Left - destPos.X) * 4;
+                    var dstRow = (byte*)tile.Pixels + (y - tileRect.Top) * Tile.RowBytes + (inter.Left - tileRect.Left) * 4;
                     Buffer.MemoryCopy(srcRow, dstRow, inter.Width * 4, inter.Width * 4);
                 }
             }
-        }
+        });
     }
 
-    /// <summary>以純色填滿矩形（premul 寫入）。</summary>
+    /// <summary>以純色填滿矩形（premul 寫入）。整格填滿的那些共用同一個 tile：3600 萬像素的底色只佔 256 KB，畫到哪格才分家。</summary>
     public void Fill(SKRectI rect, SKColor color)
     {
         var premul = SKPreMultipliedColor(color);
+        Tile? solid = null;
         foreach (var idx in TileIndex.CoveringRect(rect))
         {
             var tileRect = idx.ToPixelRect();
             var inter = SKRectI.Intersect(tileRect, rect);
             if (inter.Width <= 0 || inter.Height <= 0) continue;
+
+            if (inter == tileRect)
+            {
+                if (solid == null)
+                {
+                    solid = Tile.Rent(_pool, zeroed: false);
+                    unsafe { new Span<uint>((void*)solid.Pixels, Tile.Size * Tile.Size).Fill(premul); }
+                }
+                RestoreTile(idx, solid);
+                continue;
+            }
 
             var tile = GetTileForWrite(idx);
             unsafe
@@ -214,6 +273,7 @@ public sealed class TileSurface : IDisposable
                 }
             }
         }
+        solid?.Release(); // 各格各握一份，這裡放掉自己那份
     }
 
     private static uint SKPreMultipliedColor(SKColor c)

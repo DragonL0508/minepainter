@@ -50,6 +50,38 @@ public sealed class MaskSurface
     }
 
     /// <summary>
+    /// 有格子的範圍（tile 對齊）。要涵蓋「有任何覆蓋」的像素時用這個，不是 <see cref="Bounds"/> ——
+    /// 選取的 Bounds 只框 ≥128 的部分，反鋸齒邊最外圈不在裡面。
+    /// </summary>
+    public SKRectI TileExtent
+    {
+        get
+        {
+            var extent = SKRectI.Empty;
+            foreach (var idx in _tiles.Keys)
+                extent = extent.IsEmpty ? idx.ToPixelRect() : SKRectI.Union(extent, idx.ToPixelRect());
+            return extent;
+        }
+    }
+
+    /// <summary>範圍內是不是每個像素都是滿的（255）。整格清掉、整格蓋滿的捷徑靠它分辨。</summary>
+    public bool IsSolid(SKRectI rect)
+    {
+        foreach (var idx in TileIndex.CoveringRect(rect))
+        {
+            if (!_tiles.TryGetValue(idx, out var tile)) return false;
+            var tileRect = idx.ToPixelRect();
+            var part = SKRectI.Intersect(tileRect, rect);
+            for (var y = part.Top; y < part.Bottom; y++)
+            {
+                var row = tile.Alpha.AsSpan((y - tileRect.Top) * MaskTile.Size + (part.Left - tileRect.Left), part.Width);
+                if (row.IndexOfAnyExcept((byte)255) >= 0) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 以「取大值」把 dab 遮罩蓋上（wash 語意：同筆劃重疊不會加深）。
     /// dab 為 dabW×dabH 的 8-bit 覆蓋度，左上角放在 topLeft（doc 座標）。
     /// clip 非 null 時逐像素乘上其覆蓋度（選取遮罩裁切）。
