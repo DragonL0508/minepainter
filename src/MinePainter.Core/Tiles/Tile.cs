@@ -1,4 +1,5 @@
-﻿using SkiaSharp;
+﻿using System.Runtime.InteropServices;
+using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
 
@@ -23,6 +24,8 @@ public sealed unsafe class Tile
     private readonly TilePool _pool;
     private IntPtr _pixels;
     private int _refCount;
+    private IntPtr _mips;     // 縮小版（見 TileMip）：第一次要用才配置，跟著這格一起釋放
+    private long _mipVersion; // 縮小版是照哪個內容版本算的
 
     private Tile(TilePool pool, IntPtr pixels)
     {
@@ -95,6 +98,7 @@ public sealed unsafe class Tile
         {
             var p = Interlocked.Exchange(ref _pixels, IntPtr.Zero);
             if (p != IntPtr.Zero) _pool.Return(p);
+            NativeMemory.AlignedFree((void*)Interlocked.Exchange(ref _mips, IntPtr.Zero));
         }
         else if (count < 0)
         {
@@ -126,6 +130,28 @@ public sealed unsafe class Tile
         for (var i = 0; i < BytesPerTile / sizeof(ulong); i++)
             if (p[i] != 0) return false;
         return true;
+    }
+
+    /// <summary>
+    /// 三階縮小版的起點；內容換過就重算。重算是就地寫：會過期代表剛被寫過，寫的時候沒有別人持有這格，
+    /// 兩條執行緒同時發現過期也只是各寫一遍一樣的內容。
+    /// </summary>
+    internal IntPtr Mips()
+    {
+        ThrowIfDead();
+        var version = Version;
+        var mips = Volatile.Read(ref _mips);
+        if (mips != IntPtr.Zero && Volatile.Read(ref _mipVersion) == version) return mips;
+        if (mips == IntPtr.Zero)
+        {
+            var fresh = (IntPtr)NativeMemory.AlignedAlloc(TileMip.BytesPerTile, 64);
+            mips = Interlocked.CompareExchange(ref _mips, fresh, IntPtr.Zero);
+            if (mips == IntPtr.Zero) mips = fresh;
+            else NativeMemory.AlignedFree((void*)fresh);
+        }
+        TileMip.Build((uint*)_pixels, (uint*)mips);
+        Volatile.Write(ref _mipVersion, version);
+        return mips;
     }
 
     private void ThrowIfDead()
