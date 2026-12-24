@@ -78,7 +78,12 @@ public sealed partial class LargeImagePerf
 
         Drag(s, "形狀工具拖 6000×3000 實心矩形", s.Shape, P(1000, 750), P(7000, 3750), 200, Wait.Canvas,
             up: "放開（落地）");
-        UndoRedo(s, "形狀（實心矩形）");
+        UndoRedo(s, "形狀（實心矩形）", restore: true);
+
+        s.Shape.Kind = ShapeKind.Line;
+        s.Shape.StrokeWidth = 8;
+        Drag(s, "形狀工具拖一條全圖對角線", s.Shape, P(200, 200), P(7800, 4300), 200, Wait.Canvas, up: "放開（落地）");
+        UndoRedo(s, "形狀（對角線）");
     }
 
     /// <summary>留著一份零碎的選取時畫東西：畫上去的內容要照選取的邊裁切。</summary>

@@ -63,27 +63,47 @@ internal static class MaskPainter
         cell.Offset(offset.X, offset.Y);
         if (selection != null && !selection.TilesIn(cell).Any()) return; // 整格都在選取外
 
-        var tile = surface.GetTileForWrite(idx);
-        using var target = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
-        var canvas = target.Canvas;
-        canvas.Translate(-cell.Left, -cell.Top);
-        canvas.ClipRect(clip);
-        if (selection == null || selection.IsSolid(cell)) draw(canvas);
-        else
+        // 先在空白的一格上畫一次。斜線、空心框的外接矩形裡大半的格什麼都沒畫到，
+        // 取了寫入權就整格複製、還被當成「有變」記進 undo
+        var ink = Tile.Rent(TilePool.Shared);
+        try
         {
-            // 先鋪覆蓋度，內容再以 SrcIn 疊上去；反過來拿遮罩去擦（DstIn），沒有遮罩格的地方擦不到
-            using var coverage = new SKPaint();
-            using var within = new SKPaint { BlendMode = SKBlendMode.SrcIn };
-            canvas.SaveLayer();
-            DrawMask(canvas, selection, cell, coverage);
-            canvas.SaveLayer(within);
-            draw(canvas);
-            canvas.Restore();
-            canvas.Restore();
+            DrawOnto(ink);
+            if (ink.IsBlank()) return;
+            // 底下沒東西、或整格被蓋住：剛畫好的就是結果，不必抄一份舊的來混
+            if (surface.GetTileForRead(idx) == null || IsOpaque(ink)) surface.RestoreTile(idx, ink);
+            else DrawOnto(surface.GetTileForWrite(idx));
         }
-        canvas.Flush();
-        if (tile.IsBlank()) surface.RemoveTile(idx);
+        finally
+        {
+            ink.Release();
+        }
+
+        void DrawOnto(Tile tile)
+        {
+            using var target = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
+            var canvas = target.Canvas;
+            canvas.Translate(-cell.Left, -cell.Top);
+            canvas.ClipRect(clip);
+            if (selection == null || selection.IsSolid(cell)) draw(canvas);
+            else
+            {
+                // 先鋪覆蓋度，內容再以 SrcIn 疊上去；反過來拿遮罩去擦（DstIn），沒有遮罩格的地方擦不到
+                using var coverage = new SKPaint();
+                using var within = new SKPaint { BlendMode = SKBlendMode.SrcIn };
+                canvas.SaveLayer();
+                DrawMask(canvas, selection, cell, coverage);
+                canvas.SaveLayer(within);
+                draw(canvas);
+                canvas.Restore();
+                canvas.Restore();
+            }
+            canvas.Flush();
+        }
     }
+
+    private static unsafe bool IsOpaque(Tile tile) =>
+        !new ReadOnlySpan<uint>((void*)tile.Pixels, Tile.Size * Tile.Size).ContainsAnyExceptInRange(0xFF000000u, uint.MaxValue);
 
     /// <summary>用 <paramref name="paint"/> 的顏色畫出遮罩蓋到這一格的部分。</summary>
     private static unsafe void DrawMask(SKCanvas canvas, MaskSurface mask, SKRectI cell, SKPaint paint)

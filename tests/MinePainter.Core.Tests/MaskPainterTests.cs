@@ -200,6 +200,60 @@ public class MaskPainterTests
         }
     }
 
+    /// <summary>大圖上拉一條對角線只碰到幾十格；其餘幾百格不能跟著複製一份、佔進復原。</summary>
+    [Theory]
+    [InlineData(ShapeKind.Line, false, 255)]
+    [InlineData(ShapeKind.Rectangle, false, 255)]
+    [InlineData(ShapeKind.Rectangle, true, 255)]
+    [InlineData(ShapeKind.Ellipse, true, 130)]
+    public void 形狀落地_跟直接畫在圖層上逐位元相同_沒畫到的格不動(ShapeKind kind, bool filled, byte alpha)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(1500, 1100, SKColors.Transparent));
+        var bounds = session.Document.Bounds;
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        layer.Offset = new SKPointI(-37, 21); // 圖層格線與畫布錯開
+        layer.Surface.Fill(new SKRectI(0, 0, 1600, 600), new SKColor(40, 90, 200, 160)); // 下半部是空的
+        using var before = layer.Surface.Snapshot();
+        session.Foreground = new SKColor(250, 30, 60, alpha);
+        (session.Shape.Kind, session.Shape.Filled, session.Shape.StrokeWidth) = (kind, filled, 5);
+        SKPoint from = new(60, 45), to = new(1430, 1020);
+
+        DragShape(session, from, to);
+
+        var shape = session.Shape.BuildShape(from, to, session.Foreground);
+        Tile DrawnOn(Tile? old, TileIndex idx) // 照定義：整個形狀直接畫在這一格上
+        {
+            var result = old?.Clone(TilePool.Shared) ?? Tile.Rent(TilePool.Shared);
+            using var target = SKSurface.Create(Tile.Info, result.Pixels, Tile.RowBytes);
+            var cell = idx.ToPixelRect();
+            target.Canvas.Translate(-cell.Left - layer.Offset.X, -cell.Top - layer.Offset.Y);
+            target.Canvas.ClipRect(bounds);
+            shape.Render(target.Canvas);
+            target.Canvas.Flush();
+            return result;
+        }
+
+        var (inked, untouched) = (0, 0);
+        foreach (var idx in TileIndex.CoveringRect(new SKRectI(-256, -256, 1792, 1280)))
+        {
+            Tile? old = before.GetTile(idx), now = layer.Surface.GetTileForRead(idx);
+            var ink = DrawnOn(null, idx);
+            var blank = ink.IsBlank();
+            ink.Release();
+            if (blank)
+            {
+                Assert.True(ReferenceEquals(old, now), $"{idx} 沒畫到東西卻換了一份");
+                untouched++;
+                continue;
+            }
+            var expected = DrawnOn(old, idx);
+            Assert.True(now != null && expected.PixelSpan.SequenceEqual(now.PixelSpan), $"{idx} 跟直接畫上去的不一樣");
+            expected.Release();
+            inked++;
+        }
+        Assert.True(inked > 0 && untouched > 0, $"前置：兩種格都要有（畫到 {inked}、沒畫到 {untouched}）");
+    }
+
     [Fact]
     public void 形狀畫在選取裡_選取外的格不複製()
     {
