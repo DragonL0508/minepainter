@@ -47,6 +47,7 @@ public partial class MainWindow
             // 快速模式：畫布是代理，文件記著真正的輸出解析度（見 Core.Documents.FastMode）
             var proxy = ImageCodec.CreateBlankDocument(dialog.ProxyWidth, dialog.ProxyHeight, dialog.DocBackground, dpi: dialog.Dpi);
             proxy.SetOutputSize(dialog.DocWidth, dialog.DocHeight);
+            proxy.Print = dialog.Print;
             SetDocument(proxy);
             Toasts.Show($"快速模式：以 {dialog.ProxyWidth} × {dialog.ProxyHeight} 製作，" +
                         $"輸出 {dialog.DocWidth} × {dialog.DocHeight}");

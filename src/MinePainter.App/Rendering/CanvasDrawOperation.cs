@@ -39,7 +39,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
     {
         _showPrintGuides = showPrintGuides;
         _printSpec = session.Document.Print;
-        _printDpi = session.Document.Dpi;
+        _printDpi = session.Document.CanvasDpi;
         _gpuRenderer = gpuRenderer;
         _smoothZoom = smoothZoom;
         _contentFade = Math.Clamp(contentFade, 0f, 1f);

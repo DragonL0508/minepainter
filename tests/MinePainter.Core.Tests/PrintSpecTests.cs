@@ -162,6 +162,34 @@ public class PrintSpecTests
         }
     }
 
+    [Fact]
+    public void 轉成快速模式再轉回來_解析度與出血都還在_裁切線在同一個地方()
+    {
+        using var doc = ImageCodec.CreateBlankDocument(2000, 1200, SKColors.White, dpi: (float)Dpi);
+        var spec = doc.Print = new PrintSpec(3, 5);
+
+        using var proxy = OutputRender.CloneScaled(doc, 500, 300);
+        proxy.SetOutputSize(2000, 1200);
+        Assert.Equal((float)Dpi, proxy.Dpi); // 講的是輸出的那張，不跟著畫布縮
+        Assert.Equal(spec, proxy.Print);
+        foreach (var (full, small) in new[]
+                 {
+                     (spec.TrimRect(doc), spec.TrimRect(proxy)),
+                     (spec.SafeRect(doc), spec.SafeRect(proxy)),
+                 })
+        {
+            Assert.Equal(full.Left / 4, small.Left, 0.01f);
+            Assert.Equal(full.Top / 4, small.Top, 0.01f);
+            Assert.Equal(full.Right / 4, small.Right, 0.01f);
+            Assert.Equal(full.Bottom / 4, small.Bottom, 0.01f);
+        }
+        Assert.Equal(spec.TrimSizeMm(doc).WidthMm, spec.TrimSizeMm(proxy).WidthMm, 0.01);
+
+        using var back = OutputRender.CloneScaled(proxy, proxy.OutputWidth, proxy.OutputHeight);
+        Assert.Equal((float)Dpi, back.Dpi);
+        Assert.Equal(spec.TrimRect(doc), back.Print!.TrimRect(back));
+    }
+
     /// <summary>輔助線是畫面上的東西：匯出的像素裡不能有它。</summary>
     [Fact]
     public void 匯出不含輔助線()

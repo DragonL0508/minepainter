@@ -51,12 +51,16 @@ public sealed class Document : IDisposable
     /// <summary>
     /// 解析度（每英寸幾個像素）。只影響「印出來多大」的換算與對話框顯示的公分／英寸，
     /// 不影響任何像素運算。新檔預設 96；印刷預設集 300；.psd 帶進來的用它自己的。
+    /// 快速模式下講的是輸出的那張圖，換算畫布座標要用 <see cref="CanvasDpi"/>。
     /// </summary>
     public float Dpi
     {
         get => _dpi;
         set => _dpi = float.IsFinite(value) && value > 0 ? Math.Clamp(value, 1f, 10000f) : PhysicalUnits.ScreenDpi;
     }
+
+    /// <summary>畫布上一英寸是幾個像素；快速模式的畫布是縮小的代理，會比 <see cref="Dpi"/> 小。</summary>
+    public float CanvasDpi => Dpi / OutputScale;
 
     /// <summary>
     /// 印刷的出血與安全框；null＝不是印刷檔。只影響畫面上的輔助線與送印檢查，

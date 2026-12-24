@@ -50,15 +50,15 @@ public sealed record PrintSpec(double BleedMm, double SafeMm)
     public SKRect SafeRect(int canvasWidth, int canvasHeight, double dpi) =>
         Inset(TrimRect(canvasWidth, canvasHeight, dpi), MmToPixels(SafeMm, dpi));
 
-    public SKRect TrimRect(Document doc) => TrimRect(doc.Width, doc.Height, doc.Dpi);
+    public SKRect TrimRect(Document doc) => TrimRect(doc.Width, doc.Height, doc.CanvasDpi);
 
-    public SKRect SafeRect(Document doc) => SafeRect(doc.Width, doc.Height, doc.Dpi);
+    public SKRect SafeRect(Document doc) => SafeRect(doc.Width, doc.Height, doc.CanvasDpi);
 
     /// <summary>裁切後的實體尺寸（公釐）；狀態列與對話框顯示用。</summary>
     public (double WidthMm, double HeightMm) TrimSizeMm(Document doc)
     {
         var rect = TrimRect(doc);
-        return (PixelsToMm(rect.Width, doc.Dpi), PixelsToMm(rect.Height, doc.Dpi));
+        return (PixelsToMm(rect.Width, doc.CanvasDpi), PixelsToMm(rect.Height, doc.CanvasDpi));
     }
 
     /// <summary>往內縮，縮到交叉就退成中線（極端設定不該產生反向的矩形）。</summary>

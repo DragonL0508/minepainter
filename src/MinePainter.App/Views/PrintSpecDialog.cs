@@ -36,6 +36,7 @@ public sealed class PrintSpecDialog : ModalDialog
 
     private readonly int _canvasWidth;
     private readonly int _canvasHeight;
+    private readonly float _outputScale; // 快速模式：使用者填的解析度是輸出的，畫布比輸出小這麼多倍
     private bool _suppress;
 
     /// <summary>套用後的規格；null＝移除。</summary>
@@ -53,6 +54,7 @@ public sealed class PrintSpecDialog : ModalDialog
     {
         _canvasWidth = doc.Width;
         _canvasHeight = doc.Height;
+        _outputScale = doc.OutputScale;
         CanvasWidth = doc.Width;
         CanvasHeight = doc.Height;
         Dpi = doc.Dpi;
@@ -69,7 +71,7 @@ public sealed class PrintSpecDialog : ModalDialog
         // 沒有規格時：把目前畫布當成「裁切後」尺寸，往外加出血（最常見的情況是「圖已經做好了，廠商才說要出血」）
         var trim = existing is { } spec
             ? spec.TrimSizeMm(doc)
-            : (PrintSpec.PixelsToMm(doc.Width, doc.Dpi), PrintSpec.PixelsToMm(doc.Height, doc.Dpi));
+            : (PrintSpec.PixelsToMm(doc.Width, doc.CanvasDpi), PrintSpec.PixelsToMm(doc.Height, doc.CanvasDpi));
         _trimW.Value = Math.Round(trim.Item1, 1);
         _trimH.Value = Math.Round(trim.Item2, 1);
         _keepCanvas.IsChecked = existing != null; // 已經是印刷檔：預設不要再動它的畫布
@@ -161,11 +163,14 @@ public sealed class PrintSpecDialog : ModalDialog
 
     private bool Removing => _preset.SelectedItem as string == None;
 
+    /// <summary>照現在填的解析度，畫布上一英寸是幾個像素（同 <see cref="Document.CanvasDpi"/>）。</summary>
+    private double CanvasDpi => _dpi.Value / _outputScale;
+
     /// <summary>套用後的畫布尺寸：打勾「不改畫布」就維持原樣，否則＝裁切尺寸＋兩邊出血。</summary>
     private (int Width, int Height) TargetCanvas()
     {
         if (_keepCanvas.IsChecked == true) return (_canvasWidth, _canvasHeight);
-        var size = PrintSpec.CanvasSizeFor(_trimW.Value, _trimH.Value, _bleed.Value, _dpi.Value);
+        var size = PrintSpec.CanvasSizeFor(_trimW.Value, _trimH.Value, _bleed.Value, CanvasDpi);
         return (size.Width, size.Height);
     }
 
@@ -178,7 +183,7 @@ public sealed class PrintSpecDialog : ModalDialog
         }
 
         var (w, h) = TargetCanvas();
-        var dpi = _dpi.Value;
+        var dpi = CanvasDpi;
         var trimW = PrintSpec.PixelsToMm(w - PrintSpec.MmToPixels(_bleed.Value, dpi) * 2, dpi);
         var trimH = PrintSpec.PixelsToMm(h - PrintSpec.MmToPixels(_bleed.Value, dpi) * 2, dpi);
         var same = w == _canvasWidth && h == _canvasHeight;

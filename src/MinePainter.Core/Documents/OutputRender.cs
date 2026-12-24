@@ -86,7 +86,7 @@ public static class OutputRender
         ResampleMode resample = ResampleMode.Bicubic, IProgress<double>? progress = null,
         bool clampEffects = true)
     {
-        var clone = new Document(Math.Max(1, width), Math.Max(1, height));
+        var clone = new Document(Math.Max(1, width), Math.Max(1, height)) { Dpi = doc.Dpi, Print = doc.Print };
         var sx = clone.Width / (float)doc.Width;
         var sy = clone.Height / (float)doc.Height;
         using var hold = LayerPixelSource.HoldPixels(); // 原圖是借來的：重畫要好幾百毫秒，途中不能被釋放
