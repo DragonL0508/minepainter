@@ -99,13 +99,8 @@ public sealed class MoveSelectionTool : ITool
         _last = delta;
 
         // 每一步都從起點那份換算，不累積：中途拖出畫布被裁掉的部分，拖回來還在。
-        // shortcut: 遮罩由輪廓重新柵格化（與拖把手改大小同一條路），羽化過的柔邊選取移動後會變回硬邊；
-        // 要保留柔邊得改成直接平移遮罩。
-        var bounds = _start.Bounds;
-        var moved = delta == SKPointI.Empty
-            ? _start
-            : _start.TransformedTo(SKRect.Create(bounds.Left + dx, bounds.Top + dy, bounds.Width, bounds.Height),
-                session.Document.Bounds);
+        // 覆蓋度逐像素平移（SelectionMask.Translated），抗鋸齒邊與半透明的選取不會變硬。
+        var moved = delta == SKPointI.Empty ? _start : _start.Translated(dx, dy, session.Document.Bounds);
         if (moved is { IsEmpty: false }) session.Selection = moved; // 整個拖出畫布＝沒東西可選，停在上一步
     }
 

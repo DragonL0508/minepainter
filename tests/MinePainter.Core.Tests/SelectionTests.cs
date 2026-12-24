@@ -47,6 +47,48 @@ public class SelectionTests
         Assert.Same(before, session.Selection);
     }
 
+    /// <summary>
+    /// 移動選取範圍不能把柔邊變硬（使用者 2026-12-24）：橢圓的抗鋸齒邊是半透明的覆蓋度，
+    /// 移動後每一個像素的覆蓋度都要跟原本一模一樣，只是換了位置。
+    /// </summary>
+    [Fact]
+    public void 移動選取範圍_柔邊的覆蓋度原樣保留()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(700, 700, SKColors.White));
+        using var path = new SKPath();
+        path.AddOval(SKRect.Create(40.3f, 60.7f, 301.5f, 187.2f)); // 跨 tile、邊緣落在半像素上
+        SelectionCommands.SetSelection(session, SelectionMask.FromPath(path, session.Document.Bounds), "橢圓選取");
+        var before = session.Selection!;
+        var soft = 0;
+        for (var y = 50; y < 260; y++)
+            for (var x = 30; x < 350; x++)
+                if (before.CoverageAt(x, y) is > 0 and < 255) soft++;
+        Assert.True(soft > 100, "測試前提：橢圓的邊要有半透明的覆蓋度");
+
+        var tool = session.MoveSelection;
+        tool.OnPointerDown(new ToolPointerEvent(new SKPoint(100, 100), 1f), session);
+        tool.OnPointerMove(new ToolPointerEvent(new SKPoint(333, 371), 1f), session);
+        tool.OnPointerUp(new ToolPointerEvent(new SKPoint(333, 371), 1f), session);
+
+        var after = session.Selection!;
+        var wrong = 0;
+        for (var y = 50; y < 260; y++)
+            for (var x = 30; x < 350; x++)
+                if (after.CoverageAt(x + 233, y + 271) != before.CoverageAt(x, y)) wrong++;
+        Assert.Equal(0, wrong);
+        Assert.Equal(0, after.CoverageAt(100, 100)); // 原位置清空
+        var b = before.Bounds;
+        Assert.Equal(new SKRectI(b.Left + 233, b.Top + 271, b.Right + 233, b.Bottom + 271), after.Bounds);
+
+        // 拖出畫布的部分裁掉，留在畫布內的那一半覆蓋度仍然原樣
+        tool.OnPointerDown(new ToolPointerEvent(new SKPoint(400, 400), 1f), session);
+        tool.OnPointerMove(new ToolPointerEvent(new SKPoint(600, 400), 1f), session);
+        tool.OnPointerUp(new ToolPointerEvent(new SKPoint(600, 400), 1f), session);
+        var clipped = session.Selection!;
+        Assert.True(clipped.Bounds.Right <= 700);
+        Assert.Equal(after.CoverageAt(400, 400), clipped.CoverageAt(600, 400));
+    }
+
     [Fact]
     public void FromPath_RectCoverage()
     {

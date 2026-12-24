@@ -209,6 +209,13 @@ public sealed class SelectionMask
         if (targetRect.Width < 1 || targetRect.Height < 1) return null;
         if (OutlinePath is not { } outline) return null;
 
+        // 大小沒變、位移是整數＝純平移：覆蓋度逐像素搬，不要重新柵格化（那會把柔邊變成鋸齒）
+        var dx = targetRect.Left - src.Left;
+        var dy = targetRect.Top - src.Top;
+        if (targetRect.Width == src.Width && targetRect.Height == src.Height &&
+            dx == MathF.Round(dx) && dy == MathF.Round(dy))
+            return Translated((int)dx, (int)dy, docBounds);
+
         var matrix = SKMatrix.CreateScaleTranslation(
             targetRect.Width / src.Width,
             targetRect.Height / src.Height,
@@ -218,6 +225,52 @@ public sealed class SelectionMask
         using var transformed = new SKPath();
         outline.Transform(matrix, transformed);
         return FromPath(transformed, docBounds);
+    }
+
+    /// <summary>
+    /// 整數位移後的版本：覆蓋度逐像素搬過去，抗鋸齒邊與半透明的選取原樣保留
+    /// （從輪廓重新柵格化的話只剩 0／255）。超出 <paramref name="docBounds"/> 的部分裁掉。
+    /// </summary>
+    public SelectionMask Translated(int dx, int dy, SKRectI docBounds)
+    {
+        var result = new SelectionMask();
+        foreach (var (idx, tile) in Mask.Tiles)
+        {
+            var src = idx.ToPixelRect();
+            var visible = SKRectI.Intersect(
+                new SKRectI(src.Left + dx, src.Top + dy, src.Right + dx, src.Bottom + dy), docBounds);
+            if (visible.Width <= 0 || visible.Height <= 0) continue;
+
+            foreach (var dstIdx in TileIndex.CoveringRect(visible))
+            {
+                var dstRect = dstIdx.ToPixelRect();
+                var inter = SKRectI.Intersect(dstRect, visible);
+                if (inter.Width <= 0 || inter.Height <= 0) continue;
+                var dst = result.Mask.GetForWrite(dstIdx);
+                for (var y = inter.Top; y < inter.Bottom; y++)
+                {
+                    tile.Alpha.AsSpan((y - dy - src.Top) * MaskTile.Size + (inter.Left - dx - src.Left), inter.Width)
+                        .CopyTo(dst.Alpha.AsSpan((y - dstRect.Top) * MaskTile.Size + (inter.Left - dstRect.Left), inter.Width));
+                }
+            }
+        }
+        result.Mask.RemoveEmptyTiles();
+
+        var bounds = Bounds;
+        var moved = new SKRectI(bounds.Left + dx, bounds.Top + dy, bounds.Right + dx, bounds.Bottom + dy);
+        if (OutlinePath is { } outline && docBounds.Contains(moved))
+        {
+            // 沒被裁到：輪廓跟著平移就好，不必整張遮罩重掃一次（拖曳中每一步都會走到這裡）
+            var shifted = new SKPath();
+            outline.Transform(SKMatrix.CreateTranslation(dx, dy), shifted);
+            result.OutlinePath = shifted;
+            result.Mask.SetBounds(moved);
+        }
+        else
+        {
+            result.RebuildOutlineFromMask();
+        }
+        return result;
     }
 
     /// <summary>
