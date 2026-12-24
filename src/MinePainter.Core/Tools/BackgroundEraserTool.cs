@@ -1,5 +1,4 @@
 using System.Buffers;
-using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
@@ -95,24 +94,27 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         }
         _targetLayer = layer;
         _strokeActive = true;
-        if (!dirty.IsEmpty) layer.Invalidate(dirty);
+        // 擦除量還在 StrokeBuffer 裡、圖層像素沒動，只要重新合成（同 BrushTool.OnPointerDown）
+        if (!dirty.IsEmpty) layer.InvalidateComposite(dirty);
     }
 
-    public void OnPointerMove(ToolPointerEvent e, EditorSession session)
+    public void OnPointerMove(ToolPointerEvent e, EditorSession session) => OnPointerMoves([e], session);
+
+    /// <summary>每個中間點都要吃：熱點沿著軌跡取色，跳過去就會取錯。整批只拿一次鎖、只標一次髒。</summary>
+    public void OnPointerMoves(ReadOnlySpan<ToolPointerEvent> points, EditorSession session)
     {
         if (_restore.IsActive)
         {
-            _restore.Continue(session, e.DocPosition);
+            _restore.Continue(session, points);
             return;
         }
         if (!_strokeActive || _targetLayer == null) return;
-        var doc = session.Document;
-        SKRectI dirty;
-        lock (doc.SyncRoot)
+        var dirty = SKRectI.Empty;
+        lock (session.Document.SyncRoot)
         {
-            dirty = Advance(_targetLayer, e.DocPosition, session);
+            foreach (var e in points) dirty = Union(dirty, Advance(_targetLayer, e.DocPosition, session));
         }
-        if (!dirty.IsEmpty) _targetLayer.Invalidate(dirty);
+        if (!dirty.IsEmpty) _targetLayer.InvalidateComposite(dirty);
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)
@@ -125,36 +127,11 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
         if (!_strokeActive) return;
         _strokeActive = false;
 
-        var doc = session.Document;
-        var buffer = session.StrokeBuffer;
-        var target = _targetLayer;
+        var target = _targetLayer!;
+        BrushTool.Land(session, Name, target, _beforeSnapshot!, erasing: true,
+            () => Advance(target, e.DocPosition, session));
         _targetLayer = null;
-
-        TileDeltaEntry? entry = null;
-        SKRectI dirtyDoc;
-        lock (doc.SyncRoot)
-        {
-            if (target != null) Advance(target, e.DocPosition, session);
-            dirtyDoc = buffer.DirtyBounds;
-            if (target != null && target.Document == doc && !dirtyDoc.IsEmpty)
-            {
-                BrushTool.CommitStroke(target, buffer);
-                var affected = new SKRectI(
-                    dirtyDoc.Left - target.Offset.X, dirtyDoc.Top - target.Offset.Y,
-                    dirtyDoc.Right - target.Offset.X, dirtyDoc.Bottom - target.Offset.Y);
-                entry = TileDeltaEntry.Capture(Name, target, _beforeSnapshot!, affected);
-            }
-            buffer.End();
-            _beforeSnapshot?.Dispose();
-            _beforeSnapshot = null;
-        }
-
-        if (entry != null)
-        {
-            session.History.Push(entry);
-            session.EraseBaseline.AfterStroke(target!, session.History);
-        }
-        if (!dirtyDoc.IsEmpty) target?.Invalidate(dirtyDoc);
+        _beforeSnapshot = null;
     }
 
     /// <summary>沿 _last→p 以固定間距落 dab（間距 = 半徑/4，最少 1px）；回傳 dirty（doc 座標）。</summary>
@@ -205,181 +182,31 @@ public sealed class BackgroundEraserTool : ITool, IBrushCursorTool
     }
 
     /// <summary>單個 dab：以中心熱點顏色為背景色，計算圈內每個像素的擦除量並蓋進 StrokeBuffer。</summary>
-    private unsafe SKRectI Dab(RasterLayer layer, SKPoint center, EditorSession session)
+    private SKRectI Dab(RasterLayer layer, SKPoint center, EditorSession session)
     {
         var bg = Settings.Sampling == BackgroundSampling.Once ? _sampled : SampleAt(layer, center);
         if (bg is not { } background) return SKRectI.Empty; // 熱點在透明處：沒有背景色可取，不擦
 
-        var doc = session.Document;
-        var radius = Math.Max(0.5f, Settings.Radius);
-        var hardness = Math.Clamp(Settings.Hardness, 0f, 1f);
-        var tol = Math.Max(1f, Settings.Tolerance);
-        var soft = Math.Clamp(Settings.Softness, 0f, 1f);
-        var fadeEnd = tol * (1f + soft * 2f); // 柔邊 100% = 漸層帶延伸到 3 倍容許度
-
-        var left = (int)MathF.Floor(center.X - radius - 1f);
-        var top = (int)MathF.Floor(center.Y - radius - 1f);
-        var right = (int)MathF.Ceiling(center.X + radius + 1f);
-        var bottom = (int)MathF.Ceiling(center.Y + radius + 1f);
-        var rect = SKRectI.Intersect(new SKRectI(left, top, right, bottom), doc.Bounds);
+        var tip = new Capsule(center, center, Settings.Radius, Settings.Hardness);
+        var rect = SKRectI.Intersect(tip.Bounds, session.Document.Bounds);
         if (rect.Width <= 0 || rect.Height <= 0) return SKRectI.Empty;
 
-        var w = rect.Width;
-        var h = rect.Height;
-        var pool = ArrayPool<byte>.Shared;
-        var mask = pool.Rent(w * h);
-        var weight = pool.Rent(w * h); // 色差權重（連續限制的 flood 用）
+        var rented = ArrayPool<byte>.Shared.Rent(rect.Width * rect.Height + 64); // 尾端的餘裕給向量整批讀
         try
         {
-            var protect = Settings.ProtectForeground;
-            var fg = session.Foreground;
-            // 背景→前景色軸（保護前景色時的單軸 alpha 估計）
-            float axR = fg.Red - background.Red, axG = fg.Green - background.Green, axB = fg.Blue - background.Blue;
-            var axLen2 = axR * axR + axG * axG + axB * axB;
-            var useAxis = protect && axLen2 > tol * tol; // 前景色與背景色太接近時退化成純容許度
-
-            var reader = new PixelReader(layer.Surface);
-            var off = layer.Offset;
-            var any = false;
-
-            for (var y = 0; y < h; y++)
+            var inLayer = rect;
+            inLayer.Offset(-layer.Offset.X, -layer.Offset.Y);
+            new BackgroundKey(background, session.Foreground, Settings).Weigh(layer.Surface, inLayer, rented);
+            if (Settings.Contiguous && !BackgroundKey.KeepConnected(rented, rect.Width, rect.Height,
+                    (int)MathF.Floor(center.X) - rect.Left, (int)MathF.Floor(center.Y) - rect.Top))
             {
-                var row = y * w;
-                for (var x = 0; x < w; x++)
-                {
-                    var px = reader.Get(rect.Left + x - off.X, rect.Top + y - off.Y);
-                    var a = (int)(px >> 24);
-                    if (a == 0) { weight[row + x] = 0; continue; }
-
-                    // 反 premul 後的 RGB
-                    var b = (int)(px & 0xFF) * 255 / a;
-                    var g = (int)((px >> 8) & 0xFF) * 255 / a;
-                    var r = (int)((px >> 16) & 0xFF) * 255 / a;
-
-                    float dr = r - background.Red, dg = g - background.Green, db = b - background.Blue;
-                    var dist = MathF.Sqrt((dr * dr + dg * dg + db * db) / 3f); // 0..255
-
-                    float erase;
-                    if (dist <= tol) erase = 1f;
-                    else if (dist < fadeEnd)
-                    {
-                        var t = (dist - tol) / (fadeEnd - tol);
-                        erase = 1f - t * t * (3f - 2f * t);
-                    }
-                    else erase = 0f;
-
-                    if (protect)
-                    {
-                        float fr = r - fg.Red, fgd = g - fg.Green, fb = b - fg.Blue;
-                        var distF = MathF.Sqrt((fr * fr + fgd * fgd + fb * fb) / 3f);
-                        // 與前景色相近（且比背景色更近）→ 保護；容許度開很大時背景本身仍要擦得掉
-                        if (distF <= tol && distF < dist) erase = 0f;
-                        else if (useAxis)
-                        {
-                            // 投影到背景→前景軸：0 = 純背景、1 = 純前景；擦除量取兩者較嚴格的
-                            var proj = Math.Clamp((dr * axR + dg * axG + db * axB) / axLen2, 0f, 1f);
-                            erase = Math.Min(erase, 1f - proj);
-                        }
-                    }
-                    weight[row + x] = (byte)(erase * 255f + 0.5f);
-                }
+                return SKRectI.Empty;
             }
-
-            if (Settings.Contiguous)
-                KeepConnected(weight, w, h,
-                    (int)MathF.Floor(center.X) - rect.Left, (int)MathF.Floor(center.Y) - rect.Top);
-
-            for (var y = 0; y < h; y++)
-            {
-                var py = rect.Top + y + 0.5f;
-                var row = y * w;
-                for (var x = 0; x < w; x++)
-                {
-                    var wgt = weight[row + x];
-                    if (wgt == 0) { mask[row + x] = 0; continue; }
-                    var px = rect.Left + x + 0.5f;
-                    var ddx = px - center.X;
-                    var ddy = py - center.Y;
-                    var c = BrushEngine.Coverage(MathF.Sqrt(ddx * ddx + ddy * ddy), radius, hardness);
-                    var value = (byte)(c * wgt + 0.5f);
-                    mask[row + x] = value;
-                    any |= value != 0;
-                }
-            }
-
-            if (!any) return SKRectI.Empty;
-            session.StrokeBuffer.Mask.StampMax(new ReadOnlySpan<byte>(mask, 0, w * h), w, h,
-                new SKPointI(rect.Left, rect.Top), session.Selection?.Mask, doc.Bounds);
-            return rect;
+            return BrushRaster.Stamp(session.StrokeBuffer.Mask, tip, rect, session.Selection?.Mask, rented);
         }
         finally
         {
-            pool.Return(mask);
-            pool.Return(weight);
-        }
-    }
-
-    /// <summary>只保留與 (sx, sy) 四連通相連的非零權重（dab 範圍內的小 flood）。</summary>
-    private static void KeepConnected(byte[] weight, int w, int h, int sx, int sy)
-    {
-        if (sx < 0 || sy < 0 || sx >= w || sy >= h || weight[sy * w + sx] == 0)
-        {
-            Array.Clear(weight, 0, w * h);
-            return;
-        }
-        var pool = ArrayPool<bool>.Shared;
-        var seen = pool.Rent(w * h);
-        var stack = ArrayPool<int>.Shared.Rent(w * h);
-        try
-        {
-            Array.Clear(seen, 0, w * h);
-            var sp = 0;
-            stack[sp++] = sy * w + sx;
-            seen[sy * w + sx] = true;
-            while (sp > 0)
-            {
-                var i = stack[--sp];
-                var x = i % w;
-                var y = i / w;
-                if (x > 0) Push(i - 1);
-                if (x < w - 1) Push(i + 1);
-                if (y > 0) Push(i - w);
-                if (y < h - 1) Push(i + w);
-            }
-            for (var i = 0; i < w * h; i++)
-                if (!seen[i]) weight[i] = 0;
-
-            void Push(int j)
-            {
-                if (seen[j] || weight[j] == 0) return;
-                seen[j] = true;
-                stack[sp++] = j;
-            }
-        }
-        finally
-        {
-            pool.Return(seen);
-            ArrayPool<int>.Shared.Return(stack);
-        }
-    }
-
-    /// <summary>圖層像素讀取器（圖層座標），快取最後命中的 tile。</summary>
-    private unsafe struct PixelReader(TileSurface surface)
-    {
-        private int _tx = int.MinValue, _ty = int.MinValue;
-        private uint* _pixels;
-
-        public uint Get(int x, int y)
-        {
-            var tx = x >> 8;
-            var ty = y >> 8;
-            if (tx != _tx || ty != _ty)
-            {
-                _tx = tx; _ty = ty;
-                var tile = surface.GetTileForRead(new TileIndex(tx, ty));
-                _pixels = tile == null ? null : (uint*)tile.Pixels;
-            }
-            return _pixels == null ? 0 : _pixels[((y & 255) << 8) | (x & 255)];
+            ArrayPool<byte>.Shared.Return(rented);
         }
     }
 }

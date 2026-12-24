@@ -25,14 +25,17 @@ public class BrushEffectCacheTests
         return (session, layer);
     }
 
-    [Fact]
-    public void 拖曳中效果快取保持最新_放開才標髒()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 拖曳中效果快取保持最新_放開才標髒(bool backgroundEraser)
     {
         var (session, layer) = NewSession();
         using var _ = session;
         var doc = session.Document;
-        var tool = session.Brush;
-        tool.Settings.Radius = 10;
+        session.Brush.Settings.Radius = 10;
+        session.BackgroundEraser.Settings.Radius = 10;
+        ITool tool = backgroundEraser ? session.BackgroundEraser : session.Brush;
 
         var changed = 0;
         doc.Changed += _ => changed++;

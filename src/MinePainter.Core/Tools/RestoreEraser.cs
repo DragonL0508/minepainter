@@ -1,3 +1,5 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
@@ -153,11 +155,14 @@ public sealed class RestoreStroke
         return true;
     }
 
-    public void Continue(EditorSession session, SKPoint p)
+    public void Continue(EditorSession session, ReadOnlySpan<ToolPointerEvent> points)
     {
         if (!IsActive || _layer == null) return;
-        SKRectI dirty;
-        lock (session.Document.SyncRoot) dirty = Advance(session, p);
+        var dirty = SKRectI.Empty;
+        lock (session.Document.SyncRoot)
+        {
+            foreach (var e in points) dirty = Union(dirty, Advance(session, e.DocPosition));
+        }
         if (!dirty.IsEmpty) _layer.Invalidate(dirty);
     }
 
@@ -215,70 +220,104 @@ public sealed class RestoreStroke
         return dirty;
     }
 
-    /// <summary>單個 dab：圈內每個像素依覆蓋度往基準色靠回去（premul 線性內插）。</summary>
+    /// <summary>
+    /// 單個 dab：圈內每個像素依覆蓋度往基準色靠回去（premul 線性內插）。
+    /// 已經跟基準一樣的格、列、像素直接跳過；真的有像素要改才取寫入權 —— 取了就整格複製、還會記進 undo。
+    /// </summary>
     private unsafe SKRectI Dab(EditorSession session, SKPoint center)
     {
-        var doc = session.Document;
         var layer = _layer!;
-        var baseline = session.EraseBaseline;
-        var selection = session.Selection;
+        var tip = new Capsule(center, center, _radius, _hardness);
+        var rect = SKRectI.Intersect(tip.Bounds, session.Document.Bounds);
+        if (rect.Width <= 0 || rect.Height <= 0) return SKRectI.Empty;
+        var rows = new StampRow[rect.Height];
+        tip.Rows(rect, rows);
 
-        var left = (int)MathF.Floor(center.X - _radius - 1f);
-        var top = (int)MathF.Floor(center.Y - _radius - 1f);
-        var right = (int)MathF.Ceiling(center.X + _radius + 1f);
-        var bottom = (int)MathF.Ceiling(center.Y + _radius + 1f);
-        var docRect = SKRectI.Intersect(new SKRectI(left, top, right, bottom), doc.Bounds);
-        if (docRect.Width <= 0 || docRect.Height <= 0) return SKRectI.Empty;
+        var selection = session.Selection?.Mask;
+        Span<float> amount = stackalloc float[BrushRaster.RowCapacity];
+        Span<byte> selected = stackalloc byte[Tile.Size];
+        Span<uint> mixed = stackalloc uint[Tile.Size];
+        Span<uint> blank = stackalloc uint[Tile.Size];
+        blank.Clear();
+        selected.Fill(255);
 
         var off = layer.Offset;
-        var layerRect = new SKRectI(
-            docRect.Left - off.X, docRect.Top - off.Y, docRect.Right - off.X, docRect.Bottom - off.Y);
-
-        var touched = false;
-        foreach (var idx in TileIndex.CoveringRect(layerRect))
+        var inLayer = rect;
+        inLayer.Offset(-off.X, -off.Y);
+        var dirty = SKRectI.Empty;
+        foreach (var idx in TileIndex.CoveringRect(inLayer))
         {
-            var tileRect = idx.ToPixelRect();
-            var part = SKRectI.Intersect(tileRect, layerRect);
-            if (part.Width <= 0 || part.Height <= 0) continue;
+            var source = session.EraseBaseline.TileAt(layer, idx);
+            var tile = layer.Surface.GetTileForRead(idx);
+            if (ReferenceEquals(source, tile)) continue; // 還共用著同一格（或兩邊都空）
 
-            var source = baseline.TileAt(layer, idx);
-            if (source == null && layer.Surface.GetTileForRead(idx) == null) continue; // 兩邊都空
-
-            var tile = layer.Surface.GetTileForWrite(idx);
-            var pixels = (uint*)tile.Pixels;
-            var src = source == null ? null : (uint*)source.Pixels;
-
+            var cell = idx.ToPixelRect();
+            var part = SKRectI.Intersect(cell, inLayer);
+            var changed = false;
             for (var y = part.Top; y < part.Bottom; y++)
             {
-                var docY = y + off.Y;
-                var dy = docY + 0.5f - center.Y;
-                var row = (y - tileRect.Top) << 8;
-                for (var x = part.Left; x < part.Right; x++)
+                var (docY, row) = (y + off.Y, rows[y - inLayer.Top]);
+                var left = Math.Max(part.Left + off.X, row.Left); // 從這裡開始左右都是 doc 座標
+                var right = Math.Min(part.Right + off.X, row.Right);
+                if (left >= right) continue;
+
+                var at = (y - cell.Top) * Tile.Size + (left - off.X - cell.Left);
+                ReadOnlySpan<uint> to = source == null ? blank : new((uint*)source.Pixels + at, right - left);
+                ReadOnlySpan<uint> from = tile == null ? blank : new((uint*)tile.Pixels + at, right - left);
+                var same = from[..(right - left)].CommonPrefixLength(to);
+                if (same == right - left) continue;
+                left += same;
+                at += same;
+                var count = right - left;
+                from = from.Slice(same, count);
+                to = to.Slice(same, count);
+
+                tip.Coverage(docY, row, left, right, amount);
+                if (selection != null || _opacity < 1f)
                 {
-                    var docX = x + off.X;
-                    var dx = docX + 0.5f - center.X;
-                    var coverage = BrushEngine.Coverage(MathF.Sqrt(dx * dx + dy * dy), _radius, _hardness) * _opacity;
-                    if (coverage <= 0f) continue;
-
-                    if (selection != null)
-                    {
-                        coverage *= selection.CoverageAt(docX, docY) / 255f;
-                        if (coverage <= 0f) continue;
-                    }
-
-                    var i = row | (x - tileRect.Left);
-                    var target = src == null ? 0u : src[i];
-                    var blended = Lerp(pixels[i], target, coverage);
-                    if (blended == pixels[i]) continue;
-                    pixels[i] = blended;
-                    touched = true;
+                    selection?.CopyRow(left, docY, selected[..count]);
+                    for (var i = 0; i < count; i++) amount[i] = amount[i] * _opacity * (selected[i] / 255f);
                 }
+                Lerp(from, to, amount, mixed);
+                if (from.SequenceEqual(mixed[..count])) continue;
+
+                if (!changed) tile = layer.Surface.GetTileForWrite(idx);
+                changed = true;
+                mixed[..count].CopyTo(new Span<uint>((uint*)tile!.Pixels + at, count));
             }
+
+            if (!changed) continue;
+            part.Offset(off.X, off.Y);
+            dirty = Union(dirty, part);
         }
 
-        if (!touched) return SKRectI.Empty;
-        _dirtyDoc = Union(_dirtyDoc, docRect);
-        return docRect;
+        _dirtyDoc = Union(_dirtyDoc, dirty);
+        return dirty;
+    }
+
+    /// <summary>一列像素的內插，與逐像素的 <see cref="Lerp(uint, uint, float)"/> 逐位元相同。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Lerp(ReadOnlySpan<uint> from, ReadOnlySpan<uint> to, ReadOnlySpan<float> amount, Span<uint> mixed)
+    {
+        var i = 0;
+        for (; i <= from.Length - Vector<uint>.Count; i += Vector<uint>.Count)
+        {
+            var a = new Vector<uint>(from[i..]);
+            var b = new Vector<uint>(to[i..]);
+            var t = new Vector<float>(amount[i..]);
+            (Channel(a, b, t, 0) | Channel(a, b, t, 8) | Channel(a, b, t, 16) | Channel(a, b, t, 24)).CopyTo(mixed[i..]);
+        }
+        for (; i < from.Length; i++) mixed[i] = Lerp(from[i], to[i], amount[i]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector<uint> Channel(Vector<uint> from, Vector<uint> to, Vector<float> t, int shift)
+    {
+        var mask = new Vector<uint>(255u);
+        var a = Vector.ConvertToSingle(Vector.AsVectorInt32(Vector.ShiftRightLogical(from, shift) & mask));
+        var b = Vector.ConvertToSingle(Vector.AsVectorInt32(Vector.ShiftRightLogical(to, shift) & mask));
+        var v = Vector.ConvertToInt32(a + (b - a) * t + new Vector<float>(0.5f));
+        return Vector.ShiftLeft(Vector.AsVectorUInt32(v), shift);
     }
 
     /// <summary>premul BGRA 的逐通道內插（t = 1 完全回到基準）。</summary>

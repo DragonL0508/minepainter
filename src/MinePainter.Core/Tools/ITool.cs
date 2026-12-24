@@ -40,6 +40,15 @@ public interface ITool
 
     void OnPointerDown(ToolPointerEvent e, EditorSession session);
     void OnPointerMove(ToolPointerEvent e, EditorSession session);
+
+    /// <summary>
+    /// 一次收到攢在一起的移動（系統合併的中間點、介面卡住時積下來的），由舊到新，至少一個。
+    /// 大部分工具只看游標現在在哪：框選重播 16 個中間點，就是把整塊遮罩重做 16 遍、只有最後一遍看得到。
+    /// 畫軌跡的工具（筆刷類、套索）才要覆寫，把每一點都吃進去。
+    /// </summary>
+    void OnPointerMoves(ReadOnlySpan<ToolPointerEvent> points, EditorSession session) =>
+        OnPointerMove(points[^1], session);
+
     void OnPointerUp(ToolPointerEvent e, EditorSession session);
 }
 

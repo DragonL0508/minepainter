@@ -23,22 +23,25 @@ public class StrokeLingerTests
         return (session, layer);
     }
 
-    private static void Erase(EditorSession session)
+    private static void Erase(EditorSession session, bool background = false)
     {
-        var tool = session.Eraser;
+        ITool tool = background ? session.BackgroundEraser : session.Eraser;
         session.Eraser.Settings.Radius = 12;
+        session.BackgroundEraser.Settings.Radius = 12;
         tool.OnPointerDown(new ToolPointerEvent(new SKPoint(60, 60), 1f), session);
         tool.OnPointerMove(new ToolPointerEvent(new SKPoint(120, 60), 1f), session);
         tool.OnPointerUp(new ToolPointerEvent(new SKPoint(120, 60), 1f), session);
     }
 
-    [Fact]
-    public void Eraser_OnLayerWithEffects_LingersUntilEffectCacheCatchesUp()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Eraser_OnLayerWithEffects_LingersUntilEffectCacheCatchesUp(bool background)
     {
         var (session, layer) = NewSession(withEffects: true);
         using var _ = session;
 
-        Erase(session);
+        Erase(session, background);
 
         var buffer = session.StrokeBuffer;
         Assert.True(buffer.IsLingering, "烙進去之後筆劃要留成餘暉，不能立刻收掉");
@@ -93,5 +96,25 @@ public class StrokeLingerTests
         Erase(session2);
         Assert.True(session2.StrokeBuffer.IsLingering, "第二筆一樣有效果堆疊，一樣留餘暉");
         Assert.Equal(2, session2.History.UndoStack.Count);
+    }
+
+    [Fact]
+    public void 好幾條執行緒同時發現餘暉過期_遮罩的陣列只還一次()
+    {
+        // 陣列是跟池子借的：還兩次就會同時借給兩格，下一筆畫在這裡、別的地方也跟著出現
+        using var layer = new RasterLayer();
+        var buffer = new StrokeBuffer();
+        for (var round = 0; round < 200; round++)
+        {
+            buffer.Begin(layer.Id, SKColors.Black, 1f, isEraser: false);
+            var arrays = Enumerable.Range(0, 12)
+                .Select(i => buffer.Mask.GetForWrite(new Tiles.TileIndex(i, 0)).Alpha).ToHashSet();
+            Assert.Equal(12, arrays.Count);
+            buffer.Mask.ExtendBounds(new SKRectI(0, 0, 12 * 256, 256));
+            buffer.Linger(layer.Surface.Revision - 1); // 圖層已經又改過了：一問就過期
+
+            Parallel.For(0, 8, _ => Assert.False(buffer.ShouldOverlay(layer)));
+            Assert.False(buffer.IsActive);
+        }
     }
 }

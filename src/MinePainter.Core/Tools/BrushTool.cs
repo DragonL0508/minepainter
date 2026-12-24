@@ -99,11 +99,14 @@ public class BrushTool : ITool, IBrushCursorTool
                && Effects.LayerEffectRenderer.ReadPixels(layer.DisplaySurface, pixel)[0] >> 24 != 0;
     }
 
-    public void OnPointerMove(ToolPointerEvent e, EditorSession session)
+    public void OnPointerMove(ToolPointerEvent e, EditorSession session) => OnPointerMoves([e], session);
+
+    /// <summary>筆跡就是軌跡，中間點一個都不能少；整批只拿一次鎖、只標一次髒。</summary>
+    public void OnPointerMoves(ReadOnlySpan<ToolPointerEvent> points, EditorSession session)
     {
         if (_restore.IsActive)
         {
-            _restore.Continue(session, e.DocPosition);
+            _restore.Continue(session, points);
             return;
         }
         if (!_strokeActive) return;
@@ -112,7 +115,7 @@ public class BrushTool : ITool, IBrushCursorTool
         SKRectI dirty;
         lock (doc.SyncRoot)
         {
-            dirty = _engine.ContinueStroke(e.DocPosition, session.StrokeBuffer, Settings,
+            dirty = _engine.ContinueStroke(points, session.StrokeBuffer, Settings,
                 session.Selection?.Mask, doc.Bounds);
         }
         if (!dirty.IsEmpty) _targetLayer?.InvalidateComposite(dirty); // 同 OnPointerDown：像素沒變，效果快取別動
@@ -128,16 +131,28 @@ public class BrushTool : ITool, IBrushCursorTool
         if (!_strokeActive) return;
         _strokeActive = false;
 
+        Land(session, Name, _targetLayer, _beforeSnapshot!, _erasing, () => _engine.EndStroke(
+            e.DocPosition, session.StrokeBuffer, Settings, session.Selection?.Mask, session.Document.Bounds));
+        _targetLayer = null;
+        _beforeSnapshot = null;
+    }
+
+    /// <summary>
+    /// 放開：補完最後一段、烙進圖層、推一步 undo。所有先畫進 <see cref="StrokeBuffer"/> 的工具都走這裡。
+    /// </summary>
+    /// <param name="before">落筆前的快照；用完由這裡釋放。</param>
+    /// <param name="finish">補完最後一段（在鎖內執行）。</param>
+    internal static void Land(EditorSession session, string label, RasterLayer? target, TileSnapshot before,
+        bool erasing, Action finish)
+    {
         var doc = session.Document;
         var buffer = session.StrokeBuffer;
-        var target = _targetLayer;
-        _targetLayer = null;
 
         TileDeltaEntry? entry = null;
         SKRectI dirtyDoc;
         lock (doc.SyncRoot)
         {
-            _engine.EndStroke(e.DocPosition, buffer, Settings, session.Selection?.Mask, doc.Bounds);
+            finish();
             dirtyDoc = buffer.DirtyBounds;
             var linger = false;
             if (target != null && target.Document == doc && !dirtyDoc.IsEmpty)
@@ -148,7 +163,7 @@ public class BrushTool : ITool, IBrushCursorTool
                 var affected = new SKRectI(
                     dirtyDoc.Left - target.Offset.X, dirtyDoc.Top - target.Offset.Y,
                     dirtyDoc.Right - target.Offset.X, dirtyDoc.Bottom - target.Offset.Y);
-                entry = TileDeltaEntry.Capture(Name, target, _beforeSnapshot!, affected);
+                entry = TileDeltaEntry.Capture(label, target, before, affected);
 
                 // 有效果堆疊的層：先在鎖內標髒（渲染端才不會在標髒前誤判快取是新的），
                 // 筆劃留成餘暉疊在舊快取上，等快取追上再收（見 StrokeBuffer.IsLingering）
@@ -161,21 +176,20 @@ public class BrushTool : ITool, IBrushCursorTool
             }
 
             if (!linger) buffer.End();
-            _beforeSnapshot?.Dispose();
-            _beforeSnapshot = null;
+            before.Dispose();
         }
 
         if (entry != null)
         {
             session.History.Push(entry);
             // 這一步是我們推的：同一輪的下一筆擦除才不會誤判「中間有人插隊」而重拍基準
-            if (_erasing) session.EraseBaseline.AfterStroke(target!, session.History);
+            if (erasing) session.EraseBaseline.AfterStroke(target!, session.History);
         }
         if (!dirtyDoc.IsEmpty && !buffer.IsLingering) target?.Invalidate(dirtyDoc);
     }
 
     /// <summary>把筆劃遮罩以正確語意烙進圖層（在 SyncRoot 內）。</summary>
-    internal static void CommitStroke(RasterLayer layer, StrokeBuffer buffer)
+    private static void CommitStroke(RasterLayer layer, StrokeBuffer buffer)
     {
         if (buffer.IsEraser)
             MaskPainter.Paint(layer, buffer.Mask, buffer.DirtyBounds,

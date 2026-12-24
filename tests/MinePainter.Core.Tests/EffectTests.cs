@@ -332,22 +332,34 @@ public class BrushRenderingTests
         return buffer.Mask.GetForRead(new Tiles.TileIndex(0, 0))!;
     }
 
+    /// <summary>圓形筆尖在離中心 d 的那個像素的覆蓋度。</summary>
+    private static float Coverage(float d, float radius, float hardness)
+    {
+        var center = new SKPoint(0.5f - d, 0.5f); // 像素 (0, 0) 的中心在 (0.5, 0.5)
+        var tip = new Capsule(center, center, radius, hardness);
+        var rows = new StampRow[1];
+        tip.Rows(new SKRectI(0, 0, 1, 1), rows);
+        var coverage = new float[BrushRaster.RowCapacity];
+        tip.Coverage(0, rows[0], 0, 1, coverage);
+        return coverage[0];
+    }
+
     [Fact]
     public void Coverage_HardEdgeIsOnePixelRamp()
     {
-        Assert.Equal(1f, BrushEngine.Coverage(0f, 6f, 1f));
-        Assert.Equal(1f, BrushEngine.Coverage(5.4f, 6f, 1f));
-        Assert.Equal(0.5f, BrushEngine.Coverage(6f, 6f, 1f), 3);
-        Assert.Equal(0f, BrushEngine.Coverage(6.6f, 6f, 1f));
+        Assert.Equal(1f, Coverage(0f, 6f, 1f));
+        Assert.Equal(1f, Coverage(5.4f, 6f, 1f));
+        Assert.Equal(0.5f, Coverage(6f, 6f, 1f), 3);
+        Assert.Equal(0f, Coverage(6.6f, 6f, 1f));
     }
 
     [Fact]
     public void Coverage_SoftBrushFallsOff()
     {
-        var mid = BrushEngine.Coverage(4f, 6f, 0.5f); // 硬區 3px，4px 處在衰減中段
+        var mid = Coverage(4f, 6f, 0.5f); // 硬區 3px，4px 處在衰減中段
         Assert.InRange(mid, 0.2f, 0.8f);
-        Assert.True(BrushEngine.Coverage(2f, 6f, 0.5f) > mid);
-        Assert.True(BrushEngine.Coverage(5.5f, 6f, 0.5f) < mid);
+        Assert.True(Coverage(2f, 6f, 0.5f) > mid);
+        Assert.True(Coverage(5.5f, 6f, 0.5f) < mid);
     }
 
     [Fact]

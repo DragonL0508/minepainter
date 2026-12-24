@@ -16,7 +16,7 @@ namespace MinePainter.Core.Tools;
 /// </summary>
 public sealed class StrokeBuffer
 {
-    public MaskSurface Mask { get; } = new();
+    public MaskSurface Mask { get; } = new() { Recycled = true };
 
     public bool IsActive { get; private set; }
 
@@ -24,6 +24,8 @@ public sealed class StrokeBuffer
     public bool IsLingering { get; private set; }
 
     private int _lingerRevision;
+    private readonly object _overlayGate = new();
+
     public Guid TargetLayerId { get; private set; }
     public SKColor Color { get; private set; }
     public float Opacity { get; private set; } = 1f;
@@ -61,16 +63,20 @@ public sealed class StrokeBuffer
     /// <summary>
     /// 這一層現在要不要把筆劃疊上去（在 Document.SyncRoot 內）。
     /// 餘暉在「效果快取已追上」或「這層又被別人改了」時過期，順手收掉。
+    /// 合成器會讓好幾條執行緒同時來問；遮罩的陣列是借來的，收兩次就會同時借給兩個人。
     /// </summary>
     public bool ShouldOverlay(Layers.RasterLayer layer)
     {
-        if (!IsActive || TargetLayerId != layer.Id || DirtyBounds.IsEmpty) return false;
-        if (!IsLingering) return true;
-        if (layer.Surface.Revision != _lingerRevision || !layer.HasActiveEffects || layer.FxCache.UpToDate)
+        lock (_overlayGate)
         {
-            End();
-            return false;
+            if (!IsActive || TargetLayerId != layer.Id || DirtyBounds.IsEmpty) return false;
+            if (!IsLingering) return true;
+            if (layer.Surface.Revision != _lingerRevision || !layer.HasActiveEffects || layer.FxCache.UpToDate)
+            {
+                End();
+                return false;
+            }
+            return true;
         }
-        return true;
     }
 }

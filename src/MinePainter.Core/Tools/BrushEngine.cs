@@ -1,4 +1,3 @@
-using System.Buffers;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -40,6 +39,7 @@ public sealed class BrushEngine
 {
     private readonly List<SKPoint> _points = new(8); // 平滑後的控制點（只留最後幾個）
     private readonly List<SKPoint> _raw = new(16);   // 路徑窗內的（穩定後）採樣
+    private readonly List<SKPoint> _path = new(64);  // 已定形、還沒蓋章的折線頂點
     private SKPoint _rope;   // 拉繩筆尖
     private SKPoint _ema;    // 指數平滑輸出
     private SKPoint _lastInput;
@@ -68,18 +68,30 @@ public sealed class BrushEngine
         _raw.Add(p);
         _rope = _ema = _lastInput = p;
         _active = true;
-        return StampSegment(p, p, buffer, settings, clip, bounds);
+        return Stamp(p, p, buffer, settings, clip, bounds);
     }
 
     /// <summary>延續一劃到新採樣點；回傳本次實際蓋章的 dirty 範圍（可能為 Empty）。</summary>
     public SKRectI ContinueStroke(SKPoint p, StrokeBuffer buffer, BrushSettings settings,
+        MaskSurface? clip = null, SKRectI? bounds = null) =>
+        ContinueStroke([new ToolPointerEvent(p, 1f)], buffer, settings, clip, bounds);
+
+    /// <summary>
+    /// 延續一劃，一次吃下攢在一起的採樣點（高回報率的滑鼠、或介面卡過一下）。
+    /// 每一點都照樣經過平滑；超過一點時，幾乎成一直線的短段會併著蓋（見 <see cref="StampPath"/>）。
+    /// </summary>
+    public SKRectI ContinueStroke(ReadOnlySpan<ToolPointerEvent> points, StrokeBuffer buffer, BrushSettings settings,
         MaskSurface? clip = null, SKRectI? bounds = null)
     {
         if (!_active) return SKRectI.Empty;
-        if (_lastInput == p) return SKRectI.Empty;
-        var stabilized = StabilizeInput(p);
-        if (_raw[^1] == stabilized) return SKRectI.Empty;
-        return AddControlPoint(Smooth(stabilized), buffer, settings, clip, bounds);
+        foreach (var e in points)
+        {
+            if (_lastInput == e.DocPosition) continue;
+            var stabilized = StabilizeInput(e.DocPosition);
+            if (_raw[^1] == stabilized) continue;
+            AddControlPoint(Smooth(stabilized), settings);
+        }
+        return StampPath(points.Length > 1, buffer, settings, clip, bounds);
     }
 
     /// <summary>兩段式手抖穩定：拉繩 → 距離域指數平滑。</summary>
@@ -144,7 +156,7 @@ public sealed class BrushEngine
         if (!_active) return SKRectI.Empty;
         _active = false;
 
-        var dirty = AddControlPoint(p, buffer, settings, clip, bounds);
+        AddControlPoint(p, settings);
 
         // 尾段 P[n-2] → P[n-1]：P[n] 用 P[n-1] 往前反射
         var n = _points.Count;
@@ -154,28 +166,27 @@ public sealed class BrushEngine
             var p1 = _points[n - 2];
             var p2 = _points[n - 1];
             var p3 = Reflect(p2, p1);
-            dirty = Union(dirty, StampCurve(p0, p1, p2, p3, buffer, settings, clip, bounds));
+            AppendCurve(p0, p1, p2, p3, settings);
         }
         _points.Clear();
         _raw.Clear();
-        return dirty;
+        return StampPath(merge: false, buffer, settings, clip, bounds);
     }
 
-    private SKRectI AddControlPoint(SKPoint p, StrokeBuffer buffer, BrushSettings settings,
-        MaskSurface? clip, SKRectI? bounds)
+    private void AddControlPoint(SKPoint p, BrushSettings settings)
     {
-        if (_points.Count > 0 && _points[^1] == p) return SKRectI.Empty;
+        if (_points.Count > 0 && _points[^1] == p) return;
         _points.Add(p);
         if (_points.Count > 4) _points.RemoveAt(0);
 
-        // 有 P[n-3], P[n-2], P[n-1] 三點後才能蓋 P[n-3] → P[n-2]（前一點若不存在用反射）
+        // 有 P[n-3], P[n-2], P[n-1] 三點後才能定出 P[n-3] → P[n-2]（前一點若不存在用反射）
         var n = _points.Count;
-        if (n < 3) return SKRectI.Empty;
+        if (n < 3) return;
         var p1 = _points[n - 3];
         var p2 = _points[n - 2];
         var p0 = n >= 4 ? _points[n - 4] : Reflect(p1, p2);
         var p3 = _points[n - 1];
-        return StampCurve(p0, p1, p2, p3, buffer, settings, clip, bounds);
+        AppendCurve(p0, p1, p2, p3, settings);
     }
 
     /// <summary>a 相對 b 的反射點（a − (b − a)），當作曲線端點的虛擬鄰居，讓端點切線順著線段方向。</summary>
@@ -185,17 +196,15 @@ public sealed class BrushEngine
         a.IsEmpty ? b : b.IsEmpty ? a : SKRectI.Union(a, b);
 
     /// <summary>
-    /// 沿向心 Catmull-Rom 曲線 P1→P2 蓋章：曲線切成短直段（每段約 radius/4，最少 1px），
-    /// 相鄰短段以 max 合成，接合處不留痕。
+    /// 把向心 Catmull-Rom 曲線 P1→P2 切成短直段（每段約 radius/4，最少 1px）接到 _path 後面；
+    /// 前一段曲線就停在 P1，所以同一批的曲線首尾相接。
     /// </summary>
-    private static SKRectI StampCurve(SKPoint p0, SKPoint p1, SKPoint p2, SKPoint p3,
-        StrokeBuffer buffer, BrushSettings settings, MaskSurface? clip, SKRectI? bounds)
+    private void AppendCurve(SKPoint p0, SKPoint p1, SKPoint p2, SKPoint p3, BrushSettings settings)
     {
+        if (_path.Count == 0) _path.Add(p1);
         var chord = SKPoint.Distance(p1, p2);
         var step = Math.Max(1f, Math.Max(0.5f, settings.Radius) * 0.25f);
         var pieces = (int)Math.Clamp(MathF.Ceiling(chord / step), 1, 64);
-        if (pieces == 1)
-            return StampSegment(p1, p2, buffer, settings, clip, bounds);
 
         // 向心參數化（alpha = 0.5）：採樣不等距也不會打結或超調
         var t0 = 0f;
@@ -203,16 +212,49 @@ public sealed class BrushEngine
         var t2 = t1 + Knot(p1, p2);
         var t3 = t2 + Knot(p2, p3);
 
+        for (var i = 1; i < pieces; i++)
+            _path.Add(CatmullRom(p0, p1, p2, p3, t0, t1, t2, t3, t1 + (t2 - t1) * i / pieces));
+        _path.Add(p2);
+    }
+
+    /// <summary>
+    /// 沿 _path 一段一段蓋章；相鄰短段以 max 合成，接合處不留痕。
+    ///
+    /// <paramref name="merge"/>：中間的頂點離直線都不到千分之一個半徑時併成一段蓋。介面卡 200 ms 之後
+    /// 會一次補來上百個點，大半徑一點一章的話，補的這一下自己又卡一次。這是唯一與「一點一章」不同的地方：
+    /// 筆劃輪廓最多差千分之一個半徑，而且只在一批帶著好幾個點時才發生。
+    /// </summary>
+    private SKRectI StampPath(bool merge, StrokeBuffer buffer, BrushSettings settings,
+        MaskSurface? clip, SKRectI? bounds)
+    {
+        const int maxMerged = 32; // 每多併一點就要重看整段，沒有上限會變成平方
+        merge &= !settings.Aliased; // 鉛筆走的是整數格，換一條直線就是換一排格子
         var dirty = SKRectI.Empty;
-        var prev = p1;
-        for (var i = 1; i <= pieces; i++)
+        for (int from = 0, to; from < _path.Count - 1; from = to)
         {
-            var t = t1 + (t2 - t1) * i / pieces;
-            var next = i == pieces ? p2 : CatmullRom(p0, p1, p2, p3, t0, t1, t2, t3, t);
-            dirty = Union(dirty, StampSegment(prev, next, buffer, settings, clip, bounds));
-            prev = next;
+            to = from + 1;
+            while (merge && to < _path.Count - 1 && to - from < maxMerged && IsStraight(from, to + 1, settings.Radius * 0.001f))
+                to++;
+            dirty = Union(dirty, Stamp(_path[from], _path[to], buffer, settings, clip, bounds));
         }
+        _path.Clear();
         return dirty;
+    }
+
+    /// <summary>from 與 to 之間的頂點，離兩端連成的線段是不是都不超過 tolerance。</summary>
+    private bool IsStraight(int from, int to, float tolerance)
+    {
+        var a = _path[from];
+        var (abx, aby) = (_path[to].X - a.X, _path[to].Y - a.Y);
+        var len2 = Math.Max(abx * abx + aby * aby, 1e-6f);
+        for (var i = from + 1; i < to; i++)
+        {
+            var (px, py) = (_path[i].X - a.X, _path[i].Y - a.Y);
+            var t = Math.Clamp((px * abx + py * aby) / len2, 0f, 1f);
+            var (dx, dy) = (px - abx * t, py - aby * t);
+            if (dx * dx + dy * dy > tolerance * tolerance) return false;
+        }
+        return true;
     }
 
     private static float Knot(SKPoint a, SKPoint b) =>
@@ -233,141 +275,15 @@ public sealed class BrushEngine
     private static SKPoint Lerp(SKPoint a, SKPoint b, float t) =>
         new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
 
-    /// <summary>
-    /// 單一像素在半徑 r、距筆劃中心線 d 時的覆蓋度（0..1）。
-    /// 外緣：1px 寬的面積覆蓋率近似（半徑 − 距離 + 0.5，與 Skia 的 AA 同型）；
-    /// 硬度 h：距離 ≤ h·r 全實，之後 smoothstep 衰減到 r。
-    /// </summary>
-    public static float Coverage(float d, float radius, float hardness)
-    {
-        var edge = Math.Clamp(radius - d + 0.5f, 0f, 1f);
-        if (edge <= 0f) return 0f;
-        if (hardness >= 1f) return edge;
-
-        var hardRadius = radius * hardness;
-        if (d <= hardRadius) return edge;
-        var falloff = Math.Max(radius - hardRadius, 0.01f);
-        var t = Math.Clamp((d - hardRadius) / falloff, 0f, 1f);
-        var soft = 1f - t * t * (3f - 2f * t);
-        return soft * edge;
-    }
-
-    /// <summary>
-    /// 鉛筆模式的蓋章：Bresenham 走整數格（45° 斜線也不會斷），每格蓋一個邊長 = 筆刷直徑的方形，
-    /// 覆蓋度只有 0 或 255。回傳是否有畫到東西。<paramref name="mask"/> 先清成 0。
-    /// </summary>
-    private static bool StampAliased(SKPoint a, SKPoint b, float radius, SKRectI rect, byte[] mask)
-    {
-        var w = rect.Width;
-        var h = rect.Height;
-        Array.Clear(mask, 0, w * h);
-
-        var size = Math.Max(1, (int)MathF.Round(radius * 2f));
-        var half = (size - 1) / 2; // 奇數：以該格為中心；偶數：往左上多一格
-        var any = false;
-
-        var x0 = (int)MathF.Floor(a.X);
-        var y0 = (int)MathF.Floor(a.Y);
-        var x1 = (int)MathF.Floor(b.X);
-        var y1 = (int)MathF.Floor(b.Y);
-        var dx = Math.Abs(x1 - x0);
-        var dy = -Math.Abs(y1 - y0);
-        var sx = x0 < x1 ? 1 : -1;
-        var sy = y0 < y1 ? 1 : -1;
-        var err = dx + dy;
-
-        while (true)
-        {
-            for (var y = y0 - half; y < y0 - half + size; y++)
-            {
-                var my = y - rect.Top;
-                if (my < 0 || my >= h) continue;
-                for (var x = x0 - half; x < x0 - half + size; x++)
-                {
-                    var mx = x - rect.Left;
-                    if (mx < 0 || mx >= w) continue;
-                    mask[my * w + mx] = 255;
-                    any = true;
-                }
-            }
-
-            if (x0 == x1 && y0 == y1) break;
-            var e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x0 += sx; }
-            if (e2 <= dx) { err += dx; y0 += sy; }
-        }
-        return any;
-    }
-
-    private static SKRectI StampSegment(SKPoint a, SKPoint b, StrokeBuffer buffer, BrushSettings settings,
+    /// <summary>蓋一段兩端圓頭的線段（鉛筆模式是方形筆尖走整數格）。</summary>
+    private static SKRectI Stamp(SKPoint a, SKPoint b, StrokeBuffer buffer, BrushSettings settings,
         MaskSurface? clip, SKRectI? bounds)
     {
-        var radius = Math.Max(0.5f, settings.Radius);
-        var hardness = Math.Clamp(settings.Hardness, 0f, 1f);
-
-        var left = (int)MathF.Floor(Math.Min(a.X, b.X) - radius - 1f);
-        var top = (int)MathF.Floor(Math.Min(a.Y, b.Y) - radius - 1f);
-        var right = (int)MathF.Ceiling(Math.Max(a.X, b.X) + radius + 1f);
-        var bottom = (int)MathF.Ceiling(Math.Max(a.Y, b.Y) + radius + 1f);
-        var rect = new SKRectI(left, top, right, bottom);
-        if (bounds is { } limit) rect = SKRectI.Intersect(rect, limit);
+        var tip = new Capsule(a, b, settings.Radius, settings.Hardness);
+        var rect = bounds is { } limit ? SKRectI.Intersect(tip.Bounds, limit) : tip.Bounds;
         if (rect.Width <= 0 || rect.Height <= 0) return SKRectI.Empty;
-
-        var w = rect.Width;
-        var h = rect.Height;
-        var pool = ArrayPool<byte>.Shared;
-        var mask = pool.Rent(w * h);
-        try
-        {
-            if (settings.Aliased)
-            {
-                if (!StampAliased(a, b, radius, rect, mask)) return SKRectI.Empty;
-                buffer.Mask.StampMax(
-                    new ReadOnlySpan<byte>(mask, 0, w * h), w, h, new SKPointI(rect.Left, rect.Top), clip, bounds);
-                return rect;
-            }
-
-            var abx = b.X - a.X;
-            var aby = b.Y - a.Y;
-            var len2 = abx * abx + aby * aby;
-            var any = false;
-
-            for (var y = 0; y < h; y++)
-            {
-                var py = rect.Top + y + 0.5f;
-                var row = y * w;
-                for (var x = 0; x < w; x++)
-                {
-                    var px = rect.Left + x + 0.5f;
-                    // 點到線段的距離
-                    float dx, dy;
-                    if (len2 <= 1e-6f)
-                    {
-                        dx = px - a.X;
-                        dy = py - a.Y;
-                    }
-                    else
-                    {
-                        var t = ((px - a.X) * abx + (py - a.Y) * aby) / len2;
-                        t = Math.Clamp(t, 0f, 1f);
-                        dx = px - (a.X + abx * t);
-                        dy = py - (a.Y + aby * t);
-                    }
-                    var d = MathF.Sqrt(dx * dx + dy * dy);
-                    var c = Coverage(d, radius, hardness);
-                    var value = (byte)(c * 255f + 0.5f);
-                    mask[row + x] = value;
-                    any |= value != 0;
-                }
-            }
-
-            if (!any) return SKRectI.Empty;
-            buffer.Mask.StampMax(new ReadOnlySpan<byte>(mask, 0, w * h), w, h, new SKPointI(rect.Left, rect.Top), clip, bounds);
-            return rect;
-        }
-        finally
-        {
-            pool.Return(mask);
-        }
+        return settings.Aliased
+            ? BrushRaster.StampAliased(buffer.Mask, a, b, settings.Radius, rect, clip)
+            : BrushRaster.Stamp(buffer.Mask, tip, rect, clip);
     }
 }

@@ -166,7 +166,6 @@ public class SelectionMaskTests
     {
         var mask = ByColumn().Mask;
         Assert.Throws<InvalidOperationException>(() => { mask.GetForWrite(new TileIndex(0, 0)); });
-        Assert.Throws<InvalidOperationException>(() => mask.StampMax(new byte[] { 255 }, 1, 1, SKPointI.Empty));
         Assert.Throws<InvalidOperationException>(() => mask.ExtendBounds(Canvas));
         Assert.Throws<InvalidOperationException>(() => mask.RemoveEmptyTiles());
         Assert.Throws<InvalidOperationException>(() => mask.Clear());

@@ -1,3 +1,4 @@
+using System.Buffers;
 using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
@@ -19,9 +20,7 @@ public sealed class MaskTile
     /// <summary>內容版本：每次有人取得寫入權就換號，取自全域種子（理由同 <see cref="Tile.Version"/>）。</summary>
     public long Version { get; private set; }
 
-    public MaskTile() : this(new byte[Size * Size]) { }
-
-    private MaskTile(byte[] alpha)
+    internal MaskTile(byte[] alpha)
     {
         Alpha = alpha;
         BumpVersion();
@@ -48,6 +47,12 @@ public sealed class MaskSurface
     private SKRectI _bounds = SKRectI.Empty;
     private bool _frozen;
 
+    /// <summary>
+    /// 格子從陣列池借、<see cref="Clear"/> 時還回去。只給筆劃緩衝用：大筆刷一筆就是幾百格，
+    /// 每筆都重新配置會在畫到一半時逼出 GC。選取的遮罩不能開 —— 快照與歷史會一直拿著它的格子。
+    /// </summary>
+    internal bool Recycled { get; init; }
+
     public int TileCount => _tiles.Count;
 
     /// <summary>累計被寫入過的像素範圍（doc 座標）。</summary>
@@ -67,7 +72,9 @@ public sealed class MaskSurface
         ThrowIfFrozen();
         if (!_tiles.TryGetValue(idx, out var tile))
         {
-            tile = new MaskTile();
+            var size = MaskTile.Size * MaskTile.Size;
+            tile = new MaskTile(Recycled ? ArrayPool<byte>.Shared.Rent(size) : new byte[size]);
+            if (Recycled) Array.Clear(tile.Alpha); // 池子裡的還留著上一筆
             _tiles[idx] = tile;
         }
         tile.BumpVersion();
@@ -141,74 +148,19 @@ public sealed class MaskSurface
         }
     }
 
-    /// <summary>
-    /// 以「取大值」把 dab 遮罩蓋上（wash 語意：同筆劃重疊不會加深）。
-    /// dab 為 dabW×dabH 的 8-bit 覆蓋度，左上角放在 topLeft（doc 座標）。
-    /// clip 非 null 時逐像素乘上其覆蓋度（選取遮罩裁切）。
-    /// </summary>
-    public void StampMax(ReadOnlySpan<byte> dab, int dabW, int dabH, SKPointI topLeft,
-        MaskSurface? clip = null, SKRectI? bounds = null)
+    /// <summary>抄出一列 [x, x + row.Length) 的覆蓋度；沒有格子的地方是 0。</summary>
+    internal void CopyRow(int x, int y, Span<byte> row)
     {
-        var dabRect = SKRectI.Create(topLeft.X, topLeft.Y, dabW, dabH);
-        if (bounds is { } limit)
+        while (!row.IsEmpty)
         {
-            dabRect = SKRectI.Intersect(dabRect, limit);
-            if (dabRect.Width <= 0 || dabRect.Height <= 0) return;
+            var column = x & (MaskTile.Size - 1);
+            var part = row[..Math.Min(row.Length, MaskTile.Size - column)];
+            if (GetForRead(TileIndex.FromPixel(x, y)) is { } tile)
+                tile.Alpha.AsSpan((y & (MaskTile.Size - 1)) * MaskTile.Size + column, part.Length).CopyTo(part);
+            else part.Clear();
+            row = row[part.Length..];
+            x += part.Length;
         }
-        Span<byte> clipped = dabW <= 1024 ? stackalloc byte[Math.Max(1, dabW)] : new byte[dabW];
-
-        foreach (var idx in TileIndex.CoveringRect(dabRect))
-        {
-            var tileRect = idx.ToPixelRect();
-            var inter = SKRectI.Intersect(tileRect, dabRect);
-            if (inter.Width <= 0 || inter.Height <= 0) continue;
-
-            MaskTile? clipTile = null;
-            if (clip != null)
-            {
-                clipTile = clip.GetForRead(idx);
-                if (clipTile == null) continue; // 選取外 → 全部裁掉
-            }
-
-            var tile = GetForWrite(idx);
-            for (var y = inter.Top; y < inter.Bottom; y++)
-            {
-                var srcRow = dab.Slice((y - topLeft.Y) * dabW + (inter.Left - topLeft.X), inter.Width);
-                var dstRow = tile.Alpha.AsSpan((y - tileRect.Top) * MaskTile.Size + (inter.Left - tileRect.Left), inter.Width);
-
-                if (clipTile != null)
-                {
-                    var clipRow = clipTile.Alpha.AsSpan((y - tileRect.Top) * MaskTile.Size + (inter.Left - tileRect.Left), inter.Width);
-                    var tmp = clipped[..inter.Width];
-                    for (var i = 0; i < inter.Width; i++)
-                        tmp[i] = (byte)(srcRow[i] * clipRow[i] / 255);
-                    MaxBlend(tmp, dstRow);
-                }
-                else
-                {
-                    MaxBlend(srcRow, dstRow);
-                }
-            }
-        }
-
-        _bounds = _bounds.IsEmpty ? dabRect : SKRectI.Union(_bounds, dabRect);
-    }
-
-    private static void MaxBlend(ReadOnlySpan<byte> src, Span<byte> dst)
-    {
-        var i = 0;
-        if (System.Numerics.Vector.IsHardwareAccelerated)
-        {
-            var w = System.Numerics.Vector<byte>.Count;
-            for (; i + w <= src.Length; i += w)
-            {
-                var s = new System.Numerics.Vector<byte>(src.Slice(i, w));
-                var d = new System.Numerics.Vector<byte>(dst.Slice(i, w));
-                System.Numerics.Vector.Max(s, d).CopyTo(dst.Slice(i, w));
-            }
-        }
-        for (; i < src.Length; i++)
-            if (src[i] > dst[i]) dst[i] = src[i];
     }
 
     /// <summary>
@@ -237,7 +189,7 @@ public sealed class MaskSurface
         if (_tiles.Count == 0) _bounds = SKRectI.Empty;
     }
 
-    /// <summary>直接寫入 tile 後補記 bounds（幾何變換、讀檔等不經 StampMax 的路徑用）。</summary>
+    /// <summary>直接寫入 tile 後補記 bounds。</summary>
     public void ExtendBounds(SKRectI rect)
     {
         ThrowIfFrozen();
@@ -263,6 +215,8 @@ public sealed class MaskSurface
     public void Clear()
     {
         ThrowIfFrozen();
+        if (Recycled)
+            foreach (var tile in _tiles.Values) ArrayPool<byte>.Shared.Return(tile.Alpha);
         _tiles.Clear();
         _bounds = SKRectI.Empty;
     }
