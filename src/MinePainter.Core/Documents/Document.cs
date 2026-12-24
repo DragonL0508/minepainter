@@ -155,16 +155,17 @@ public sealed class Document : IDisposable
         return null;
     }
 
-    public IEnumerable<LayerNode> Descendants() => DescendantsOf(Root);
+    public IEnumerable<LayerNode> Descendants() => WithDescendants(Root.Children);
 
-    private static IEnumerable<LayerNode> DescendantsOf(GroupLayer group)
+    /// <summary>這些節點，以及它們底下的每一層。</summary>
+    internal static IEnumerable<LayerNode> WithDescendants(IEnumerable<LayerNode> nodes)
     {
-        foreach (var child in group.Children)
+        foreach (var node in nodes)
         {
-            yield return child;
-            if (child is GroupLayer g)
+            yield return node;
+            if (node is GroupLayer group)
             {
-                foreach (var nested in DescendantsOf(g)) yield return nested;
+                foreach (var nested in WithDescendants(group.Children)) yield return nested;
             }
         }
     }

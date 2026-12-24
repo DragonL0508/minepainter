@@ -1,10 +1,11 @@
 using System.Numerics;
+using MinePainter.Core.Tiles;
 using SkiaSharp;
 
 namespace MinePainter.Core.IO;
 
 /// <summary>
-/// Windows 剪貼簿的 CF_DIB／CF_DIBV5（BITMAPINFOHEADER 起頭、沒有檔頭的 BMP）→ SKImage。
+/// Windows 剪貼簿的 CF_DIB／CF_DIBV5（BITMAPINFOHEADER 起頭、沒有檔頭的 BMP）與影像互轉。
 ///
 /// 32 bpp 一定自己解：Skia 的 BMP 解碼器把第四個位元組當「未使用」，透明像素 (0,0,0,0) 就成了不透明的黑
 /// —— 從 Windows 相簿複製 PNG 進來背景整片黑（使用者 2026-09-06 回報）。alpha 的語意 DIB 沒有規定：
@@ -13,6 +14,45 @@ namespace MinePainter.Core.IO;
 /// </summary>
 public static class DibCodec
 {
+    private const int HeaderBytes = 40;
+
+    /// <summary><see cref="Write"/> 要多大一塊記憶體（位元組）。</summary>
+    public static long SizeOf(int width, int height) => HeaderBytes + (long)width * height * 4;
+
+    /// <summary>
+    /// 把影像（BGRA premul）寫成 32 bpp、由下而上、鋪白底的 CF_DIB。DIB 沒有 alpha 的語意，
+    /// 不鋪底的話透明的地方在只認 DIB 的程式裡會變黑。寫進交給系統的那塊記憶體，不先組一份再抄過去：
+    /// 3600 萬像素一份就是 144 MB。不可握著 Document.SyncRoot 呼叫。
+    /// </summary>
+    public static unsafe void Write(SKPixmap pixels, IntPtr destination)
+    {
+        var (width, height) = (pixels.Width, pixels.Height);
+        var header = new Span<byte>((void*)destination, HeaderBytes);
+        header.Clear();
+        BitConverter.TryWriteBytes(header, HeaderBytes);         // biSize
+        BitConverter.TryWriteBytes(header[4..], width);          // biWidth
+        BitConverter.TryWriteBytes(header[8..], height);         // biHeight（正值＝由下而上）
+        BitConverter.TryWriteBytes(header[12..], (short)1);      // biPlanes
+        BitConverter.TryWriteBytes(header[14..], (short)32);     // biBitCount；biCompression＝0＝BI_RGB
+        BitConverter.TryWriteBytes(header[20..], width * height * 4); // biSizeImage
+
+        var source = pixels.GetPixels();
+        var stride = pixels.RowBytes;
+        var target = destination + HeaderBytes;
+        Parallel.For(0, height, TileStamp.BackgroundCores(), y =>
+        {
+            var from = new ReadOnlySpan<uint>((void*)(source + (nint)y * stride), width);
+            var to = new Span<uint>((void*)(target + (nint)(height - 1 - y) * width * 4), width);
+            if (from.IndexOfAnyExceptInRange(0xFF000000u, uint.MaxValue) < 0)
+            {
+                from.CopyTo(to); // 整列不透明：相片幾乎每一列都是
+                return;
+            }
+            // 疊在白色上：每個通道加 255−alpha（預乘的通道不會大於 alpha，所以不會進位），alpha 補成 255
+            for (var x = 0; x < from.Length; x++) to[x] = from[x] + (255 - (from[x] >> 24)) * 0x01010101u;
+        });
+    }
+
     public static SKImage? Decode(byte[] dib)
     {
         if (dib.Length < 40) return null;
@@ -113,6 +153,7 @@ public static class DibCodec
                         dstRow[x] = (a << 24) | (r << 16) | (g << 8) | b;
                     }
                 }
+                bitmap.SetImmutable(); // 影像直接接手這塊像素，不再複製一份
                 return SKImage.FromBitmap(bitmap);
             }
             finally

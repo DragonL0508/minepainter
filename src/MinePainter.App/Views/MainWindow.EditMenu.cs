@@ -100,60 +100,47 @@ public partial class MainWindow
     // ---- 編輯：剪貼簿 ----
 
     /// <summary>
-    /// 取出要放上剪貼簿的影像，連同它的 DIB 一起在背景算好（超過 150ms 顯示進度）——
-    /// UI 執行緒上只剩把算好的位元組交給剪貼簿。沒有內容或被取消時 Image 是 null。
+    /// 按下那一刻的內容已經在快照裡：畫成影像、放上系統剪貼簿都在背景，使用者可以馬上繼續改、馬上貼上，
+    /// 所以呼叫端不必等它，直接說「已複製」；真的放不上去才另外講。接手 <paramref name="snapshot"/>。
     /// </summary>
-    private async Task<(SKImage? Image, SKPointI Origin, byte[]? Dib)> CopyForClipboardAsync(
-        EditorSession session, string title)
+    private async void PutOnClipboard(CopySnapshot snapshot)
     {
-        SKImage? image = null;
-        SKPointI origin = default;
-        byte[]? dib = null;
-        var done = await RunWithProgressAsync(title, _ =>
+        try
         {
-            image = session.CopyToImage(out origin);
-            if (image != null) dib = Platform.ClipboardImage.BuildDib(image);
-        });
-        if (done) return (image, origin, dib);
-        image?.Dispose();
-        return (null, default, null);
+            await Platform.ClipboardImage.CopyAsync(snapshot);
+        }
+        catch (Exception ex)
+        {
+            Toasts.Show($"複製失敗：{ex.Message}");
+            LogError("複製", ex);
+        }
     }
 
-    private async void OnCopyClicked(object? sender, RoutedEventArgs e)
+    private void OnCopyClicked(object? sender, RoutedEventArgs e)
     {
         var session = CommitPending();
         if (session == null) return;
 
-        // 複製要的是全解析度的樣子：畫面上可能是降解析度的預覽，這裡會整層重算
-        // （4K、一堆效果的圖層要好幾秒），所以丟背景跑並在超過 150ms 時顯示進度
-        var (image, origin, dib) = await CopyForClipboardAsync(session, "複製影像");
-        if (image == null)
+        if (CopySnapshot.OfActiveLayer(session) is not { } snapshot)
         {
             Toasts.Show("沒有可複製的內容");
             return;
         }
-        var size = $"{image.Width} × {image.Height}";
-        Toasts.Show(Platform.ClipboardImage.TrySetImage(image, origin, dib) // 接手 image
-            ? $"已複製 {size}"
-            : "複製失敗：無法存取剪貼簿");
+        Toasts.Show($"已複製 {snapshot.Size.Width} × {snapshot.Size.Height}");
+        PutOnClipboard(snapshot);
     }
 
-    private async void OnCutClicked(object? sender, RoutedEventArgs e)
+    private void OnCutClicked(object? sender, RoutedEventArgs e)
     {
         var session = CommitPending();
         if (session == null) return;
 
-        var (image, origin, dib) = await CopyForClipboardAsync(session, "剪下影像");
-        if (image == null)
+        if (CopySnapshot.OfActiveLayer(session) is not { } snapshot)
         {
             Toasts.Show("沒有可剪下的內容");
             return;
         }
-        if (!Platform.ClipboardImage.TrySetImage(image, origin, dib)) // 接手 image
-        {
-            Toasts.Show("剪下失敗：無法存取剪貼簿");
-            return;
-        }
+        PutOnClipboard(snapshot);
 
         // 剪下 = 複製 + 挖掉。挖不掉的（文字圖層沒有像素、群組不是繪製對象）就只是複製，
         // 不能報「已剪下」—— 內容其實還在。
@@ -172,8 +159,16 @@ public partial class MainWindow
         var session = CommitPending();
         if (session == null) return;
 
-        var image = Platform.ClipboardImage.TryGetImage();
-        if (image == null)
+        // 自己複製的直接拿留著的那份，不繞系統剪貼簿；別的程式放的先只看檔頭知道尺寸，解碼丟背景
+        Platform.ClipboardImage.OwnCopy? own = null;
+        (SKSizeI Size, SKPointI? Origin)? clip = null;
+        if (!await RunWithProgressAsync("讀取剪貼簿", _ =>
+            {
+                own = Platform.ClipboardImage.Own();
+                clip = own != null ? (own.Size, own.Origin) : Platform.ClipboardImage.Peek();
+            })) return;
+        SKImage? image = null;
+        if (clip == null)
         {
             // 剪貼簿裡是檔案（檔案總管 Ctrl+C）：一個影像檔＝貼成浮動內容；多個＝各自成一層
             var files = Platform.ClipboardImage.TryGetFilePaths()
@@ -216,29 +211,60 @@ public partial class MainWindow
             }
         }
 
-        // 超出畫布：問要延展還是維持（paint.net 的行為）。快速模式下比的是縮到代理之後的尺寸
+        // 超出畫布：問要延展還是維持（paint.net 的行為）。快速模式下比的是縮到代理之後的尺寸。
+        // 問的時候背景已經在解碼了
+        var loading = image != null ? Task.FromResult<SKImage?>(image)
+            : Task.Run(() => own != null ? own.Share() : Platform.ClipboardImage.TryGetImage());
         var doc = session.Document;
-        var (pastedW, pastedH) = session.PastedSize(image.Width, image.Height);
+        var size = clip?.Size ?? new SKSizeI(image!.Width, image.Height);
+        var (pastedW, pastedH) = session.PastedSize(size.Width, size.Height);
+        var expand = false;
         if (pastedW > doc.Width || pastedH > doc.Height)
         {
             var dialog = new PasteSizeDialog(
                 new SKSizeI(pastedW, pastedH), new SKSizeI(doc.Width, doc.Height));
             await dialog.ShowDialog(this);
 
-            switch (dialog.Result)
+            if (dialog.Result == PasteSizeDialog.Choice.Cancel)
             {
-                case PasteSizeDialog.Choice.Cancel:
-                    image.Dispose();
-                    return;
-                case PasteSizeDialog.Choice.ExpandCanvas:
-                    DocumentCommands.ResizeCanvas(session,
-                        Math.Max(doc.Width, pastedW), Math.Max(doc.Height, pastedH), "延展畫布（貼上）");
-                    Canvas.ZoomToFit();
-                    break;
+                _ = loading.ContinueWith(done =>
+                {
+                    if (done.Exception == null) done.Result?.Dispose();
+                });
+                return;
             }
+            expand = dialog.Result == PasteSizeDialog.Choice.ExpandCanvas;
         }
 
-        if (session.PasteImage(image, PastePosition(session, pastedW, pastedH)))
+        SKImage? shrunk = null;
+        if (!await RunWithProgressAsync("貼上影像", _ =>
+            {
+                image = loading.GetAwaiter().GetResult();
+                if (image != null) shrunk = session.ShrinkForPaste(image);
+            })) return;
+        if (image == null)
+        {
+            Toasts.Show("剪貼簿裡的影像讀不出來");
+            return;
+        }
+        if (Canvas.Session != session) // 等的時候切到別的分頁了：位置、尺寸都對不上
+        {
+            image.Dispose();
+            shrunk?.Dispose();
+            return;
+        }
+
+        // 影像真的到手才動畫布：解不開的時候不會留下一步白白延展的歷史
+        (pastedW, pastedH) = session.PastedSize(image.Width, image.Height);
+        if (expand)
+        {
+            DocumentCommands.ResizeCanvas(session,
+                Math.Max(doc.Width, pastedW), Math.Max(doc.Height, pastedH), "延展畫布（貼上）");
+            Canvas.ZoomToFit();
+        }
+
+        var origin = clip is { } known && known.Size == new SKSizeI(pastedW, pastedH) ? known.Origin : null;
+        if (session.PasteImage(image, PastePosition(session, origin, pastedW, pastedH), shrunk))
         {
             SelectTool("move"); // 貼上後直接可拖曳（paint.net 行為）
             Toasts.Show("已貼上（可拖曳移動，Enter 套用、Esc 取消）");
@@ -251,10 +277,10 @@ public partial class MainWindow
     /// 貼上位置：本程式複製的內容貼回原座標（換圖層、換文件都一樣，位置不會被重置），
     /// 外來影像則放在目前可視範圍的左上角。兩者都夾到「整張影像盡量放得進畫布」的範圍。
     /// </summary>
-    private SKPointI PastePosition(EditorSession session, int width, int height)
+    private SKPointI PastePosition(EditorSession session, SKPointI? origin, int width, int height)
     {
         var doc = session.Document;
-        var topLeft = Platform.ClipboardImage.TryGetCopyOrigin(width, height) is { } copyOrigin
+        var topLeft = origin is { } copyOrigin
             ? new SKPoint(copyOrigin.X, copyOrigin.Y)
             : Canvas.ViewToDoc(new Point(0, 0));
         var x = Math.Clamp((int)Math.Round(topLeft.X), 0, Math.Max(0, doc.Width - width));

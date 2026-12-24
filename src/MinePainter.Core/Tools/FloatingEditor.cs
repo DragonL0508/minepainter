@@ -13,9 +13,9 @@ namespace MinePainter.Core.Tools;
 
 /// <summary>
 /// 擁有浮動像素、續接來源與暫定貼上圖層，讓提交／取消維持同一步 Undo。
-/// 選取與把手仍由 Session 統一發布；像素鎖與歷史順序沿用原流程。
+/// 選取與把手仍由 Session 統一發布；像素鎖與歷史順序沿用原流程。落地的計算在 FloatingEditor.Landing.cs。
 /// </summary>
-internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelection, SKRect, bool> leaveGhost)
+internal sealed partial class FloatingEditor(EditorSession session, Action<FloatingSelection, SKRect, bool> leaveGhost)
 {
     private readonly Action<FloatingSelection, SKRect, bool> _leaveGhost = leaveGhost;
     private FloatingSelection? _floating;
@@ -25,6 +25,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
     private Compositor Compositor => session.Compositor;
     private SelectionMask? Selection => session.Selection;
     private bool IsFloatingOverlaid => session.IsFloatingOverlaid;
+    private bool DefersLanding => session.DeferStamping;
     private void ApplySelection(SelectionMask? selection) => session.ApplySelection(selection);
     private void Notify(string message) => session.Notify(message);
     private void CommitPendingEdits() => session.CommitPendingEdits();
@@ -43,15 +44,17 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
     /// 浮動內容落地後保留的原始像素：只要 history 頂端還是落地那步、選取還是落地時的那一個，
     /// 再次提起同一塊就改用它（而不是已經重取樣過的圖層像素）。
     /// </summary>
-    private sealed class FloatingResume(Guid layerId, IHistoryEntry entry, SelectionMask selection, SKImage pixels)
+    private sealed class FloatingResume(Guid layerId, IHistoryEntry entry, SelectionMask selection, SKBitmap pixels)
     {
         public Guid LayerId { get; } = layerId;
         public IHistoryEntry Entry { get; } = entry;
         public SelectionMask Selection { get; } = selection;
-        public SKImage Pixels { get; } = pixels;
+
+        /// <summary>落地的那塊像素本身，不是複本；畫面還在畫的殘影另有自己的影像，所以這裡放掉可以直接釋放。</summary>
+        public SKBitmap Pixels { get; } = pixels;
     }
 
-    private SKImage? TakeFloatingResume(RasterLayer layer, SelectionMask selection)
+    private SKBitmap? TakeFloatingResume(RasterLayer layer, SelectionMask selection)
     {
         var r = _floatingResume;
         if (r == null) return null;
@@ -61,7 +64,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         {
             return r.Pixels;
         }
-        Compositor.Retire(r.Pixels);
+        r.Pixels.Dispose();
         return null;
     }
 
@@ -73,20 +76,12 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             !(History.UndoStack.Count > 0 && ReferenceEquals(History.UndoStack[^1], f.Entry)))
         {
             _floatingResume = null;
-            Compositor.Retire(f.Pixels);
+            f.Pixels.Dispose();
         }
     }
 
     /// <summary>續接點保留的像素上限（單邊 ≤ 16384 已在提起時擋掉；這裡再限總量，約 128MB）。</summary>
     private const long MaxResumePixels = 32L * 1024 * 1024;
-
-    private static SKImage? CopyImage(SKImage source)
-    {
-        using var pixmap = source.PeekPixels();
-        if (pixmap != null) return SKImage.FromPixelCopy(pixmap);
-        using var bitmap = SKBitmap.FromImage(source);
-        return bitmap == null ? null : SKImage.FromBitmap(bitmap);
-    }
 
     /// <summary>
     /// 提起目前選取範圍的像素成為浮動內容（可自由移動/縮放）。
@@ -104,7 +99,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         {
             Floating = FloatingSelection.Lift(layer, selection, originalPixels: original);
         }
-        if (Floating == null && original != null) Compositor.Retire(original);
+        if (Floating == null) original?.Dispose();
         if (Floating != null) layer.Invalidate(Floating.AffectedBounds);
         return Floating;
     }
@@ -152,6 +147,32 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
     }
 
     /// <summary>
+    /// 拖曳或縮放放開（移動工具、選取工具的把手、方向鍵共用）：留在浮動狀態，可以繼續調整；
+    /// 縮到看不見的還原。落地結果趁現在先在背景算，按 Enter 就不必等。
+    /// </summary>
+    public void EndGesture()
+    {
+        if (Floating is not { } floating) return;
+        session.RefreshSelectionHandles();
+        if (floating.TargetRect.Width < 1 || floating.TargetRect.Height < 1)
+        {
+            CancelFloating();
+            Notify("選取內容太小，已還原");
+            return;
+        }
+        PrepareLanding(floating);
+    }
+
+    /// <summary>
+    /// 提起後完全沒動過（例如只是在選取範圍內點了一下）：落地就是直接放回去，不記歷史。
+    /// 否則會留下一步「undo 了卻什麼都沒變」的空步驟 —— 使用者看起來就是 undo 壞掉。
+    /// 貼上的內容例外：沒動過也要落地（不落地就是把貼的東西丟掉）。
+    /// Alt 複製又是例外的例外：按著 Alt 點一下沒拖，不該憑空多一個圖層。
+    /// </summary>
+    private static bool IsUntouched(FloatingSelection floating) =>
+        (!floating.IsPasted || floating.IsCopy) && floating.TargetRect == (SKRect)floating.SourceBounds;
+
+    /// <summary>
     /// 把浮動內容烙回圖層，並記一步 undo。選取框一併落在新位置
     /// （Pinta 的 MoveSelectedTool 也是對選取套用同一個變換）。
     /// </summary>
@@ -161,13 +182,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         if (floating == null) return;
         var overlaid = IsFloatingOverlaid; // 之後 Floating 會被清掉，先問
 
-        // 提起後完全沒動過（例如只是在選取範圍內點了一下）：直接放回去，不記歷史。
-        // 否則會留下一步「undo 了卻什麼都沒變」的空步驟 —— 使用者看起來就是 undo 壞掉。
-        // 貼上的內容例外：沒動過也要落地（不落地就是把貼的東西丟掉）。
-        // Alt 複製又是例外的例外：按著 Alt 點一下沒拖，不該憑空多一個圖層。
-        if ((!floating.IsPasted || floating.IsCopy) && floating.TargetRect == new SKRect(
-                floating.SourceBounds.Left, floating.SourceBounds.Top,
-                floating.SourceBounds.Right, floating.SourceBounds.Bottom))
+        if (IsUntouched(floating))
         {
             CancelFloating();
             return;
@@ -175,14 +190,14 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
 
         if (Document.FindLayer(floating.LayerId) is not RasterLayer layer)
         {
+            DropLanding();
             Floating = null;
             floating.Dispose();
             return;
         }
 
         // 先算好再讓浮動內容消失：算的時候畫面還是由它代表，也就不必握著鎖算
-        var stamp = RenderFloating(layer, floating);
-        Floating = null;
+        var (stamp, restoredSelection, newSelection) = TakeLanding(layer, floating);
 
         var label = floating.CommitLabel;
         var affected = floating.AffectedBounds;
@@ -190,6 +205,8 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         IHistoryEntry? pixelEntry;
         lock (Document.SyncRoot)
         {
+            Floating = null; // 跟像素落地同一把鎖：分兩次的話，中間那一幀兩邊都沒有它（閃一下）
+
             // 落地後這層的像素「就是」浮動內容（貼到空圖層、或整層內容縮放）且縮小過：
             // 原始那份留成原始高清來源，快速模式輸出時從它重畫而不是拿縮過的放大
             var hiRes = floating.HiResPixels;
@@ -228,12 +245,10 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
             {
                 // 走覆疊時，下面的殘影（_leaveGhost）也會接手 floating.Pixels、幾幀後退役釋放 ——
                 // 兩邊拿同一張的話，圖層掛著的來源就跟著被釋放，之後任何讀它的操作都是 AccessViolation
-                // （2026-12-18 按 Delete、12-19 拉彎曲變形兩次閃退）。來源拿自己的一份；複製不成就不留來源。
+                // （2026-12-18 按 Delete、12-19 拉彎曲變形兩次閃退）。像素共用，影像各拿各的。
                 var src = floating.SourceBounds;
-                var pixels = overlaid ? CopyImage(floating.Pixels) : floating.DetachPixels();
-                if (pixels != null)
-                    sourceAfter = new LayerPixelSource(pixels, src, floating.TransformMatrix, layer.Offset,
-                        targetRect, 0f, new SKSize(src.Width, src.Height), 0);
+                sourceAfter = new LayerPixelSource(floating.SharePixels(), src, floating.TransformMatrix, layer.Offset,
+                    targetRect, 0f, new SKSize(src.Width, src.Height), 0);
             }
             if (sourceAfter != null)
             {
@@ -252,16 +267,6 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         }
         else
         {
-            // 選取框跟著落地：這時才柵格化一次（拖曳期間都只變換路徑）。
-            // 浮動期間的選取允許超出畫布（貼上「維持畫布大小」）；落地是唯一的裁切點 ——
-            // 進 session／history 的選取一律裁回畫布內，超出畫布的選取會讓填色等操作
-            // 寫到永遠看不見的像素。
-            var oldSelection = floating.SourceSelection;
-            var restoredSelection = oldSelection.ClippedTo(Document.Bounds);
-            var selectionTarget = floating.TransformMatrix.MapRect(SKRect.Create(
-                oldSelection.Bounds.Left, oldSelection.Bounds.Top,
-                oldSelection.Bounds.Width, oldSelection.Bounds.Height));
-            var newSelection = oldSelection.TransformedTo(selectionTarget, Document.Bounds) ?? restoredSelection;
             ApplySelection(newSelection);
 
             var selectionEntry = new ActionHistoryEntry("選取範圍", SKRectI.Empty,
@@ -277,12 +282,11 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
 
             // 縮放過才留續接點（純平移的像素本來就無損）；要在 Push 之後（Push 會清掉舊的）。
             // 有一部分落在畫布外就不留：選取被裁小了，再提起時整張原圖會被壓扁塞進剩下那一塊
-            if (floating.IsScaled && Document.Bounds.Contains(SKRectI.Round(selectionTarget)) &&
-                (long)floating.Pixels.Width * floating.Pixels.Height <= MaxResumePixels &&
-                CopyImage(floating.Pixels) is { } copy)
+            if (floating.IsScaled && Document.Bounds.Contains(SKRectI.Round(SelectionTarget(floating))) &&
+                (long)floating.PixelSize.Width * floating.PixelSize.Height <= MaxResumePixels)
             {
-                if (_floatingResume is { } old) Compositor.Retire(old.Pixels);
-                _floatingResume = new FloatingResume(layer.Id, entry, newSelection, copy);
+                _floatingResume?.Pixels.Dispose();
+                _floatingResume = new FloatingResume(layer.Id, entry, newSelection, floating.DetachBitmap());
             }
         }
 
@@ -297,29 +301,42 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         var floating = Floating;
         if (floating == null) return;
         var overlaid = IsFloatingOverlaid; // 之後 Floating 會被清掉，先問
-        Floating = null;
-
-        if (Document.FindLayer(floating.LayerId) is RasterLayer layer)
+        DropLanding();
+        var layer = Document.FindLayer(floating.LayerId) as RasterLayer;
+        lock (Document.SyncRoot)
         {
-            if (!floating.IsPasted)
+            Floating = null; // 跟還原同一把鎖，理由同落地
+            if (layer != null && !floating.IsPasted)
             {
-                lock (Document.SyncRoot)
+                // 只放回真的被挖過的格：其餘的本來就是同一格，不必動也不必重傳
+                foreach (var (idx, tile) in floating.BeforeSnapshot.Tiles)
+                    if (!ReferenceEquals(layer.Surface.GetTileForRead(idx), tile)) layer.Surface.RestoreTile(idx, tile);
+                if (floating.SourceBefore is { } source)
                 {
-                    foreach (var (idx, tile) in floating.BeforeSnapshot.Tiles)
-                        layer.Surface.RestoreTile(idx, tile);
-                    if (floating.SourceBefore is { } source)
-                    {
-                        source.Revision = layer.Surface.Revision; // 放回像素也算一次寫入，不對齊會被當成過期
-                        layer.SetPixelSource(source);
-                    }
+                    source.Revision = layer.Surface.Revision; // 放回像素也算一次寫入，不對齊會被當成過期
+                    layer.SetPixelSource(source);
                 }
+            }
+        }
+
+        if (layer != null)
+        {
+            if (floating.IsPasted)
+            {
+                // 圖層像素從頭到尾沒變過，只要讓浮動預覽從畫面上消失（用 Invalidate 會害它的效果整個重算）
+                layer.InvalidateComposite(floating.AffectedBounds);
+                DropPasteLayer(layer); // 貼到文字圖層時臨時插入的圖層一起收掉
+            }
+            else
+            {
                 // 像素回到原位；合成器追上前先用殘影頂著（貼上的內容是整個丟掉，不必）
                 var src = floating.SourceBounds;
                 _leaveGhost(floating, new SKRect(src.Left, src.Top, src.Right, src.Bottom), overlaid);
+                layer.Invalidate(floating.AffectedBounds);
             }
-            layer.Invalidate(floating.AffectedBounds); // 貼上也要重繪：浮動預覽要從畫面上消失
-            if (floating.IsPasted) DropPasteLayer(layer); // 貼到文字圖層時臨時插入的圖層一起收掉
         }
+        // 走覆疊的那張畫面執行緒可能正在畫（它不握鎖），不能當場釋放；留了殘影的已經交出去了
+        if (overlaid && floating.DetachPixels() is { } shown) Compositor.Retire(shown);
         // 貼上：原圖層根本沒被動過，只要清掉貼上時建立的選取框。
         // 整層內容：提起前本來就沒有選取，取消後也不該多出一個。
         ApplySelection(floating.IsPasted || floating.IsWholeContent ? null : floating.SourceSelection);
@@ -380,7 +397,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         if (Document.ActiveLayer is not RasterLayer source) return null;
         if (source.IsTextLayer) return null; // 文字圖層沒有像素可複製
 
-        SKImage? pixels;
+        SKBitmap? pixels;
         lock (Document.SyncRoot) pixels = FloatingSelection.RenderSelected(source, selection);
         if (pixels == null) return null;
 
@@ -389,7 +406,7 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         {
             Floating = FloatingSelection.CreateCopy(target, pixels, selection.Bounds, selection);
         }
-        target.Invalidate(Floating.AffectedBounds);
+        target.InvalidateComposite(Floating.AffectedBounds);
         Notify($"已複製到新圖層「{target.Name}」");
         return Floating;
     }
@@ -417,23 +434,22 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
     /// 之後移動/縮放/提交都走既有的浮動選取流程。接手 <paramref name="pixels"/> 的擁有權。
     /// 作用中是文字圖層時貼到它上方的新圖層（文字圖層永遠不含像素）。
     /// </summary>
-    public bool PasteImage(SKImage pixels, SKPointI position)
+    /// <param name="shrunk">先在背景用 <see cref="ShrinkForPaste"/> 縮好的那張（一起接手）；沒給就當場縮。</param>
+    public bool PasteImage(SKImage pixels, SKPointI position, SKImage? shrunk = null)
     {
         CommitPendingEdits(); // 先落地現有的浮動內容/編輯，貼上才不會蓋在半空中的狀態上
 
+        if (shrunk != null && (shrunk.Width, shrunk.Height) != PastedSize(pixels.Width, pixels.Height))
+        {
+            shrunk.Dispose(); // 縮好之後又換了模式或比例
+            shrunk = null;
+        }
         // 快速模式：貼進來的圖照代理比例縮（同匯入圖層），原始那份留著在落地時當原始高清來源
         SKImage? hiRes = null;
-        var (pastedW, pastedH) = PastedSize(pixels.Width, pixels.Height);
-        if (pastedW != pixels.Width || pastedH != pixels.Height)
+        if ((shrunk ?? ShrinkForPaste(pixels)) is { } small)
         {
-            using var bitmap = SKBitmap.FromImage(pixels);
-            using var small = bitmap.Resize(new SKImageInfo(pastedW, pastedH, SKColorType.Bgra8888, SKAlphaType.Premul),
-                SKFilterQuality.High);
-            if (small != null && SKImage.FromBitmap(small) is { } smallImage)
-            {
-                hiRes = pixels;
-                pixels = smallImage;
-            }
+            hiRes = pixels;
+            pixels = small;
         }
 
         RasterLayer layer;
@@ -470,13 +486,29 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         // 浮動期間的幾何允許超出畫布，落地（CommitFloating）時才裁回畫布內。
         var mask = SelectionMask.FromPath(path, SKRectI.Union(Document.Bounds, bounds));
 
+        var shared = SharedPixels.Take(pixels);
         lock (Document.SyncRoot)
         {
-            Floating = FloatingSelection.CreatePasted(layer, pixels, bounds, mask, hiRes);
+            Floating = FloatingSelection.CreatePasted(layer, shared, bounds, mask, hiRes);
         }
         ApplySelection(mask);
-        layer.Invalidate(bounds);
+        layer.InvalidateComposite(bounds); // 圖層像素沒變：只有畫面要重新合成，它的效果不必重算
+        PrepareLanding(Floating);
         return true;
+    }
+
+    /// <summary>
+    /// 快速模式貼上要用的縮圖；不必縮就回 null。3600 萬像素要上百毫秒，介面先在背景算好再交給 <see cref="PasteImage"/>。
+    /// </summary>
+    public SKImage? ShrinkForPaste(SKImage pixels)
+    {
+        var (width, height) = PastedSize(pixels.Width, pixels.Height);
+        if (width == pixels.Width && height == pixels.Height) return null;
+        using var bitmap = SKBitmap.FromImage(pixels);
+        using var small = bitmap.Resize(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul),
+            SKFilterQuality.High);
+        small?.SetImmutable();
+        return small == null ? null : SKImage.FromBitmap(small);
     }
 
     /// <summary>
@@ -490,33 +522,16 @@ internal sealed class FloatingEditor(EditorSession session, Action<FloatingSelec
         return (Math.Max(1, (int)MathF.Round(width * scale)), Math.Max(1, (int)MathF.Round(height * scale)));
     }
 
-    /// <summary>浮動內容疊到圖層現有像素上的結果（還沒寫進圖層）。</summary>
-    private TileStamp RenderFloating(RasterLayer layer, FloatingSelection floating)
-    {
-        var offset = layer.Offset;
-        var rect = floating.TargetBounds;
-        rect.Offset(-offset.X, -offset.Y);
-        TileSnapshot under;
-        lock (Document.SyncRoot) under = layer.Surface.Snapshot(rect);
-        using (under)
-        {
-            return TileStamp.Render(floating.Pixels, rect, canvas =>
-            {
-                canvas.Translate(-offset.X, -offset.Y);
-                floating.DrawInto(canvas);
-            }, under, AI.SystemMemory.SafeRequestBytes);
-        }
-    }
-
-    /// <summary>合成器停止後釋放浮動內容，再退役續接來源。</summary>
+    /// <summary>合成器停止後釋放浮動內容與續接來源。</summary>
     public void DisposeAfterRenderingStopped()
     {
+        DropLanding();
         // 先讓別人看不到再釋放：畫面執行緒每幀讀 Floating 畫螞蟻線，
         // 反過來的話它可能拿到釋放到一半的外框（已釋放的 SKPath＝原生層直接當掉）
         var floating = Floating;
         Floating = null;
         floating?.Dispose();
-        if (_floatingResume is { } resume) Compositor.Retire(resume.Pixels);
+        _floatingResume?.Pixels.Dispose();
         _floatingResume = null;
     }
 }

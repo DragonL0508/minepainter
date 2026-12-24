@@ -450,11 +450,11 @@ internal sealed class SessionOverlays(EditorSession session)
     /// </summary>
     public void LeaveGhost(FloatingSelection floating, SKRect rect, bool overlaid)
     {
-        if (!overlaid) return;
+        if (!overlaid || floating.DetachPixels() is not { } image) return;
         var region = SKRectI.Round(rect);
         region.Inflate(2, 2);
         if (_ghost is { } old) Compositor.Retire(old.Image);
-        _ghost = new OverlayGhost(floating.DetachPixels(), rect, region);
+        _ghost = new OverlayGhost(image, rect, region);
     }
 
     /// <summary>合成器停止後，依原順序退役仍待交接的影像。</summary>

@@ -102,6 +102,38 @@ public class TileStampTests
     }
 
     [Fact]
+    public void 沒縮放的照抄_跟照順序畫的逐位元相同()
+    {
+        // 由左到右：全不透明（照抄）、全透明（那一格原封不動）、什麼 alpha 都有（真的混合）
+        using var bitmap = new SKBitmap(new SKImageInfo(1200, 700, SKColorType.Bgra8888, SKAlphaType.Premul));
+        for (var y = 0; y < 700; y++)
+        for (var x = 0; x < 1200; x++)
+            bitmap.SetPixel(x, y, new SKColor((byte)(x * 7), (byte)(y * 5), (byte)(x ^ y),
+                x < 400 ? (byte)255 : x < 900 ? (byte)0 : (byte)(x + y)));
+        using var source = SKImage.FromBitmap(bitmap);
+        using var pixels = bitmap.PeekPixels();
+        var at = new SKPointI(-130, 88);
+        var rect = SKRectI.Create(at.X, at.Y, 1200, 700);
+        void Draw(SKCanvas canvas) => canvas.DrawImage(source, at.X, at.Y);
+
+        // 上面兩列格子底下有東西（半透明的），第三列是空的
+        using var surface = new TileSurface();
+        surface.Fill(new SKRectI(-300, 0, 1200, 400), new SKColor(200, 120, 40, 150));
+        using var under = surface.Snapshot(rect);
+
+        TileStamp.Copy(pixels, at, under, Draw).LandOn(surface);
+
+        foreach (var idx in TileIndex.CoveringRect(rect))
+        {
+            var expected = DrawAlone(idx, under.GetTile(idx), Draw);
+            var tile = surface.GetTileForRead(idx);
+            Assert.True(tile?.PixelSpan.SequenceEqual(expected) ?? expected.All(b => b == 0), $"{idx} 與照順序畫的不一樣");
+        }
+        Assert.Same(under.GetTile(new TileIndex(2, 1)), surface.GetTileForRead(new TileIndex(2, 1))); // 沒東西疊上來：同一格放回去
+        Assert.Null(surface.GetTileForRead(new TileIndex(2, 2))); // 全透明的格子不留空殼
+    }
+
+    [Fact]
     public void 中途喊停就停_不會交出半成品()
     {
         using var source = Pattern(64, 64);

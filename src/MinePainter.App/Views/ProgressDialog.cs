@@ -68,8 +68,13 @@ public sealed class ProgressDialog : ModalDialog
     /// </summary>
     public static async Task RunAsync(Window owner, string title, Action<IProgress<double>> work)
     {
-        var dialog = new ProgressDialog(title);
-        var progress = new Progress<double>(dialog.Report); // 在 UI 執行緒建立 → Report 自動回到 UI 執行緒
+        ProgressDialog? dialog = null; // 真的要顯示才建：建一個視窗要好幾毫秒，多數工作 150ms 內就做完了
+        double? last = null;
+        var progress = new Progress<double>(value => // 在 UI 執行緒建立 → 自動回到 UI 執行緒
+        {
+            last = value;
+            dialog?.Report(value);
+        });
         _running++;
         try
         {
@@ -81,6 +86,8 @@ public sealed class ProgressDialog : ModalDialog
                 return;
             }
 
+            dialog = new ProgressDialog(title);
+            if (last is { } reported) dialog.Report(reported);
             _ = task.ContinueWith(_ => Dispatcher.UIThread.Post(dialog.Finish));
             await dialog.ShowDialog(owner);
             await task;

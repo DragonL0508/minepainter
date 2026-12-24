@@ -1,5 +1,7 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using MinePainter.Core.IO;
+using MinePainter.Core.Tools;
 using SkiaSharp;
 
 namespace MinePainter.App.Platform;
@@ -10,14 +12,60 @@ namespace MinePainter.App.Platform;
 /// - 讀：優先 "PNG"（保留 alpha；Chrome/GIMP/paint.net 都會放），
 ///   退而求其次 CF_DIBV5 → CF_DIB（螢幕截圖只有這個），用「補 BITMAPFILEHEADER
 ///   變成 BMP 檔」的老把戲交給 Skia 解碼。
-/// - 寫：放 "PNG"（含 alpha）、CF_DIB（鋪白底 —— DIB 沒有 alpha 語意，
-///   不鋪底的話透明區在只認 DIB 的程式裡會變黑），以及本程式自己貼回用的原始像素（私有格式）。
-///   PNG 要壓縮，大圖很慢（8000×4501 用 Skia 預設值要 16 秒，整個視窗卡死 —— 使用者 2026-12-24），
-///   所以當下只放不用算的那兩個，PNG 在背景用求快的設定壓好再補上去。
-/// 只在 UI 執行緒呼叫（Win32 剪貼簿假設 STA）。
+/// - 寫：先放 CF_DIB（不用壓，馬上就能貼），"PNG"（含 alpha）壓好再補上去。
+///
+/// 複製按下去只記一筆 <see cref="OwnCopy"/> 就返回，畫影像、鋪 DIB、壓 PNG 全在背景
+/// （8000×4501 光是抄一份就要幾十毫秒，以前整個視窗卡死 —— 使用者 2026-12-24）。
+/// 在自己的程式裡貼上直接用留著的那份像素，不繞系統剪貼簿一圈；別的程式之後放了新東西就一定用別人的
+/// （<see cref="TakenOver"/>）。Win32 剪貼簿不挑執行緒，但開與關要在同一條。
 /// </summary>
 internal static class ClipboardImage
 {
+    /// <summary>本程式最近一次複製的影像，留到剪貼簿被別人換掉、或又複製了別的。</summary>
+    internal sealed class OwnCopy
+    {
+        private readonly Task<SKBitmap?> _pixels;
+        private bool _released;
+
+        public OwnCopy(CopySnapshot snapshot, uint sequence)
+        {
+            Origin = snapshot.Origin;
+            Size = snapshot.Size;
+            Sequence = sequence;
+            _pixels = Task.Run(() =>
+            {
+                using (snapshot) return snapshot.Render();
+            });
+        }
+
+        public SKPointI Origin { get; }
+        public SKSizeI Size { get; }
+
+        /// <summary>剪貼簿的序號停在這個數字＝從那之後沒有人動過。</summary>
+        public volatile uint Sequence;
+
+        /// <summary>
+        /// 影像（共用同一塊像素，呼叫者接手自己這張）；還在畫就等它畫完，所以只能在背景呼叫。
+        /// 已經放掉、或記憶體不夠畫不出來時回 null。
+        /// </summary>
+        public SKImage? Share()
+        {
+            var pixels = _pixels.GetAwaiter().GetResult();
+            lock (_pixels) return _released || pixels == null ? null : SKImage.FromBitmap(pixels);
+        }
+
+        /// <summary>放掉像素（還在畫就等它畫完再放）；已經共用出去的影像不受影響。</summary>
+        public void Release() => _pixels.ContinueWith(done =>
+        {
+            if (done.Exception != null) return; // 畫壞的沒有像素可放，錯誤由複製那邊回報
+            lock (_pixels)
+            {
+                _released = true;
+                done.Result?.Dispose();
+            }
+        });
+    }
+
     private const uint CF_DIB = 8;
     private const uint CF_HDROP = 15;
     private const uint CF_DIBV5 = 17;
@@ -26,188 +74,217 @@ internal static class ClipboardImage
     private static readonly uint PngFormat =
         OperatingSystem.IsWindows() ? RegisterClipboardFormatW("PNG") : 0;
 
-    /// <summary>私有格式：本程式複製時的來源座標與尺寸（x, y, w, h 四個 int32）。</summary>
+    /// <summary>
+    /// 私有格式：本程式複製時的來源座標與尺寸（x, y, w, h 四個 int32），後面接這個行程的識別碼。
+    /// 別的程式複製時會先清空剪貼簿，這個格式跟著消失，所以不會有殘留的舊座標。
+    /// </summary>
     private static readonly uint OriginFormat =
         OperatingSystem.IsWindows() ? RegisterClipboardFormatW("MinePainter.CopyOrigin") : 0;
 
-    /// <summary>
-    /// 私有格式：BGRA premul 的原始像素（寬高記在 <see cref="OriginFormat"/>）。本程式貼上時直接拿這份，
-    /// 不必等 PNG 壓好、也不必解壓；別的程式看不懂、不會理它。
-    /// </summary>
-    private static readonly uint RawFormat =
-        OperatingSystem.IsWindows() ? RegisterClipboardFormatW("MinePainter.Bgra") : 0;
+    private static readonly Guid ThisProcess = Guid.NewGuid();
+
+    private static volatile OwnCopy? _latest;
+    private static Task? _placing; // 最近一次複製放 DIB 的工作；只在介面執行緒讀寫
+
+    // ---- 寫 ----
 
     /// <summary>
-    /// 把影像放上剪貼簿。回傳是否成功。**接手 <paramref name="image"/> 的擁有權**（背景壓 PNG 還要用，壓完才釋放）。
-    /// <paramref name="origin"/> 是這份像素在文件裡的左上角座標，會用私有格式一起放上去，
-    /// 讓本程式貼上時能貼回原處。<paramref name="dib"/> 是事先在背景算好的 <see cref="BuildDib"/>（沒給就當場算）。
+    /// 複製：接手快照，記下「現在是誰」就回到呼叫端（在介面執行緒呼叫），影像從這一刻起就能在本程式裡貼上。
+    /// 回傳的工作＝在背景把它放上系統剪貼簿，放不上去會丟例外。
     /// </summary>
-    public static unsafe bool TrySetImage(SKImage image, SKPointI origin = default, byte[]? dib = null)
+    public static async Task CopyAsync(CopySnapshot snapshot)
     {
-        var ok = false;
-        if (OperatingSystem.IsWindows() && TryOpen())
+        var previous = _latest;
+        var copy = new OwnCopy(snapshot, SequenceNumber());
+        _latest = copy; // 先換人再放掉舊的：背景看到像素沒了，才知道是被換掉而不是畫失敗
+        previous?.Release();
+        _placing = Task.Run(() => PlaceDib(copy));
+        await _placing;
+        _ = Task.Run(() => AddPng(copy)); // DIB 已經在上面了，PNG 失敗不算複製失敗（沒人接的例外會進 crash.log）
+    }
+
+    /// <summary>關程式前等最近一次複製放上系統剪貼簿（PNG 不等，跟以前一樣），不然剛複製就關掉會什麼都沒留下。</summary>
+    public static void WaitUntilPlaced()
+    {
+        if (_placing is { } placing) Task.WaitAny([placing], TimeSpan.FromSeconds(5));
+    }
+
+    private static void PlaceDib(OwnCopy copy)
+    {
+        using var image = copy.Share();
+        if (_latest != copy) return; // 還沒畫完就又複製了別的
+        if (image == null) throw new InsufficientMemoryException("記憶體不夠");
+        using var pixels = image.PeekPixels();
+        var dib = BuildDib(pixels); // 先建好才開剪貼簿：開著的時候別的程式都用不了
+        try
         {
+            if (!TryOpen()) throw new InvalidOperationException("無法存取剪貼簿");
             try
             {
-                if (EmptyClipboard()) ok = SetData(CF_DIB, dib ?? BuildDib(image));
-                if (ok)
-                {
-                    SetData(OriginFormat, BuildOrigin(origin, image.Width, image.Height));
-                    using var pixels = image.PeekPixels();
-                    if (pixels is { ColorType: SKColorType.Bgra8888, AlphaType: SKAlphaType.Premul } &&
-                        pixels.RowBytes == image.Width * 4)
-                        SetData(RawFormat, (byte*)pixels.GetPixels(), (long)pixels.RowBytes * image.Height);
-                }
+                if (!IsCurrent(copy)) return; // 畫的時候又有人複製了別的，那份才是使用者要的
+                if (!EmptyClipboard() || SetClipboardData(CF_DIB, dib) == IntPtr.Zero)
+                    throw new InvalidOperationException("無法存取剪貼簿");
+                dib = IntPtr.Zero; // 成功之後擁有權在系統
+                SetData(OriginFormat, BuildOrigin(copy.Origin, copy.Size));
+                copy.Sequence = SequenceNumber();
             }
             finally
             {
                 CloseClipboard();
             }
         }
-        if (!ok)
+        finally
         {
-            image.Dispose();
-            return false;
+            if (dib != IntPtr.Zero) GlobalFree(dib);
         }
+    }
 
-        // PNG（別的程式要 alpha 就靠它）在背景壓，壓好再補上去。這中間使用者又複製了別的東西
-        // （序號變了）就不補 —— 那已經不是我們的剪貼簿內容了。
-        var sequence = GetClipboardSequenceNumber();
-        _ = Task.Run(() =>
+    /// <summary>影像直接寫進要交給系統的那塊記憶體。</summary>
+    private static IntPtr BuildDib(SKPixmap pixels)
+    {
+        var size = DibCodec.SizeOf(pixels.Width, pixels.Height);
+        var handle = OperatingSystem.IsWindows() && size <= int.MaxValue
+            ? GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(ulong)size) : IntPtr.Zero;
+        var memory = handle == IntPtr.Zero ? IntPtr.Zero : GlobalLock(handle);
+        if (memory == IntPtr.Zero)
         {
-            byte[]? png;
-            using (image) png = EncodePng(image);
-            if (png == null) return;
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (GetClipboardSequenceNumber() != sequence || !TryOpen()) return;
-                try
-                {
-                    if (GetClipboardSequenceNumber() == sequence) SetData(PngFormat, png);
-                }
-                finally
-                {
-                    CloseClipboard();
-                }
-            });
-        });
-        return true;
+            if (handle != IntPtr.Zero) GlobalFree(handle);
+            throw new InsufficientMemoryException("影像太大，放不上系統剪貼簿");
+        }
+        DibCodec.Write(pixels, memory);
+        GlobalUnlock(handle);
+        return handle;
     }
 
     /// <summary>
-    /// 剪貼簿用的 PNG：求快不求小。實測 8000×4501 的照片：Skia 預設（全部濾鏡＋zlib 6）16 秒、41 MB；
-    /// 只用 Sub 濾鏡＋zlib 1 是 2.2 秒、44 MB。
+    /// PNG（別的程式要 alpha 就靠它）壓好再補上去。求快不求小，實測 8000×4501 的照片：
+    /// Skia 預設（全部濾鏡＋zlib 6）16 秒、41 MB；只用 Sub 濾鏡＋zlib 1 是 2.2 秒、44 MB。
     /// </summary>
-    private static byte[]? EncodePng(SKImage image)
+    private static void AddPng(OwnCopy copy)
     {
+        if (_latest != copy) return;
+        using var image = copy.Share();
+        if (image == null) return; // 已經換成別的，放掉了
         using var pixels = image.PeekPixels();
-        using var data = pixels?.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, 1))
-                         ?? image.Encode(SKEncodedImageFormat.Png, 100);
-        return data?.ToArray();
-    }
-
-    /// <summary>本程式放的原始像素（見 <see cref="RawFormat"/>）。剪貼簿要已經開著。</summary>
-    private static SKImage? ReadRaw()
-    {
-        if (RawFormat == 0 || !IsClipboardFormatAvailable(RawFormat)) return null;
-        var origin = GetBytes(OriginFormat);
-        if (origin == null || origin.Length < 16) return null;
-        var width = BitConverter.ToInt32(origin, 8);
-        var height = BitConverter.ToInt32(origin, 12);
-        if (width <= 0 || height <= 0) return null;
-
-        var handle = GetClipboardData(RawFormat);
-        if (handle == IntPtr.Zero) return null;
-        var ptr = GlobalLock(handle);
-        if (ptr == IntPtr.Zero) return null;
+        using var png = new MemoryStream();
+        if (!pixels.Encode(png, new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, 1)) || !TryOpen()) return;
         try
         {
-            if ((ulong)GlobalSize(handle) < (ulong)width * 4 * (ulong)height) return null;
-            return SKImage.FromPixelCopy(
-                new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), ptr, width * 4);
+            if (!IsCurrent(copy)) return;
+            SetData(PngFormat, png.GetBuffer().AsSpan(0, (int)png.Length));
+            copy.Sequence = SequenceNumber();
         }
         finally
         {
-            GlobalUnlock(handle);
+            CloseClipboard();
         }
     }
+
+    // ---- 剪貼簿上現在是誰的 ----
 
     /// <summary>
-    /// 剪貼簿裡本程式留下的來源座標；不是本程式放的、或尺寸跟現在讀到的影像不吻合就回傳 null。
-    /// 別的程式複製時會先清空剪貼簿，這個格式跟著消失，所以不會有殘留的舊座標。
+    /// 剪貼簿上還是本程式複製的那份（或者正要放上去）就回它；別的程式放了新東西就放掉留著的像素、回 null。
+    /// 在背景呼叫：別的程式正佔著剪貼簿時要等。
     /// </summary>
-    public static SKPointI? TryGetCopyOrigin(int width, int height)
+    public static OwnCopy? Own()
     {
-        if (!OperatingSystem.IsWindows()) return null;
-        if (!TryOpen()) return null;
-        byte[]? bytes;
+        if (_latest is not { } copy || SequenceNumber() == copy.Sequence) return _latest;
+        if (!TryOpen()) return null; // 看不出是誰的：當成別人的，但先不放掉
         try
         {
-            bytes = GetBytes(OriginFormat);
+            if (IsCurrent(copy)) return copy;
         }
         finally
         {
             CloseClipboard();
         }
-        if (bytes == null || bytes.Length < 16) return null;
-        if (BitConverter.ToInt32(bytes, 8) != width || BitConverter.ToInt32(bytes, 12) != height) return null;
-        return new SKPointI(BitConverter.ToInt32(bytes, 0), BitConverter.ToInt32(bytes, 4));
-    }
-
-    private static byte[] BuildOrigin(SKPointI origin, int width, int height)
-    {
-        var bytes = new byte[16];
-        BitConverter.GetBytes(origin.X).CopyTo(bytes, 0);
-        BitConverter.GetBytes(origin.Y).CopyTo(bytes, 4);
-        BitConverter.GetBytes(width).CopyTo(bytes, 8);
-        BitConverter.GetBytes(height).CopyTo(bytes, 12);
-        return bytes;
-    }
-
-    /// <summary>剪貼簿裡影像的尺寸（只看檔頭，不解整張圖）；沒有影像回傳 null。</summary>
-    public static (int Width, int Height)? TryGetImageSize()
-    {
-        if (!OperatingSystem.IsWindows()) return null;
-        if (!TryOpen()) return null;
-        byte[]? png;
-        byte[]? dib;
-        try
-        {
-            png = GetBytes(PngFormat);
-            dib = png == null ? GetBytes(CF_DIBV5) ?? GetBytes(CF_DIB) : null;
-        }
-        finally
-        {
-            CloseClipboard();
-        }
-
-        if (png != null)
-        {
-            using var codec = SKCodec.Create(new SKMemoryStream(png));
-            return codec == null ? null : (codec.Info.Width, codec.Info.Height);
-        }
-        if (dib != null && dib.Length >= 12)
-        {
-            var width = BitConverter.ToInt32(dib, 4);
-            var height = Math.Abs(BitConverter.ToInt32(dib, 8));
-            return width > 0 && height > 0 ? (width, height) : null;
-        }
+        // 這中間可能又複製了新的，只清掉剛剛看的那一份
+        if (Interlocked.CompareExchange(ref _latest, null, copy) == copy) copy.Release();
         return null;
     }
 
-    /// <summary>從剪貼簿取影像（BGRA premul）。沒有影像或失敗時回傳 null。</summary>
+    /// <summary>這份還是最近一次複製，而且沒有被別的程式換掉。剪貼簿要已經開著。</summary>
+    private static bool IsCurrent(OwnCopy copy) =>
+        _latest == copy && !TakenOver(copy.Sequence, SequenceNumber(), GetBytes(OriginFormat));
+
+    /// <summary>
+    /// 剪貼簿從那之後被別的程式換過了：序號動過，而且上面認不出這個行程的記號。只看序號不夠 ——
+    /// 自己補 PNG、上一次複製晚一步才放上去、系統補別的格式，都會讓它變。
+    /// </summary>
+    internal static bool TakenOver(uint sequenceThen, uint sequenceNow, byte[]? origin) =>
+        sequenceNow != sequenceThen &&
+        !(origin is { Length: >= 32 } && new Guid(origin.AsSpan(16, 16)) == ThisProcess);
+
+    internal static byte[] BuildOrigin(SKPointI origin, SKSizeI size)
+    {
+        var bytes = new byte[32];
+        BitConverter.GetBytes(origin.X).CopyTo(bytes, 0);
+        BitConverter.GetBytes(origin.Y).CopyTo(bytes, 4);
+        BitConverter.GetBytes(size.Width).CopyTo(bytes, 8);
+        BitConverter.GetBytes(size.Height).CopyTo(bytes, 12);
+        ThisProcess.TryWriteBytes(bytes.AsSpan(16));
+        return bytes;
+    }
+
+    // ---- 讀別的程式放的（也在背景呼叫：來源程式可能這時候才開始產生內容）----
+
+    /// <summary>
+    /// 剪貼簿裡影像的尺寸，與本程式（另一個視窗）複製時的來源座標；沒有影像回傳 null。
+    /// 只抄檔頭的幾個位元組：不必為了問一個尺寸就搬一百多 MB。
+    /// </summary>
+    public static (SKSizeI Size, SKPointI? Origin)? Peek()
+    {
+        if (!TryOpen()) return null;
+        byte[]? png, dib, origin;
+        try
+        {
+            png = GetBytes(PngFormat, 24);
+            dib = png == null ? GetBytes(CF_DIBV5, 12) ?? GetBytes(CF_DIB, 12) : null;
+            origin = GetBytes(OriginFormat);
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+        if (HeaderSize(png, dib) is not { } size) return null;
+        return (size, ReadOrigin(origin, size));
+    }
+
+    /// <summary>PNG 或 DIB 檔頭上的尺寸。</summary>
+    internal static SKSizeI? HeaderSize(byte[]? png, byte[]? dib)
+    {
+        var size = SKSizeI.Empty;
+        if (png != null)
+        {
+            // 簽章 8、區塊長度 4、"IHDR" 4，接著就是寬高
+            if (png.Length >= 24)
+                size = new SKSizeI(BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16)),
+                    BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20)));
+        }
+        else if (dib is { Length: >= 12 })
+        {
+            size = new SKSizeI(BitConverter.ToInt32(dib, 4), Math.Abs(BitConverter.ToInt32(dib, 8)));
+        }
+        return size.Width > 0 && size.Height > 0 ? size : null;
+    }
+
+    /// <summary>本程式留下的來源座標；尺寸跟影像對不上就不能信。</summary>
+    internal static SKPointI? ReadOrigin(byte[]? origin, SKSizeI size)
+    {
+        if (origin == null || origin.Length < 16) return null;
+        if (BitConverter.ToInt32(origin, 8) != size.Width || BitConverter.ToInt32(origin, 12) != size.Height) return null;
+        return new SKPointI(BitConverter.ToInt32(origin, 0), BitConverter.ToInt32(origin, 4));
+    }
+
+    /// <summary>從剪貼簿取影像（BGRA premul）。沒有影像回傳 null，解不開丟例外。</summary>
     public static SKImage? TryGetImage()
     {
-        if (!OperatingSystem.IsWindows()) return null;
         if (!TryOpen()) return null;
 
         byte[]? fileBytes;
         byte[]? dib;
         try
         {
-            // 自己複製的：原始像素直接拿，不必解 PNG（而且 PNG 可能還在背景壓）
-            if (ReadRaw() is { } raw) return raw;
-
             // PNG 優先（有 alpha）；沒有才拿 DIB（32 bpp 的 alpha 要自己解，見 DibCodec）
             fileBytes = GetBytes(PngFormat);
             dib = fileBytes == null ? GetBytes(CF_DIBV5) ?? GetBytes(CF_DIB) : null;
@@ -218,16 +295,10 @@ internal static class ClipboardImage
         }
         if (fileBytes == null) return dib == null ? null : DibCodec.Decode(dib);
 
-        // 走 ImageCodec：帶 ICC 的 PNG 要轉成 sRGB，跟開檔一致
-        using var decoded = MinePainter.Core.IO.ImageCodec.LoadBitmap(new MemoryStream(fileBytes));
-
-        // 統一成 BGRA premul（Skia 解出來的格式依來源而異）
-        var info = new SKImageInfo(decoded.Width, decoded.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        if (surface == null) return null;
-        surface.Canvas.Clear(SKColors.Transparent);
-        surface.Canvas.DrawBitmap(decoded, 0, 0);
-        return surface.Snapshot();
+        // 走 ImageCodec：帶 ICC 的 PNG 要轉成 sRGB，跟開檔一致。標成不可變，影像直接接手那塊像素
+        using var decoded = ImageCodec.LoadBitmap(new MemoryStream(fileBytes));
+        decoded.SetImmutable();
+        return SKImage.FromBitmap(decoded);
     }
 
     /// <summary>
@@ -236,7 +307,6 @@ internal static class ClipboardImage
     /// </summary>
     public static IReadOnlyList<string> TryGetFilePaths()
     {
-        if (!OperatingSystem.IsWindows()) return [];
         if (!TryOpen()) return [];
         byte[]? drop;
         try
@@ -265,45 +335,14 @@ internal static class ClipboardImage
         return result;
     }
 
-    // ---- DIB ⇄ BMP ----
-
-    /// <summary>32bpp BI_RGB、由下而上、鋪白底的 CF_DIB 資料。不碰剪貼簿，可以在背景執行緒算。</summary>
-    public static byte[] BuildDib(SKImage image)
-    {
-        var w = image.Width;
-        var h = image.Height;
-        var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var bmp = new SKBitmap(info);
-        using (var canvas = new SKCanvas(bmp))
-        {
-            canvas.Clear(SKColors.White); // alpha 落地成白底（premul + 不透明 = 直通值）
-            canvas.DrawImage(image, 0, 0);
-        }
-
-        var stride = w * 4;
-        var dib = new byte[40 + stride * h];
-        BitConverter.GetBytes(40).CopyTo(dib, 0);          // biSize
-        BitConverter.GetBytes(w).CopyTo(dib, 4);           // biWidth
-        BitConverter.GetBytes(h).CopyTo(dib, 8);           // biHeight（正值 = 由下而上）
-        BitConverter.GetBytes((ushort)1).CopyTo(dib, 12);  // biPlanes
-        BitConverter.GetBytes((ushort)32).CopyTo(dib, 14); // biBitCount
-        BitConverter.GetBytes(0).CopyTo(dib, 16);          // biCompression = BI_RGB
-        BitConverter.GetBytes(stride * h).CopyTo(dib, 20); // biSizeImage
-
-        var pixels = bmp.GetPixels();
-        for (var y = 0; y < h; y++)
-        {
-            Marshal.Copy(pixels + y * stride, dib, 40 + (h - 1 - y) * stride, stride);
-        }
-        return dib;
-    }
-
     // ---- Win32 ----
+
+    private static uint SequenceNumber() => OperatingSystem.IsWindows() ? GetClipboardSequenceNumber() : 0;
 
     /// <summary>剪貼簿可能被別的程式短暫鎖住，重試幾次。</summary>
     private static bool TryOpen()
     {
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; OperatingSystem.IsWindows() && i < 10; i++)
         {
             if (OpenClipboard(IntPtr.Zero)) return true;
             Thread.Sleep(15);
@@ -311,7 +350,8 @@ internal static class ClipboardImage
         return false;
     }
 
-    private static byte[]? GetBytes(uint format)
+    /// <param name="limit">最多抄幾個位元組（只要檔頭的時候）。</param>
+    private static byte[]? GetBytes(uint format, int limit = int.MaxValue)
     {
         if (format == 0 || !IsClipboardFormatAvailable(format)) return null;
         var handle = GetClipboardData(format);
@@ -321,7 +361,7 @@ internal static class ClipboardImage
         if (ptr == IntPtr.Zero) return null;
         try
         {
-            var size = (int)GlobalSize(handle);
+            var size = (int)Math.Min((ulong)GlobalSize(handle), (ulong)limit);
             if (size <= 0) return null;
             var bytes = new byte[size];
             Marshal.Copy(ptr, bytes, 0, size);
@@ -333,32 +373,20 @@ internal static class ClipboardImage
         }
     }
 
-    private static unsafe bool SetData(uint format, byte[] bytes)
+    private static unsafe void SetData(uint format, ReadOnlySpan<byte> bytes)
     {
-        fixed (byte* source = bytes) return SetData(format, source, bytes.Length);
-    }
-
-    private static unsafe bool SetData(uint format, byte* source, long length)
-    {
-        if (format == 0) return false;
-        var handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(ulong)length);
-        if (handle == IntPtr.Zero) return false;
+        if (format == 0) return;
+        var handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)bytes.Length);
+        if (handle == IntPtr.Zero) return;
 
         var ptr = GlobalLock(handle);
-        if (ptr == IntPtr.Zero)
+        if (ptr != IntPtr.Zero)
         {
-            GlobalFree(handle);
-            return false;
+            bytes.CopyTo(new Span<byte>((void*)ptr, bytes.Length));
+            GlobalUnlock(handle);
         }
-        Buffer.MemoryCopy(source, (void*)ptr, length, length);
-        GlobalUnlock(handle);
-
-        if (SetClipboardData(format, handle) == IntPtr.Zero)
-        {
-            GlobalFree(handle); // 只有失敗時才歸我們釋放；成功後擁有權在系統
-            return false;
-        }
-        return true;
+        // 只有失敗時才歸我們釋放；成功後擁有權在系統
+        if (ptr == IntPtr.Zero || SetClipboardData(format, handle) == IntPtr.Zero) GlobalFree(handle);
     }
 
     [DllImport("user32.dll", SetLastError = true)]

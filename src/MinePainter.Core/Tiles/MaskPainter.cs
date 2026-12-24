@@ -113,6 +113,17 @@ internal static class MaskPainter
         }
 
         var tile = surface.GetTileForWrite(idx);
+        var part = SKRectI.Intersect(cell, clip);
+        if (color.Alpha == 255 && (mask == null || mask.IsSolid(part)))
+        {
+            // 框選、畫布邊緣切到的格：要動的那一塊整塊都是滿的，直接填值就好
+            part.Offset(-cell.Left, -cell.Top);
+            using var pixels = tile.AsPixmap();
+            pixels.Erase(blend == SKBlendMode.DstOut ? SKColors.Transparent : color, part);
+            if (tile.IsBlank()) surface.RemoveTile(idx);
+            return;
+        }
+
         using var target = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes);
         using var paint = new SKPaint { Color = color, BlendMode = blend };
         var canvas = target.Canvas;

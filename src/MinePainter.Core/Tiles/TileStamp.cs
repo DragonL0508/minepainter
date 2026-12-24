@@ -1,11 +1,11 @@
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 
 namespace MinePainter.Core.Tiles;
 
 /// <summary>
 /// 一張圖重取樣之後的一格格 tile，還沒裝進圖層：變形蓋章、浮動內容落地、開檔重建縮放結果共用這一條。
-///
-/// 快在兩件事：
+/// 沒有縮放的落地用 <see cref="Copy"/>；要重取樣的（<see cref="Render"/>）快在兩件事：
 /// 1. 縮小時 Skia 會先替來源建一串 mip（約來源的 1/3 大）放進資源快取，而快取預設只有 32 MB。
 ///    放不下就每畫一格重建一次 —— 8000×4501 是 48 MB 乘上幾百格，蓋一次章 6.6 秒。
 ///    先把上限拉到放得下，再讓第一格把它建好，其餘各格沿用。
@@ -60,16 +60,10 @@ internal sealed class TileStamp : IDisposable
             // 正中央那格先單獨畫：它一定碰得到圖，mip 由它建好。一起開跑的話每條執行緒會各建一份 48 MB
             var center = stamp._rows / 2 * stamp._columns + stamp._columns / 2;
             stamp.RenderCell(center, draw, under);
-            // 留兩個核心給畫面與介面執行緒：蓋章再快，畫面掉幀使用者照樣覺得卡
-            var options = new ParallelOptions
-            {
-                CancellationToken = cancel,
-                MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2),
-            };
             // 真的有東西的格子才佔記憶體。裝不下就停手：硬做的話整台電腦會一起慢到不能用，最後多半還是失敗
             var budget = budgetBytes / Tile.BytesPerTile;
             long kept = 0;
-            Parallel.For(0, stamp._tiles.Length, options, (cell, loop) =>
+            Parallel.For(0, stamp._tiles.Length, BackgroundCores(cancel), (cell, loop) =>
             {
                 if (cell == center) return;
                 stamp.RenderCell(cell, draw, under);
@@ -85,6 +79,81 @@ internal sealed class TileStamp : IDisposable
         }
     }
 
+    /// <summary>
+    /// 沒有縮放、對齊整數格的落地：不必取樣，像素抄過去就好。不透明的疊上去＝照抄、全透明的疊上去＝原樣，
+    /// 都與 SrcOver 逐位元相同；只有半透明、底下又有東西的格才真的混合。不可握著 Document.SyncRoot 呼叫。
+    /// </summary>
+    /// <param name="source">premul BGRA。</param>
+    /// <param name="at"><paramref name="source"/> 左上角的圖層座標。</param>
+    /// <param name="draw">把同一張圖畫上去（要混合的格用），canvas 已平移成圖層座標，多條執行緒會同時呼叫。</param>
+    public static TileStamp Copy(SKPixmap source, SKPointI at, TileSnapshot under, Action<SKCanvas> draw,
+        CancellationToken cancel = default)
+    {
+        var rect = SKRectI.Create(at.X, at.Y, source.Width, source.Height);
+        var pixels = source.GetPixels();
+        var stride = source.RowBytes;
+        var stamp = new TileStamp(rect);
+        try
+        {
+            Parallel.For(0, stamp._tiles.Length, BackgroundCores(cancel),
+                cell => stamp.CopyCell(cell, pixels, stride, rect, under, draw));
+            return stamp;
+        }
+        catch
+        {
+            stamp.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 沒有握著文件鎖、把像素分給多個核心搬或算的工作都用這份設定：走 ThreadPool，合成執行緒（<see cref="CompositeWorkers"/>）
+    /// 留給握著鎖、等不得的人；也留兩個核心給畫面與介面執行緒 —— 算得再快，畫面掉幀使用者照樣覺得卡。
+    /// </summary>
+    internal static ParallelOptions BackgroundCores(CancellationToken cancel = default) => new()
+    {
+        CancellationToken = cancel,
+        MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2),
+    };
+
+    private unsafe void CopyCell(int cell, IntPtr pixels, int stride, SKRectI rect, TileSnapshot under, Action<SKCanvas> draw)
+    {
+        var idx = IndexOf(cell);
+        var tileRect = idx.ToPixelRect();
+        var part = SKRectI.Intersect(tileRect, rect);
+        var from = pixels + (nint)(part.Top - rect.Top) * stride + (part.Left - rect.Left) * 4;
+        var below = under.GetTile(idx);
+        if (below != null && !IsWithin(from, stride, part.Size, 0xFF000000u, uint.MaxValue)) // 有不是全滿的 alpha
+        {
+            if (IsWithin(from, stride, part.Size, 0, 0))
+            {
+                below.AddRef();
+                _tiles[cell] = below; // 沒有東西疊上來：同一格放回去，不佔記憶體、不記進 undo
+            }
+            else RenderCell(cell, draw, under);
+            return;
+        }
+
+        var tile = part == tileRect ? Tile.Rent(TilePool.Shared, zeroed: false)
+            : below?.Clone(TilePool.Shared) ?? Tile.Rent(TilePool.Shared);
+        _tiles[cell] = tile;
+        var to = (uint*)tile.Pixels + (part.Top - tileRect.Top) * Tile.Size + (part.Left - tileRect.Left);
+        for (var y = 0; y < part.Height; y++)
+            new ReadOnlySpan<uint>((void*)(from + (nint)y * stride), part.Width).CopyTo(new Span<uint>(to + y * Tile.Size, part.Width));
+        DropIfBlank(cell);
+    }
+
+    /// <summary>這一塊的每個像素值都落在 low～high 之間。</summary>
+    private static unsafe bool IsWithin(IntPtr pixels, int stride, SKSizeI size, uint low, uint high)
+    {
+        for (var y = 0; y < size.Height; y++)
+        {
+            var row = new ReadOnlySpan<uint>((void*)(pixels + (nint)y * stride), size.Width);
+            if (row.IndexOfAnyExceptInRange(low, high) >= 0) return false;
+        }
+        return true;
+    }
+
     private void RenderCell(int cell, Action<SKCanvas> draw, TileSnapshot? under)
     {
         var idx = IndexOf(cell);
@@ -97,7 +166,12 @@ internal sealed class TileStamp : IDisposable
             draw(surface.Canvas);
             surface.Canvas.Flush();
         }
-        if (!tile.IsBlank()) return;
+        DropIfBlank(cell);
+    }
+
+    private void DropIfBlank(int cell)
+    {
+        if (_tiles[cell] is not { } tile || !tile.IsBlank()) return;
         _tiles[cell] = null;
         tile.Release();
     }

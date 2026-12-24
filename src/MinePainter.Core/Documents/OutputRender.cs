@@ -45,16 +45,18 @@ public static class OutputRender
     /// 握著原文件的鎖算會卡住介面；分段放鎖，浮動面板（進度視窗擋不到）又會插進來改文件，出來的圖一半新一半舊。
     /// 複本沒有別人看得到，讀它不必上鎖。要讀原始高清來源的，先 <see cref="LayerPixelSource.HoldPixels"/> 再拍。
     /// </summary>
-    internal static Document Freeze(Document doc)
+    /// <param name="only">只拍這個節點（連同它底下的）；null＝整份文件。</param>
+    internal static Document Freeze(Document doc, LayerNode? only = null)
     {
         lock (doc.SyncRoot)
         {
             var frozen = new Document(doc.Width, doc.Height) { Dpi = doc.Dpi }; // .psd 要寫進檔案
-            CopyChildren(doc.Root, frozen.Root);
+            IReadOnlyList<LayerNode> sources = only != null ? [only] : doc.Root.Children;
+            CopyInto(frozen.Root, sources);
 
             // 群組與物件的合成快取不帶：裡面可能有畫到一半的筆劃。效果快取的像素已經跟著複製過來，
             // 「算好了」要等複本都掛上去才補記，掛的時候會標髒
-            foreach (var (live, copy) in doc.Descendants().Zip(frozen.Descendants()))
+            foreach (var (live, copy) in Document.WithDescendants(sources).Zip(frozen.Descendants()))
             {
                 var (from, to) = (live.FxCache, copy.FxCache);
                 if (!from.UpToDate)
@@ -88,7 +90,7 @@ public static class OutputRender
         var sx = clone.Width / (float)doc.Width;
         var sy = clone.Height / (float)doc.Height;
         using var hold = LayerPixelSource.HoldPixels(); // 原圖是借來的：重畫要好幾百毫秒，途中不能被釋放
-        lock (doc.SyncRoot) CopyChildren(doc.Root, clone.Root); // 鎖內只加引用，重取樣留到鎖外
+        lock (doc.SyncRoot) CopyInto(clone.Root, doc.Root.Children); // 鎖內只加引用，重取樣留到鎖外
 
         var nodes = clone.Descendants().ToList();
         var budget = new ScaleRules.Budget();
@@ -102,13 +104,13 @@ public static class OutputRender
         return clone;
     }
 
-    private static void CopyChildren(GroupLayer from, GroupLayer to)
+    private static void CopyInto(GroupLayer to, IReadOnlyList<LayerNode> nodes)
     {
-        foreach (var child in from.Children)
+        foreach (var node in nodes)
         {
-            var copy = ContentDraft.Copy(child);
+            var copy = ContentDraft.Copy(node);
             to.Add(copy);
-            if (child is GroupLayer group) CopyChildren(group, (GroupLayer)copy);
+            if (node is GroupLayer group) CopyInto((GroupLayer)copy, group.Children);
         }
     }
 

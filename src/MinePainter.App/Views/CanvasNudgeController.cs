@@ -70,6 +70,7 @@ internal sealed class CanvasNudgeController
             var count = session.History.UndoStack.Count;
             var added = count - _nudgeUndoBase;
             if (added > 1 && count == _nudgeUndoTop) session.History.CollapseLast(added);
+            session.EndFloatingGesture();
         }
         _nudgeUndoBase = -1;
         _glide.Reset();

@@ -484,6 +484,9 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>提起整層內容，包含畫布外像素。</summary>
     public FloatingSelection? LiftLayerContent() => _floatingEditor.LiftLayerContent();
 
+    /// <summary>浮動內容的一段拖曳／縮放／微調結束。</summary>
+    public void EndFloatingGesture() => _floatingEditor.EndGesture();
+
     /// <summary>落地浮動內容與選取，記錄單一步 Undo。</summary>
     public void CommitFloating() => _floatingEditor.CommitFloating();
 
@@ -493,16 +496,15 @@ public sealed partial class EditorSession : IDisposable
     /// <summary>把選取複製到暫定新圖層；取消時一併移除。</summary>
     public FloatingSelection? LiftSelectionAsCopy() => _floatingEditor.LiftSelectionAsCopy();
 
-    /// <summary>接手外部影像，貼成浮動內容。</summary>
-    public bool PasteImage(SKImage pixels, SKPointI position) => _floatingEditor.PasteImage(pixels, position);
+    /// <summary>接手外部影像（與先縮好的那張），貼成浮動內容。</summary>
+    public bool PasteImage(SKImage pixels, SKPointI position, SKImage? shrunk = null) =>
+        _floatingEditor.PasteImage(pixels, position, shrunk);
+
+    /// <summary>快速模式貼上要用的縮圖，可以在背景呼叫；不必縮回 null。</summary>
+    public SKImage? ShrinkForPaste(SKImage pixels) => _floatingEditor.ShrinkForPaste(pixels);
 
     /// <summary>依快速模式比例取得貼上尺寸。</summary>
     public (int Width, int Height) PastedSize(int width, int height) => _floatingEditor.PastedSize(width, height);
-    /// <summary>取作用中圖層在選取內的樣貌；呼叫者接手影像。</summary>
-    public SKImage? CopyToImage() => CopyToImage(out _);
-
-    /// <summary>取作用中圖層的樣貌，同時回報文件座標原點。</summary>
-    public SKImage? CopyToImage(out SKPointI origin) => SessionPixelReader.CopyToImage(this, out origin);
 
     /// <summary>讀取合成像素，補上直接覆疊顯示的浮動內容。</summary>
     public SKColor SampleComposite(int x, int y) => SessionPixelReader.SampleComposite(this, x, y);

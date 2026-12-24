@@ -19,6 +19,9 @@ public sealed class FloatingSelection : IDisposable
     /// <summary>提起的像素（左上角對齊 SourceBounds）。</summary>
     public SKImage Pixels { get; }
 
+    /// <summary><see cref="Pixels"/> 背後那塊不可變的像素；別人要留著用就從它再開一張影像（見 <see cref="SharedPixels"/>）。</summary>
+    private SKBitmap? _bitmap;
+
     /// <summary>
     /// 像素本身的尺寸（續接時與 SourceBounds 不同）。建構時快取：render/合成執行緒可能在
     /// 本物件已釋放後還走到 DrawInto —— 讀已釋放的 SKImage 屬性會直接 AV，
@@ -76,11 +79,13 @@ public sealed class FloatingSelection : IDisposable
     private bool _disposed;
     private bool _pixelsDetached;
 
-    private FloatingSelection(Guid layerId, SKImage pixels, SKRectI sourceBounds,
+    /// <param name="pixels">不可變的點陣圖（<see cref="SharedPixels"/>），擁有權在本物件。</param>
+    private FloatingSelection(Guid layerId, SKBitmap pixels, SKRectI sourceBounds,
         TileSnapshot before, SelectionMask sourceSelection)
     {
         LayerId = layerId;
-        Pixels = pixels;
+        _bitmap = pixels;
+        Pixels = SKImage.FromBitmap(pixels);
         PixelSize = new SKSizeI(pixels.Width, pixels.Height);
         SourceBounds = sourceBounds;
         TargetRect = new SKRect(sourceBounds.Left, sourceBounds.Top, sourceBounds.Right, sourceBounds.Bottom);
@@ -109,34 +114,18 @@ public sealed class FloatingSelection : IDisposable
     /// 取出圖層在選取範圍內的樣子（原圖層不動）。無內容時回傳 null。
     /// Alt 拖曳複製與 <see cref="Lift"/> 共用這段。須在 Document.SyncRoot 內呼叫。
     /// </summary>
-    public static SKImage? RenderSelected(RasterLayer layer, SelectionMask selection)
+    public static SKBitmap? RenderSelected(RasterLayer layer, SelectionMask selection)
     {
         var docBounds = selection.Bounds;
         if (docBounds.Width <= 0 || docBounds.Height <= 0) return null;
-
-        var info = new SKImageInfo(docBounds.Width, docBounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        if (surface == null) return null;
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Transparent);
-
-        // 1) 先把圖層像素畫進來（doc 座標 → 影像座標）
-        canvas.Save();
-        canvas.Translate(-docBounds.Left, -docBounds.Top);
-        DrawLayerPixels(layer, canvas, docBounds);
-        canvas.Restore();
-
-        // 2) 以選取遮罩裁切（DstIn：只留選取內）
-        ApplySelectionMask(selection, canvas, docBounds);
-        canvas.Flush();
-        return surface.Snapshot();
+        return MaskedCopy.Render(layer.Surface, layer.Offset, docBounds, selection.Mask, locked: true);
     }
 
     /// <summary>
     /// Alt 拖曳：把已經取好的一份複製像素包成浮動內容，掛在新圖層上。
     /// 原圖層沒有被挖洞，所以行為與貼上一致（沒動過也要落地、取消＝丟掉）。
     /// </summary>
-    public static FloatingSelection CreateCopy(RasterLayer layer, SKImage pixels,
+    public static FloatingSelection CreateCopy(RasterLayer layer, SKBitmap pixels,
         SKRectI bounds, SelectionMask selection) =>
         new(layer.Id, pixels, bounds, layer.Surface.Snapshot(), selection) { IsPasted = true, IsCopy = true };
 
@@ -146,22 +135,18 @@ public sealed class FloatingSelection : IDisposable
     /// <paramref name="wholeContent"/>：這是「整個圖層內容」的提起而非選取（見 <see cref="IsWholeContent"/>）。
     /// </summary>
     public static FloatingSelection? Lift(RasterLayer layer, SelectionMask selection, bool wholeContent = false,
-        SKImage? originalPixels = null)
+        SKBitmap? originalPixels = null)
     {
         var docBounds = selection.Bounds;
-        var lifted = RenderSelected(layer, selection); // 1) 圖層像素 2) 以選取遮罩裁切
-        if (lifted == null) return null;
+        if (docBounds.Width <= 0 || docBounds.Height <= 0) return null;
 
         // 續接：呼叫端手上有「落地前的原始像素」（上一輪縮放落地、中間沒動別的）——
         // 洞照挖、框照選取範圍，只有像素換成原始那份（DrawInto 是整張圖填進 TargetRect，
         // 尺寸不必與 SourceBounds 相同），之後怎麼縮放都從原始重取樣。
-        if (originalPixels != null)
-        {
-            lifted.Dispose();
-            lifted = originalPixels;
-        }
+        var lifted = originalPixels ?? RenderSelected(layer, selection);
+        if (lifted == null) return null;
 
-        // 3) 從原圖層挖掉這塊（DstOut）
+        // 從原圖層挖掉這塊（DstOut）
         var source = layer.ValidPixelSource; // 挖完就對不上了，先記下來
         var before = layer.Surface.Snapshot();
         // 只挖 docBounds 內：那就是上面取出來的範圍，挖多了等於弄丟像素
@@ -178,7 +163,7 @@ public sealed class FloatingSelection : IDisposable
     /// 把外部影像（剪貼簿）包成浮動內容：不動圖層像素，快照只是提交時算 undo 的基準。
     /// 接手 <paramref name="pixels"/> 的擁有權。須在 Document.SyncRoot 內呼叫。
     /// </summary>
-    public static FloatingSelection CreatePasted(RasterLayer layer, SKImage pixels,
+    public static FloatingSelection CreatePasted(RasterLayer layer, SKBitmap pixels,
         SKRectI bounds, SelectionMask selection, SKImage? hiResPixels = null) =>
         new(layer.Id, pixels, bounds, layer.Surface.Snapshot(), selection) { IsPasted = true, HiResPixels = hiResPixels };
 
@@ -212,8 +197,14 @@ public sealed class FloatingSelection : IDisposable
     /// </summary>
     public void DrawInto(SKCanvas canvas, bool preview = false)
     {
-        var rect = TargetRect; // 只讀一次：render thread 也會走這裡，UI thread 可能同時在改
-        var scaled = rect.Width != PixelSize.Width || rect.Height != PixelSize.Height;
+        // TargetRect 只讀一次：render thread 也會走這裡，UI thread 可能同時在改
+        Draw(canvas, Pixels, PixelSize, TargetRect, preview);
+    }
+
+    /// <summary>同 <see cref="DrawInto"/>，但位置由呼叫端給：背景先算落地結果時，浮動內容可能正被拖著走。</summary>
+    internal static void Draw(SKCanvas canvas, SKImage pixels, SKSizeI size, SKRect rect, bool preview)
+    {
+        var scaled = rect.Width != size.Width || rect.Height != size.Height;
         using var paint = new SKPaint
         {
             FilterQuality = !scaled ? SKFilterQuality.None
@@ -221,7 +212,7 @@ public sealed class FloatingSelection : IDisposable
                 : SKFilterQuality.High,
             IsAntialias = scaled,
         };
-        canvas.DrawImage(Pixels, rect, paint);
+        canvas.DrawImage(pixels, rect, paint);
     }
 
     /// <summary>
@@ -255,31 +246,44 @@ public sealed class FloatingSelection : IDisposable
     }
 
     /// <summary>
-    /// 交出像素的擁有權（<see cref="Dispose"/> 之後不再釋放它）。
-    /// 用於落地/取消後的殘影 —— 見 EditorSession 的 OverlayGhost。
+    /// 交出畫面上那張影像（<see cref="Dispose"/> 之後不再釋放它）：落地／取消後的殘影（EditorSession 的 OverlayGhost），
+    /// 或是交給退役佇列。已經交出去了就回 null。
     /// </summary>
-    internal SKImage DetachPixels()
+    internal SKImage? DetachPixels()
     {
+        if (_pixelsDetached) return null;
         _pixelsDetached = true;
         return Pixels;
     }
 
-    /// <summary>目前位置佔用的 doc 範圍（含縮放取樣的邊緣餘裕）。</summary>
-    public SKRectI TargetBounds
+    /// <summary>同一塊像素的另一張影像，不複製、各自釋放（落地後留成原始高清來源、背景算落地結果）。</summary>
+    internal SKImage SharePixels() => SKImage.FromBitmap(_bitmap);
+
+    /// <summary>交出像素本身（落地後的續接點用）；畫面上那張影像照樣有效，各自釋放。</summary>
+    internal SKBitmap DetachBitmap()
     {
-        get
-        {
-            var target = SKRectI.Round(TargetRect);
-            target.Inflate(2, 2); // 縮放取樣的邊緣餘裕
-            return target;
-        }
+        var bitmap = _bitmap!;
+        _bitmap = null;
+        return bitmap;
+    }
+
+    /// <summary>沒有縮放、四邊又都在整數格上：像素照抄就好，也不會滲到隔壁那一圈。</summary>
+    internal static bool IsPixelExact(SKRect rect, SKSizeI size) =>
+        rect.Width == size.Width && rect.Height == size.Height && (SKRect)SKRectI.Round(rect) == rect;
+
+    /// <summary>目前位置佔用的 doc 範圍。</summary>
+    public SKRectI TargetBounds => BoundsAt(TargetRect, PixelSize);
+
+    /// <summary>大小 <paramref name="size"/> 的像素畫在 <paramref name="rect"/> 會動到的 doc 範圍（要重取樣才留邊緣餘裕）。</summary>
+    internal static SKRectI BoundsAt(SKRect rect, SKSizeI size)
+    {
+        var bounds = SKRectI.Round(rect);
+        if (!IsPixelExact(rect, size)) bounds.Inflate(2, 2);
+        return bounds;
     }
 
     /// <summary>受影響的 doc 範圍（原位置 ∪ 目前位置）。</summary>
     public SKRectI AffectedBounds => SKRectI.Union(SourceBounds, TargetBounds);
-
-    internal static void DrawLayerPixels(RasterLayer layer, SKCanvas canvas, SKRectI docRect) =>
-        DrawSurface(layer.Surface, layer.Offset, canvas, docRect);
 
     /// <summary>把一張表面（位移 <paramref name="offset"/>）落在 <paramref name="docRect"/> 內的 tile 畫到 canvas（doc 座標）。</summary>
     internal static void DrawSurface(TileSurface source, SKPointI offset, SKCanvas canvas, SKRectI docRect)
@@ -298,52 +302,11 @@ public sealed class FloatingSelection : IDisposable
         }
     }
 
-    /// <summary>
-    /// 以選取遮罩裁切 canvas 現有內容（只保留選取範圍內的像素）。
-    ///
-    /// 兩個關鍵：
-    /// 1. 必須先把稀疏遮罩組成一張與 docBounds 等大的完整遮罩 ——
-    ///    逐 tile 套用會漏掉「沒有 tile 的區域」，那些正是該被裁掉的部分。
-    /// 2. 中繼影像必須是帶 alpha 通道的 BGRA，不能直接用 Alpha8。
-    ///    Skia 把 A8 當「覆蓋度」而非 alpha：DstIn 時覆蓋度 0 的地方會維持原狀
-    ///    而不是被清成透明，多區域選取的空隙與不規則選取的外圍就會被一起提起。
-    /// </summary>
-    internal static unsafe void ApplySelectionMask(SelectionMask selection, SKCanvas canvas, SKRectI docBounds)
-    {
-        var bgraInfo = new SKImageInfo(docBounds.Width, docBounds.Height,
-            SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var maskSurface = SKSurface.Create(bgraInfo);
-        if (maskSurface == null) return;
-
-        var mc = maskSurface.Canvas;
-        mc.Clear(SKColors.Transparent);
-
-        // 在透明底上以白色畫 A8：覆蓋度就轉成了 premul alpha
-        var tileInfo = new SKImageInfo(MaskTile.Size, MaskTile.Size, SKColorType.Alpha8, SKAlphaType.Premul);
-        using (var white = new SKPaint { Color = SKColors.White })
-        {
-            foreach (var (idx, tile) in selection.Mask.Tiles)
-            {
-                var rect = idx.ToPixelRect();
-                if (!rect.IntersectsWith(docBounds)) continue;
-                fixed (byte* ptr = tile.Alpha)
-                {
-                    using var img = SKImage.FromPixels(tileInfo, (IntPtr)ptr, MaskTile.Size);
-                    mc.DrawImage(img, rect.Left - docBounds.Left, rect.Top - docBounds.Top, white);
-                }
-            }
-        }
-        mc.Flush();
-
-        using var maskImage = maskSurface.Snapshot();
-        using var paint = new SKPaint { BlendMode = SKBlendMode.DstIn };
-        canvas.DrawImage(maskImage, 0, 0, paint);
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _bitmap?.Dispose();
         if (!_pixelsDetached) Pixels.Dispose();
         if (!_hiResDetached) HiResPixels?.Dispose();
         BeforeSnapshot.Dispose();

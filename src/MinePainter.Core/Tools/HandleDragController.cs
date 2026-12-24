@@ -567,13 +567,8 @@ public sealed class HandleDragController
                 _elementDrag.End(session);
                 break;
 
-            case TargetKind.Floating when session.Floating is { } floating:
-                session.RefreshSelectionHandles();
-                if (floating.TargetRect.Width < 1 || floating.TargetRect.Height < 1)
-                {
-                    session.CancelFloating();
-                    session.Notify("選取內容太小，已還原");
-                }
+            case TargetKind.Floating:
+                session.EndFloatingGesture();
                 break;
 
             case TargetKind.Selection:

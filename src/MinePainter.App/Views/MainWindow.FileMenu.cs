@@ -35,8 +35,10 @@ public partial class MainWindow
     {
         var dialog = new NewDocumentWindow();
         // 剪貼簿有圖就先填它的尺寸（paint.net 的習慣：新增之後直接貼上剛好合身）
-        if (Platform.ClipboardImage.TryGetImageSize() is { } clip)
-            dialog.SuggestSize(clip.Width, clip.Height, "剪貼簿的影像");
+        SKSizeI? clip = null;
+        await RunWithProgressAsync("讀取剪貼簿", _ =>
+            clip = Platform.ClipboardImage.Own()?.Size ?? Platform.ClipboardImage.Peek()?.Size);
+        if (clip is { } size) dialog.SuggestSize(size.Width, size.Height, "剪貼簿的影像");
         await dialog.ShowDialog(this);
         if (!dialog.Confirmed) return;
 
@@ -226,32 +228,14 @@ public partial class MainWindow
     /// 「複製這張圖片」：把整張畫布的合成結果（＝匯出看到的那張）放進剪貼簿。
     /// 與「編輯 → 複製」不同 —— 那個複製的是選取範圍／作用中圖層。
     /// </summary>
-    private async void OnCopyFlattenedClicked(object? sender, RoutedEventArgs e)
+    private void OnCopyFlattenedClicked(object? sender, RoutedEventArgs e)
     {
         var session = CommitPending();
         if (session == null) return;
 
-        var doc = session.Document;
-        SKImage? image = null;
-        byte[]? dib = null;
-        if (!await RunWithProgressAsync("算出整張圖片", p =>
-            {
-                image = Core.Documents.OutputRender.Render(doc, p);
-                if (image != null) dib = Platform.ClipboardImage.BuildDib(image);
-            }))
-        {
-            image?.Dispose();
-            return;
-        }
-        if (image == null)
-        {
-            Toasts.Show("沒有可複製的內容");
-            return;
-        }
-        var size = $"{image.Width} × {image.Height}";
-        Toasts.Show(Platform.ClipboardImage.TrySetImage(image, default, dib) // 接手 image
-            ? $"已複製整張圖片 {size}"
-            : "複製失敗：無法存取剪貼簿");
+        var snapshot = CopySnapshot.OfDocument(session.Document);
+        Toasts.Show($"已複製整張圖片 {snapshot.Size.Width} × {snapshot.Size.Height}");
+        PutOnClipboard(snapshot);
     }
 
     /// <summary>

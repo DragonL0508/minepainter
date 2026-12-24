@@ -1,103 +1,10 @@
-using MinePainter.Core.Compositing;
-using MinePainter.Core.Documents;
-using MinePainter.Core.Effects;
-using MinePainter.Core.History;
-using MinePainter.Core.Layers;
-using MinePainter.Core.Selections;
-using MinePainter.Core.Tiles;
-using MinePainter.Core.Vectors;
 using SkiaSharp;
 
 namespace MinePainter.Core.Tools;
 
-/// <summary>複製與滴管共用的畫面像素讀取；不擁有編輯狀態，回傳影像由呼叫端接手。</summary>
+/// <summary>滴管用的畫面像素讀取；不擁有編輯狀態。</summary>
 internal static class SessionPixelReader
 {
-    /// <summary>
-    /// 取作用中圖層在選取範圍內「看得到的樣子」（無選取＝整個畫布範圍）。
-    /// 呼叫者接手回傳影像的擁有權；沒有內容可複製時回傳 null。
-    ///
-    /// 回報取像的左上角文件座標，
-    /// 讓貼上能貼回原處（<paramref name="origin"/> 在回傳 null 時無意義）。
-    ///
-    /// 取的是**算繪後的樣子**：效果堆疊（外框／陰影…）與文字物件都在裡面，群組則是整組合成後的樣子。
-    /// 貼到別的程式去要的就是眼睛看到的那張圖，不是圖層底下那份原始像素
-    /// （文字圖層根本沒有像素，只取基底的話會複製到一張空白）。
-    /// </summary>
-    public static SKImage? CopyToImage(EditorSession session, out SKPointI origin)
-    {
-        origin = default;
-        if (session.Document.ActiveLayer is not { CanHaveEffects: true } node) return null;
-
-        // 效果快取要先是最新的（複製是使用者按下去才發生的一次性動作，等得起）
-        if (node.HasActiveEffects) LayerEffectRenderer.RenderLayerNow(session.Document, node);
-
-        var selection = session.Selection is { IsEmpty: false } s ? s : null;
-        var bounds = selection != null
-            ? SKRectI.Intersect(selection.Bounds, session.Document.Bounds)
-            : session.Document.Bounds;
-        if (bounds.Width <= 0 || bounds.Height <= 0) return null;
-        origin = new SKPointI(bounds.Left, bounds.Top);
-
-        var info = new SKImageInfo(bounds.Width, bounds.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        if (surface == null) return null;
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Transparent);
-
-        lock (session.Document.SyncRoot)
-        {
-            canvas.Save();
-            canvas.Translate(-bounds.Left, -bounds.Top);
-            DrawNodeAppearanceLocked(node, canvas, bounds);
-            canvas.Restore();
-            if (selection != null) FloatingSelection.ApplySelectionMask(selection, canvas, bounds);
-        }
-        canvas.Flush();
-        return surface.Snapshot();
-    }
-
-    /// <summary>
-    /// 把一個節點「畫面上的樣子」畫進 canvas（doc 座標）。在 session.Document.SyncRoot 內呼叫。
-    /// 效果快取已算好時它就是最終樣貌（文字物件也已經併在裡面）。
-    /// </summary>
-    private static void DrawNodeAppearanceLocked(LayerNode node, SKCanvas canvas, SKRectI docRect)
-    {
-        if (node.EffectsRendered)
-        {
-            FloatingSelection.DrawSurface(node.FxCache.Surface, node.EffectOffset, canvas, docRect);
-            return;
-        }
-
-        switch (node)
-        {
-            case RasterLayer raster:
-                FloatingSelection.DrawLayerPixels(raster, canvas, docRect);
-                foreach (var el in raster.Elements)
-                {
-                    if (raster.IsElementHidden(el.Id)) continue;
-                    el.Render(canvas);
-                }
-                break;
-
-            case GroupLayer group:
-                DrawGroupPixels(group, canvas, docRect);
-                break;
-        }
-    }
-
-    private static unsafe void DrawGroupPixels(GroupLayer group, SKCanvas canvas, SKRectI docRect)
-    {
-        var pixels = Compositing.Compositor.StaticGroupSourceLocked(group, docRect);
-        if (pixels.Length < docRect.Width * docRect.Height) return;
-        fixed (uint* ptr = pixels)
-        {
-            var info = new SKImageInfo(docRect.Width, docRect.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var img = SKImage.FromPixels(info, (IntPtr)ptr, docRect.Width * 4);
-            canvas.DrawImage(img, docRect.Left, docRect.Top);
-        }
-    }
-
     /// <summary>
     /// 取畫面上該點的顏色（滴管用）。
     ///

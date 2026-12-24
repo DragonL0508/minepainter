@@ -27,11 +27,13 @@ public class MaskPainterTests
     }
 
     [Theory]
-    [InlineData(false, 255)]
-    [InlineData(false, 120)]
-    [InlineData(true, 255)]
-    [InlineData(true, 90)]
-    public unsafe void 蓋上遮罩_捷徑與逐像素定義一致(bool erase, byte alpha)
+    [InlineData(false, 255, 1290)]
+    [InlineData(false, 255, 1000)] // 範圍的右邊切在全滿的地方：那幾格只塗一部分
+    [InlineData(false, 120, 1290)]
+    [InlineData(true, 255, 1290)]
+    [InlineData(true, 255, 1000)]
+    [InlineData(true, 90, 1290)]
+    public unsafe void 蓋上遮罩_捷徑與逐像素定義一致(bool erase, byte alpha, int right)
     {
         using var layer = new RasterLayer { Offset = new SKPointI(-37, 21) }; // 圖層格線與遮罩格線錯開
         layer.Surface.Fill(new SKRectI(0, 0, 1500, 700), new SKColor(40, 90, 200));
@@ -45,7 +47,7 @@ public class MaskPainterTests
             var edge = Math.Min(Math.Min(x, y), Math.Min(1299 - x, 799 - y));
             mask.GetForWrite(TileIndex.FromPixel(x, y)).Alpha[(y & 255) * 256 + (x & 255)] = (byte)Math.Min(255, edge * 6);
         }
-        var clip = new SKRectI(10, 30, 1290, 760);
+        var clip = new SKRectI(10, 30, right, 760);
         var color = new SKColor(250, 30, 60, alpha);
 
         MaskPainter.Paint(layer, mask, clip, color, erase ? SKBlendMode.DstOut : SKBlendMode.SrcOver);

@@ -168,6 +168,7 @@ public partial class MainWindow : Window
         PositionChanged += (_, _) => RepositionPanels();
         SizeChanged += (_, _) => RepositionPanels();
         Activated += (_, _) => EnsurePanelsVisible(); // 從最小化／別的程式切回來時對齊一次
+        Activated += (_, _) => Task.Run(Platform.ClipboardImage.Own); // 別的程式換掉了剪貼簿，就不必再留著我們複製的那份像素
 
         _initialFile = initialFile;
         Opened += (_, _) =>

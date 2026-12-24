@@ -492,14 +492,8 @@ public sealed class MoveTool : ITool
                 session.RefreshSelectionHandles();
                 break;
 
-            case Mode.FloatingMove when session.Floating is { } floating:
-                // 留在浮動狀態（可繼續調整），只同步把手框
-                session.RefreshSelectionHandles();
-                if (floating.TargetRect.Width < 1 || floating.TargetRect.Height < 1)
-                {
-                    session.CancelFloating();
-                    session.Notify("選取內容太小，已還原");
-                }
+            case Mode.FloatingMove:
+                session.EndFloatingGesture(); // 留在浮動狀態（可繼續調整）
                 break;
 
             case Mode.Layer when _moveLayers.Count > 0 && _lastMoveDelta != SKPointI.Empty:
@@ -608,8 +602,9 @@ public sealed class MoveTool : ITool
     {
         session.RefreshSelectionHandles(); // TargetRect 是 FloatingSelection 內部狀態，要手動觸發
         if (session.IsFloatingOverlaid) return;
+        // 圖層自己的像素沒變：只重新合成，不能標髒它的效果（帶外框的圖層每動一下就整層重算）
         if (session.Document.FindLayer(floating.LayerId) is RasterLayer layer)
-            layer.Invalidate(SKRectI.Union(before, floating.TargetBounds));
+            layer.InvalidateComposite(SKRectI.Union(before, floating.TargetBounds));
     }
 
     // ---- 方向鍵微調（移動工具；1px，Shift＝10px，Photoshop 慣例）----

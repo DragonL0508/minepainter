@@ -93,6 +93,31 @@ public class DibCodecTests
     }
 
     [Fact]
+    public unsafe void Write_FlattensOntoWhite_AndReadsBackUpright()
+    {
+        // 第一列整列不透明（照抄那條路），其餘什麼 alpha 都有、含全透明
+        using var bitmap = new SKBitmap(new SKImageInfo(37, 11, SKColorType.Bgra8888, SKAlphaType.Premul));
+        for (var y = 0; y < bitmap.Height; y++)
+        for (var x = 0; x < bitmap.Width; x++)
+            bitmap.SetPixel(x, y, new SKColor((byte)(x * 6), (byte)(y * 20), (byte)(x * y), y == 0 ? (byte)255 : (byte)(x * 7)));
+        using var expected = new SKBitmap(bitmap.Info);
+        using (var canvas = new SKCanvas(expected))
+        {
+            canvas.Clear(SKColors.White);
+            canvas.DrawBitmap(bitmap, 0, 0);
+        }
+
+        var dib = new byte[DibCodec.SizeOf(bitmap.Width, bitmap.Height)];
+        using var pixels = bitmap.PeekPixels();
+        fixed (byte* start = dib) DibCodec.Write(pixels, (IntPtr)start);
+
+        using var image = DibCodec.Decode(dib);
+        Assert.NotNull(image);
+        using var back = SKBitmap.FromImage(image);
+        Assert.True(back.GetPixelSpan().SequenceEqual(expected.GetPixelSpan()), "放上剪貼簿的 DIB 跟 Skia 鋪白底的不一樣");
+    }
+
+    [Fact]
     public void Decode_FallsBackToSkiaForOtherDepths()
     {
         // 24 bpp 走補檔頭交給 Skia 的路

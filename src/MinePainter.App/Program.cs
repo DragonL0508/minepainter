@@ -36,6 +36,7 @@ internal static class Program
         SkiaSharp.SKGraphics.SetFontCacheLimit(64 * 1024 * 1024);
         Services.StartupSounds.SplashShown();
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        Platform.ClipboardImage.WaitUntilPlaced();
     }
 
     public static AppBuilder BuildAvaloniaApp() =>

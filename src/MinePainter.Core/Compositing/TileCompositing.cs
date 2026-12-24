@@ -335,7 +335,7 @@ internal static partial class TileCompositing
     /// 快取命中直接回傳；否則重新合成進快取。null = 全透明。
     /// 在 compositor 執行緒、Document.SyncRoot 內呼叫。
     /// </summary>
-    private static Tile? RenderGroupTile(GroupLayer group, SKRectI tileRect,
+    internal static Tile? RenderGroupTile(GroupLayer group, SKRectI tileRect,
         StrokeBuffer? strokeBuffer, Selections.FloatingSelection? floating, (Guid? Id, bool IncludesElements) detachedLayer)
     {
         var idx = TileIndex.FromPixel(tileRect.Left, tileRect.Top);
