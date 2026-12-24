@@ -98,6 +98,26 @@ public partial class MainWindow
 
     // ---- 編輯：剪貼簿 ----
 
+    /// <summary>
+    /// 取出要放上剪貼簿的影像，連同它的 DIB 一起在背景算好（超過 150ms 顯示進度）——
+    /// UI 執行緒上只剩把算好的位元組交給剪貼簿。沒有內容或被取消時 Image 是 null。
+    /// </summary>
+    private async Task<(SKImage? Image, SKPointI Origin, byte[]? Dib)> CopyForClipboardAsync(
+        EditorSession session, string title)
+    {
+        SKImage? image = null;
+        SKPointI origin = default;
+        byte[]? dib = null;
+        var done = await RunWithProgressAsync(title, _ =>
+        {
+            image = session.CopyToImage(out origin);
+            if (image != null) dib = Platform.ClipboardImage.BuildDib(image);
+        });
+        if (done) return (image, origin, dib);
+        image?.Dispose();
+        return (null, default, null);
+    }
+
     private async void OnCopyClicked(object? sender, RoutedEventArgs e)
     {
         var session = CommitPending();
@@ -105,17 +125,15 @@ public partial class MainWindow
 
         // 複製要的是全解析度的樣子：畫面上可能是降解析度的預覽，這裡會整層重算
         // （4K、一堆效果的圖層要好幾秒），所以丟背景跑並在超過 150ms 時顯示進度
-        SKImage? image = null;
-        SKPointI origin = default;
-        if (!await RunWithProgressAsync("複製影像", _ => image = session.CopyToImage(out origin))) return;
-        using var copied = image;
+        var (image, origin, dib) = await CopyForClipboardAsync(session, "複製影像");
         if (image == null)
         {
             Toasts.Show("沒有可複製的內容");
             return;
         }
-        Toasts.Show(Platform.ClipboardImage.TrySetImage(image, origin)
-            ? $"已複製 {image.Width} × {image.Height}"
+        var size = $"{image.Width} × {image.Height}";
+        Toasts.Show(Platform.ClipboardImage.TrySetImage(image, origin, dib) // 接手 image
+            ? $"已複製 {size}"
             : "複製失敗：無法存取剪貼簿");
     }
 
@@ -124,16 +142,13 @@ public partial class MainWindow
         var session = CommitPending();
         if (session == null) return;
 
-        SKImage? image = null;
-        SKPointI origin = default;
-        if (!await RunWithProgressAsync("剪下影像", _ => image = session.CopyToImage(out origin))) return;
-        using var cut = image;
+        var (image, origin, dib) = await CopyForClipboardAsync(session, "剪下影像");
         if (image == null)
         {
             Toasts.Show("沒有可剪下的內容");
             return;
         }
-        if (!Platform.ClipboardImage.TrySetImage(image, origin))
+        if (!Platform.ClipboardImage.TrySetImage(image, origin, dib)) // 接手 image
         {
             Toasts.Show("剪下失敗：無法存取剪貼簿");
             return;

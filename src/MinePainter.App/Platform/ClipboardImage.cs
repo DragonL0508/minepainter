@@ -10,8 +10,10 @@ namespace MinePainter.App.Platform;
 /// - 讀：優先 "PNG"（保留 alpha；Chrome/GIMP/paint.net 都會放），
 ///   退而求其次 CF_DIBV5 → CF_DIB（螢幕截圖只有這個），用「補 BITMAPFILEHEADER
 ///   變成 BMP 檔」的老把戲交給 Skia 解碼。
-/// - 寫：同時放 "PNG"（含 alpha）與 CF_DIB（鋪白底 —— DIB 沒有 alpha 語意，
-///   不鋪底的話透明區在只認 DIB 的程式裡會變黑）。
+/// - 寫：放 "PNG"（含 alpha）、CF_DIB（鋪白底 —— DIB 沒有 alpha 語意，
+///   不鋪底的話透明區在只認 DIB 的程式裡會變黑），以及本程式自己貼回用的原始像素（私有格式）。
+///   PNG 要壓縮，大圖很慢（8000×4501 用 Skia 預設值要 16 秒，整個視窗卡死 —— 使用者 2026-12-24），
+///   所以當下只放不用算的那兩個，PNG 在背景用求快的設定壓好再補上去。
 /// 只在 UI 執行緒呼叫（Win32 剪貼簿假設 STA）。
 /// </summary>
 internal static class ClipboardImage
@@ -29,29 +31,104 @@ internal static class ClipboardImage
         OperatingSystem.IsWindows() ? RegisterClipboardFormatW("MinePainter.CopyOrigin") : 0;
 
     /// <summary>
-    /// 把影像放上剪貼簿。回傳是否成功。
-    /// <paramref name="origin"/> 是這份像素在文件裡的左上角座標，會用私有格式一起放上去，
-    /// 讓本程式貼上時能貼回原處。
+    /// 私有格式：BGRA premul 的原始像素（寬高記在 <see cref="OriginFormat"/>）。本程式貼上時直接拿這份，
+    /// 不必等 PNG 壓好、也不必解壓；別的程式看不懂、不會理它。
     /// </summary>
-    public static bool TrySetImage(SKImage image, SKPointI origin = default)
+    private static readonly uint RawFormat =
+        OperatingSystem.IsWindows() ? RegisterClipboardFormatW("MinePainter.Bgra") : 0;
+
+    /// <summary>
+    /// 把影像放上剪貼簿。回傳是否成功。**接手 <paramref name="image"/> 的擁有權**（背景壓 PNG 還要用，壓完才釋放）。
+    /// <paramref name="origin"/> 是這份像素在文件裡的左上角座標，會用私有格式一起放上去，
+    /// 讓本程式貼上時能貼回原處。<paramref name="dib"/> 是事先在背景算好的 <see cref="BuildDib"/>（沒給就當場算）。
+    /// </summary>
+    public static unsafe bool TrySetImage(SKImage image, SKPointI origin = default, byte[]? dib = null)
     {
-        if (!OperatingSystem.IsWindows()) return false;
+        var ok = false;
+        if (OperatingSystem.IsWindows() && TryOpen())
+        {
+            try
+            {
+                if (EmptyClipboard()) ok = SetData(CF_DIB, dib ?? BuildDib(image));
+                if (ok)
+                {
+                    SetData(OriginFormat, BuildOrigin(origin, image.Width, image.Height));
+                    using var pixels = image.PeekPixels();
+                    if (pixels is { ColorType: SKColorType.Bgra8888, AlphaType: SKAlphaType.Premul } &&
+                        pixels.RowBytes == image.Width * 4)
+                        SetData(RawFormat, (byte*)pixels.GetPixels(), (long)pixels.RowBytes * image.Height);
+                }
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+        if (!ok)
+        {
+            image.Dispose();
+            return false;
+        }
 
-        using var png = image.Encode(SKEncodedImageFormat.Png, 100);
-        var dib = BuildDib(image);
+        // PNG（別的程式要 alpha 就靠它）在背景壓，壓好再補上去。這中間使用者又複製了別的東西
+        // （序號變了）就不補 —— 那已經不是我們的剪貼簿內容了。
+        var sequence = GetClipboardSequenceNumber();
+        _ = Task.Run(() =>
+        {
+            byte[]? png;
+            using (image) png = EncodePng(image);
+            if (png == null) return;
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (GetClipboardSequenceNumber() != sequence || !TryOpen()) return;
+                try
+                {
+                    if (GetClipboardSequenceNumber() == sequence) SetData(PngFormat, png);
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            });
+        });
+        return true;
+    }
 
-        if (!TryOpen()) return false;
+    /// <summary>
+    /// 剪貼簿用的 PNG：求快不求小。實測 8000×4501 的照片：Skia 預設（全部濾鏡＋zlib 6）16 秒、41 MB；
+    /// 只用 Sub 濾鏡＋zlib 1 是 2.2 秒、44 MB。
+    /// </summary>
+    private static byte[]? EncodePng(SKImage image)
+    {
+        using var pixels = image.PeekPixels();
+        using var data = pixels?.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, 1))
+                         ?? image.Encode(SKEncodedImageFormat.Png, 100);
+        return data?.ToArray();
+    }
+
+    /// <summary>本程式放的原始像素（見 <see cref="RawFormat"/>）。剪貼簿要已經開著。</summary>
+    private static SKImage? ReadRaw()
+    {
+        if (RawFormat == 0 || !IsClipboardFormatAvailable(RawFormat)) return null;
+        var origin = GetBytes(OriginFormat);
+        if (origin == null || origin.Length < 16) return null;
+        var width = BitConverter.ToInt32(origin, 8);
+        var height = BitConverter.ToInt32(origin, 12);
+        if (width <= 0 || height <= 0) return null;
+
+        var handle = GetClipboardData(RawFormat);
+        if (handle == IntPtr.Zero) return null;
+        var ptr = GlobalLock(handle);
+        if (ptr == IntPtr.Zero) return null;
         try
         {
-            if (!EmptyClipboard()) return false;
-            var ok = SetData(PngFormat, png.ToArray());
-            ok |= SetData(CF_DIB, dib); // 兩個格式擇一成功即可
-            if (ok) SetData(OriginFormat, BuildOrigin(origin, image.Width, image.Height));
-            return ok;
+            if ((ulong)GlobalSize(handle) < (ulong)width * 4 * (ulong)height) return null;
+            return SKImage.FromPixelCopy(
+                new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), ptr, width * 4);
         }
         finally
         {
-            CloseClipboard();
+            GlobalUnlock(handle);
         }
     }
 
@@ -128,6 +205,9 @@ internal static class ClipboardImage
         byte[]? dib;
         try
         {
+            // 自己複製的：原始像素直接拿，不必解 PNG（而且 PNG 可能還在背景壓）
+            if (ReadRaw() is { } raw) return raw;
+
             // PNG 優先（有 alpha）；沒有才拿 DIB（32 bpp 的 alpha 要自己解，見 DibCodec）
             fileBytes = GetBytes(PngFormat);
             dib = fileBytes == null ? GetBytes(CF_DIBV5) ?? GetBytes(CF_DIB) : null;
@@ -187,8 +267,8 @@ internal static class ClipboardImage
 
     // ---- DIB ⇄ BMP ----
 
-    /// <summary>32bpp BI_RGB、由下而上、鋪白底的 CF_DIB 資料。</summary>
-    private static byte[] BuildDib(SKImage image)
+    /// <summary>32bpp BI_RGB、由下而上、鋪白底的 CF_DIB 資料。不碰剪貼簿，可以在背景執行緒算。</summary>
+    public static byte[] BuildDib(SKImage image)
     {
         var w = image.Width;
         var h = image.Height;
@@ -253,10 +333,15 @@ internal static class ClipboardImage
         }
     }
 
-    private static bool SetData(uint format, byte[] bytes)
+    private static unsafe bool SetData(uint format, byte[] bytes)
+    {
+        fixed (byte* source = bytes) return SetData(format, source, bytes.Length);
+    }
+
+    private static unsafe bool SetData(uint format, byte* source, long length)
     {
         if (format == 0) return false;
-        var handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)bytes.Length);
+        var handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(ulong)length);
         if (handle == IntPtr.Zero) return false;
 
         var ptr = GlobalLock(handle);
@@ -265,7 +350,7 @@ internal static class ClipboardImage
             GlobalFree(handle);
             return false;
         }
-        Marshal.Copy(bytes, 0, ptr, bytes.Length);
+        Buffer.MemoryCopy(source, (void*)ptr, length, length);
         GlobalUnlock(handle);
 
         if (SetClipboardData(format, handle) == IntPtr.Zero)
@@ -293,6 +378,9 @@ internal static class ClipboardImage
 
     [DllImport("user32.dll")]
     private static extern bool IsClipboardFormatAvailable(uint format);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormatW(string lpszFormat);

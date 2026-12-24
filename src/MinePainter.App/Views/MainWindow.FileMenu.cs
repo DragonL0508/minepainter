@@ -497,16 +497,24 @@ public partial class MainWindow
 
         var doc = session.Document;
         SKImage? image = null;
-        if (!await RunWithProgressAsync("算出整張圖片",
-            p => image = Core.Documents.OutputRender.Render(doc, p))) return;
-        using var flattened = image;
+        byte[]? dib = null;
+        if (!await RunWithProgressAsync("算出整張圖片", p =>
+            {
+                image = Core.Documents.OutputRender.Render(doc, p);
+                if (image != null) dib = Platform.ClipboardImage.BuildDib(image);
+            }))
+        {
+            image?.Dispose();
+            return;
+        }
         if (image == null)
         {
             Toasts.Show("沒有可複製的內容");
             return;
         }
-        Toasts.Show(Platform.ClipboardImage.TrySetImage(image)
-            ? $"已複製整張圖片 {image.Width} × {image.Height}"
+        var size = $"{image.Width} × {image.Height}";
+        Toasts.Show(Platform.ClipboardImage.TrySetImage(image, default, dib) // 接手 image
+            ? $"已複製整張圖片 {size}"
             : "複製失敗：無法存取剪貼簿");
     }
 
