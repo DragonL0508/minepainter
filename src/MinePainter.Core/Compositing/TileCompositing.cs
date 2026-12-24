@@ -136,10 +136,13 @@ internal static partial class TileCompositing
         }
     }
 
-    /// <summary>把群組內容合成到 surface（canvas 原點 = tileRect 左上）。回傳是否畫了東西。</summary>
+    /// <summary>
+    /// 把群組內容合成到 surface（canvas 原點 = tileRect 左上）。回傳是否畫了東西。
+    /// <paramref name="draft"/>＝先求有：逐像素的調整（3D LUT）改用近似的色彩濾鏡，快上許多，準的之後再合成一次。
+    /// </summary>
     internal static bool CompositeGroup(GroupLayer group, SKSurface surface, SKRectI tileRect,
         StrokeBuffer? strokeBuffer, Selections.FloatingSelection? floating, (Guid? Id, bool IncludesElements) detachedLayer,
-        bool hasBackdrop = false)
+        bool hasBackdrop = false, bool draft = false)
     {
         var canvas = surface.Canvas;
         var drew = hasBackdrop;
@@ -172,7 +175,7 @@ internal static partial class TileCompositing
                         BlendMode = full ? SKBlendMode.Src : SKBlendMode.SrcOver,
                         Color = SKColors.White.WithAlpha((byte)(adj.Opacity * 255)),
                     };
-                    if (adj.Adjustment.RequiresPixelPath)
+                    if (adj.Adjustment.RequiresPixelPath && !draft)
                     {
                         // 色彩濾鏡做不到的調整（3D LUT）：讀出來逐像素算，再當一張圖畫回去
                         using var filtered = ApplyPixelAdjustment(surface, adj.Adjustment);
@@ -277,7 +280,7 @@ internal static partial class TileCompositing
                 {
                     if (nested.IsPassThrough || nested.Mask != null)
                     {
-                        drew |= CompositeMaskedGroup(nested, surface, tileRect, strokeBuffer, floating, detachedLayer, drew);
+                        drew |= CompositeMaskedGroup(nested, surface, tileRect, strokeBuffer, floating, detachedLayer, drew, draft);
                         break;
                     }
                     // isolated composite：先拿群組內容的快取 tile，再以群組 opacity/blend 疊上。
@@ -286,7 +289,7 @@ internal static partial class TileCompositing
                     var groupIdx = TileIndex.FromPixel(tileRect.Left, tileRect.Top);
                     var contentTile = nested.EffectsRendered
                         ? nested.FxCache.Surface.GetTileForRead(groupIdx)
-                        : RenderGroupTile(nested, tileRect, strokeBuffer, floating, detachedLayer);
+                        : RenderGroupTile(nested, tileRect, strokeBuffer, floating, detachedLayer, draft);
                     if (contentTile != null)
                     {
                         using var pixmap = contentTile.AsPixmap();
@@ -325,7 +328,8 @@ internal static partial class TileCompositing
     /// 在 compositor 執行緒、Document.SyncRoot 內呼叫。
     /// </summary>
     internal static Tile? RenderGroupTile(GroupLayer group, SKRectI tileRect,
-        StrokeBuffer? strokeBuffer, Selections.FloatingSelection? floating, (Guid? Id, bool IncludesElements) detachedLayer)
+        StrokeBuffer? strokeBuffer, Selections.FloatingSelection? floating, (Guid? Id, bool IncludesElements) detachedLayer,
+        bool draft = false)
     {
         var idx = TileIndex.FromPixel(tileRect.Left, tileRect.Top);
         if (group.Cache.IsClean(idx))
@@ -336,7 +340,7 @@ internal static partial class TileCompositing
         using (var surface = SKSurface.Create(Tile.Info, tile.Pixels, Tile.RowBytes))
         {
             surface.Canvas.Clear(SKColors.Transparent);
-            drew = CompositeGroup(group, surface, tileRect, strokeBuffer, floating, detachedLayer);
+            drew = CompositeGroup(group, surface, tileRect, strokeBuffer, floating, detachedLayer, draft: draft);
             surface.Canvas.Flush();
         }
 
@@ -346,7 +350,7 @@ internal static partial class TileCompositing
             tile = null;
         }
 
-        group.Cache.MarkClean(idx);
+        if (!draft) group.Cache.MarkClean(idx); // 近似的那份不能留著：下一趟準的會直接拿去用
         return tile;
     }
 

@@ -125,6 +125,78 @@ public class CompositorOnDemandTests
         }, Patience), "要了卻一直在等停手");
     }
 
+    /// <summary>3D LUT 的替身，準的那份要等放行才算得出來：近似版是藍的，準的是綠的。</summary>
+    private sealed record HeldAdjustment(ManualResetEventSlim Release) : IAdjustment
+    {
+        public string DisplayName => "等放行";
+        public string TypeId => "held";
+        public IReadOnlyList<ParamDef> Parameters => [];
+        public Dictionary<string, float> SaveParams() => [];
+        public bool RequiresPixelPath => true;
+        public SKColorFilter CreateColorFilter() => SKColorFilter.CreateLighting(SKColors.Black, SKColors.Blue);
+
+        public void ApplyPixels(uint[] pixels, int count)
+        {
+            Release.Wait(Patience);
+            Array.Fill(pixels, (uint)SKColors.Lime, 0, count);
+        }
+    }
+
+    /// <summary>
+    /// 打開 3D LUT 的眼睛時手上一張圖都沒有，準的要一秒多才補得完：先給近似的，不能一路露著棋盤格。
+    /// 但近似的不算數：報成乾淨的話覆疊與殘影會太早交還，在群組快取裡算數的話準的就再也不會來。
+    /// </summary>
+    [Theory]
+    [InlineData("最上層")]
+    [InlineData("群組裡")]
+    [InlineData("直通群組裡")]
+    public void 逐像素的調整還沒算好_看得到的格先給近似的_再換成準的(string where)
+    {
+        var (doc, layer, compositor) = Settled();
+        using var ownedDoc = doc;
+        using var release = new ManualResetEventSlim();
+        using var owned = compositor;
+        var tiles = TileIndex.CoveringRect(doc.Bounds).ToArray();
+        compositor.SetVisibleTiles(new SKRectI(0, 0, 3, 2));
+        compositor.OnDemand = true; // 眼睛打開之前是 GPU 在畫
+        lock (doc.SyncRoot)
+        {
+            var parent = doc.Root;
+            if (where != "最上層")
+            {
+                parent = new GroupLayer { IsPassThrough = where == "直通群組裡" };
+                doc.Root.Add(parent);
+                doc.Root.Remove(layer);
+                parent.Add(layer);
+            }
+            parent.Add(new AdjustmentLayer(new HeldAdjustment(release)));
+        }
+
+        compositor.OnDemand = false;
+        try
+        {
+            // 看格數而不是一格一格去要：先要到的那格會接著去算準的，卡在那裡，後面的格就沒有人做了
+            Assert.True(SpinWait.SpinUntil(() => compositor.CachedTileCount == tiles.Length, Patience), "準的還沒好就一直是棋盤格");
+            Assert.All(tiles, idx =>
+            {
+                Assert.True(compositor.TryGetTile(idx, out var image));
+                Assert.Equal(SKColors.Blue, Center(image));
+                Assert.False(compositor.IsTileClean(idx));
+            });
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(SpinWait.SpinUntil(() => compositor.DirtyCount == 0, Patience), "準的沒有補上");
+        Assert.All(tiles, idx =>
+        {
+            Assert.True(compositor.TryGetTile(idx, out var image));
+            Assert.Equal(SKColors.Lime, Center(image));
+        });
+    }
+
     /// <summary>
     /// 切走分頁之後還會有遲到的一幀來要格子、剛好算完的效果來標髒。那些格在切回來時都不算新的，
     /// 而合成執行緒看過一眼就睡下了：沒有人叫它，看合成結果的分頁（例如有 3D LUT 的）就一直是棋盤格。

@@ -1,5 +1,4 @@
 using MinePainter.Core.Documents;
-using MinePainter.Core.Layers;
 using MinePainter.Core.Tiles;
 using MinePainter.Core.Tools;
 using SkiaSharp;
@@ -167,6 +166,12 @@ public sealed partial class Compositor : IDisposable
     /// <summary>render thread：目前可見的 tile 格範圍（含端點），供排程優先。</summary>
     public void SetVisibleTiles(SKRectI tileRange) => _visibleTiles = tileRange;
 
+    private bool IsVisible(TileIndex idx)
+    {
+        var visible = _visibleTiles;
+        return idx.X >= visible.Left && idx.X <= visible.Right && idx.Y >= visible.Top && idx.Y <= visible.Bottom;
+    }
+
     /// <summary>目前可見範圍的 doc 座標（tile 對齊）。空的＝還沒有人report過畫面範圍。</summary>
     public SKRectI VisibleDocRect
     {
@@ -318,7 +323,9 @@ public sealed partial class Compositor : IDisposable
     }
 
     /// <summary>
-    /// 一次取一批髒格（可見的優先）。批次是為了讓一次取鎖攤在多核上（見 <see cref="RenderBatch"/>）：
+    /// 一次取一批髒格：先是看得到又沒有圖的（畫面上是棋盤格），再來是看得到的，最後才是畫布其他地方（之後拉動畫面才不用等）。
+    /// 一批只裝同一級的：急的混著不急的，得陪它們做完才輪得到下一批。
+    /// 批次是為了讓一次取鎖攤在多核上（見 <see cref="RenderBatch"/>）：
     /// 逐格取鎖的話 UI thread 每格都要跟 worker 搶一次，反而更卡。
     /// </summary>
     private void TakeDirtyBatch(List<TileIndex> into, int max)
@@ -329,25 +336,12 @@ public sealed partial class Compositor : IDisposable
             if (_dirty.Count == 0 || IsSuspended) return; // 收起來的分頁不留合成結果，髒格等切回來再做
 
             var ready = _onDemand ? 0 : Environment.TickCount64 - DirtyCoolDownMs; // OnDemand：有人開口的（0）才做
-            var visible = _visibleTiles;
-
-            foreach (var (idx, tick) in _dirty)
-            {
-                if (tick > ready) continue; // 還在被改：等它停下來再合成
-                if (idx.X < visible.Left || idx.X > visible.Right ||
-                    idx.Y < visible.Top || idx.Y > visible.Bottom) continue;
-                into.Add(idx);
-                if (into.Count >= max) break;
-            }
-
-            // 可見範圍不夠湊滿一批就補畫布其他地方的（之後拉動畫面才不用等）
-            if (into.Count < max)
+            for (var turn = 0; turn < 3 && into.Count == 0; turn++)
             {
                 foreach (var (idx, tick) in _dirty)
                 {
-                    if (tick > ready) continue;
-                    if (idx.X >= visible.Left && idx.X <= visible.Right &&
-                        idx.Y >= visible.Top && idx.Y <= visible.Bottom) continue;
+                    if (tick > ready) continue; // 還在被改：等它停下來再合成
+                    if ((!IsVisible(idx) ? 2 : _cache.ContainsKey(idx) ? 1 : 0) != turn) continue;
                     into.Add(idx);
                     if (into.Count >= max) break;
                 }
@@ -418,6 +412,7 @@ public sealed partial class Compositor : IDisposable
             lock (_document.SyncRoot)
             {
                 var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                var pixelPath = _document.HasPixelAdjustment;
                 ResolveOverlaysLocked();
 
                 if (ParallelComposite && batch.Count > 1)
@@ -440,9 +435,12 @@ public sealed partial class Compositor : IDisposable
                 {
                     if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < BatchMs)
                     {
-                        RenderTileLocked(idx);
+                        // 3D LUT 一格要好幾毫秒，整張補滿要一秒多：看得到又沒有圖的格先拿近似的頂著，
+                        // 不要一路露著棋盤格。近似的不算數（仍是髒的），排回去再合成一次準的
+                        var draft = pixelPath && IsVisible(idx) && !_cache.ContainsKey(idx);
+                        RenderTileLocked(idx, draft);
                         Interlocked.Increment(ref rendered);
-                        return;
+                        if (!draft) return;
                     }
                     lock (_dirtyGate)
                     {
@@ -510,8 +508,11 @@ public sealed partial class Compositor : IDisposable
     private static readonly SKImageRasterReleaseDelegate ReleaseTileBuffer =
         static (_, context) => ((Tile)context).Release();
 
-    /// <summary>合成一格。呼叫端須持有 Document.SyncRoot（見 <see cref="RenderBatch"/>）。</summary>
-    private void RenderTileLocked(TileIndex idx)
+    /// <summary>
+    /// 合成一格。呼叫端須持有 Document.SyncRoot（見 <see cref="RenderBatch"/>）。
+    /// <paramref name="draft"/> 見 <see cref="TileCompositing.CompositeGroup"/>；那一格要留在髒格裡，由呼叫端負責。
+    /// </summary>
+    private void RenderTileLocked(TileIndex idx, bool draft = false)
     {
         var tileRect = idx.ToPixelRect();
 
@@ -524,7 +525,9 @@ public sealed partial class Compositor : IDisposable
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
 
-            var hasContent = CompositeGroup(_document.Root, surface, tileRect);
+            // 合成一格用的狀態一律取自這一批開頭解析好的那份（見 ResolveOverlaysLocked）
+            var hasContent = TileCompositing.CompositeGroup(_document.Root, surface, tileRect,
+                _strokeBuffer, _batchFloating, _batchDetached, draft: draft);
 
             SKImage? image = null;
             if (hasContent)
@@ -576,10 +579,6 @@ public sealed partial class Compositor : IDisposable
         _batchFloating = _floatingProvider?.Invoke();
         _batchDetached = _detachedProvider?.Invoke() ?? (null, false);
     }
-
-    /// <summary>合成一格用的狀態一律取自這一批開頭解析好的那份（見 <see cref="ResolveOverlaysLocked"/>）。</summary>
-    private bool CompositeGroup(GroupLayer group, SKSurface surface, SKRectI tileRect) =>
-        TileCompositing.CompositeGroup(group, surface, tileRect, _strokeBuffer, _batchFloating, _batchDetached);
 
     /// <summary>
     /// 取合成結果的單一像素（滴管用）。那一格還沒合成、或之後又改過，就當場合成那一格 ——

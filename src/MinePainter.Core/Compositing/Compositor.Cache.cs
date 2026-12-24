@@ -137,15 +137,12 @@ public sealed partial class Compositor
         var budget = _cacheBudgetBytes;
         if (budget <= 0 || CachedBytes <= budget) return;
 
-        var visible = _visibleTiles;
         var target = (long)(budget * 0.9); // 一次多丟一點，免得每合成一格就淘汰一次
 
         var candidates = new List<(long Touch, TileIndex Idx)>();
         foreach (var (idx, img) in _cache)
         {
-            if (img == null) continue;
-            if (idx.X >= visible.Left && idx.X <= visible.Right &&
-                idx.Y >= visible.Top && idx.Y <= visible.Bottom) continue;
+            if (img == null || IsVisible(idx)) continue;
             candidates.Add((_touch.TryGetValue(idx, out var t) ? t : 0, idx));
         }
         if (candidates.Count == 0) return;

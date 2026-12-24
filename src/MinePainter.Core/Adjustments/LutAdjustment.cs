@@ -67,8 +67,8 @@ public sealed record LutAdjustment : IAdjustment
     public bool RequiresPixelPath => true;
 
     /// <summary>
-    /// 只有沒接像素路徑的呼叫端才會拿到這個：用表的灰階對角線做成逐通道查表，
-    /// 對比／亮度會像、分離色調不會像。所有真正的路徑（合成器、破壞性套用、匯出）都走 <see cref="ApplyPixels"/>。
+    /// 近似版：用表的灰階對角線做成逐通道查表，對比／亮度會像、分離色調不會像。
+    /// 只給合成器先頂著用（看得到又還沒有圖的格）；算數的結果（合成、破壞性套用、匯出）都走 <see cref="ApplyPixels"/>。
     /// </summary>
     public SKColorFilter CreateColorFilter()
     {
