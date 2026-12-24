@@ -58,7 +58,7 @@ public sealed record ObjectFeatherEffect : IEffect
         var strength = Math.Clamp(Strength, 0, 100) / 100f;
 
         var padded = DistanceTransform.PaddedSource(ctx, pad, FeatherCanvasEdge);
-        var coverage = new byte[padded.Length];
+        var coverage = GC.AllocateUninitializedArray<byte>(padded.Length);
         for (var i = 0; i < padded.Length; i++) coverage[i] = A(padded[i]) > 0 ? (byte)255 : (byte)0;
         var sd = DistanceTransform.SignedFromCoverage(coverage, w, h, ctx.Cancellation);   // 最外圍那一格的中心 ≈ 0.5
         var ramp = Math.Max(soft, 1f);                                   // 柔邊 0 也留一格抗鋸齒

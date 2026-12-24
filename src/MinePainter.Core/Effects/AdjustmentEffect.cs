@@ -62,27 +62,36 @@ public sealed record AdjustmentEffect(IAdjustment Adjustment) : IEffect
         _ => def,
     };
 
+    private const int BandRows = 128;
+
     public unsafe void Render(EffectContext ctx)
     {
         if (ctx.Width <= 0 || ctx.Height <= 0) return;
-        ctx.CopySrcToDst();
-        ctx.Cancellation.ThrowIfCancellationRequested();
-
         if (Adjustment.RequiresPixelPath)
         {
+            ctx.CopySrcToDst();
+            ctx.Cancellation.ThrowIfCancellationRequested();
             Adjustment.ApplyPixels(ctx.Dst, ctx.Dst.Length);
             return;
         }
 
-        var info = new SKImageInfo(ctx.Width, ctx.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        fixed (uint* ptr = ctx.Dst)
+        // 來源與目標的記憶體直接包成影像與畫布，不必先搬一份；濾鏡逐像素獨立，分帶平行畫跟一次畫完一模一樣
+        using var filter = Adjustment.CreateColorFilter();
+        fixed (uint* src = ctx.Src, dst = ctx.Dst)
         {
-            using var surface = SKSurface.Create(info, (IntPtr)ptr, ctx.Width * 4);
-            using var snapshot = surface.Snapshot(); // 拷貝一份當來源
-            using var filter = Adjustment.CreateColorFilter();
-            using var paint = new SKPaint { ColorFilter = filter, BlendMode = SKBlendMode.Src };
-            surface.Canvas.DrawImage(snapshot, 0, 0, paint);
-            surface.Canvas.Flush();
+            nint read = (nint)(src + (long)ctx.SrcOffsetY * ctx.SrcWidth + ctx.SrcOffsetX), write = (nint)dst;
+            int srcStride = ctx.SrcWidth * sizeof(uint), dstStride = ctx.Width * sizeof(uint);
+            var options = new ParallelOptions { CancellationToken = ctx.Cancellation };
+            Parallel.For(0, (ctx.Height + BandRows - 1) / BandRows, options, band =>
+            {
+                var top = band * BandRows;
+                var info = new SKImageInfo(ctx.Width, Math.Min(BandRows, ctx.Height - top), SKColorType.Bgra8888, SKAlphaType.Premul);
+                using var source = SKImage.FromPixels(info, read + (nint)top * srcStride, srcStride);
+                using var surface = SKSurface.Create(info, write + (nint)top * dstStride, dstStride);
+                using var paint = new SKPaint { ColorFilter = filter, BlendMode = SKBlendMode.Src };
+                surface.Canvas.DrawImage(source, 0, 0, paint);
+                surface.Canvas.Flush();
+            });
         }
     }
 }

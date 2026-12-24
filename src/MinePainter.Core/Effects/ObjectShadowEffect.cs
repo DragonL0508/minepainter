@@ -104,7 +104,7 @@ public sealed record ObjectShadowEffect : IEffect
         if (spread > 0)
         {
             // 外擴：分離的最大值濾波（水平 + 垂直）
-            var tmp = new byte[w * h];
+            var tmp = GC.AllocateUninitializedArray<byte>(w * h);
             Parallel.For(0, h, options, y =>
             {
                 for (var x = 0; x < w; x++)
@@ -138,7 +138,7 @@ public sealed record ObjectShadowEffect : IEffect
         // 上色只看 alpha 這個 byte：256 格查表（lut[0] = 0 ＝ 沒有陰影）
         var lut = new uint[256];
         for (var a = 1; a < 256; a++) lut[a] = FromColor(color, (int)(a * opacity * color.Alpha / 255f));
-        var result = new uint[w * h];
+        var result = GC.AllocateUninitializedArray<uint>(w * h);
         for (var i = 0; i < result.Length; i++) result[i] = lut[alpha[i]];
         if (blur > 0) result = GaussianBlur(result, w, h, blur, ctx.Cancellation);
         return result;

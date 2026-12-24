@@ -25,7 +25,7 @@ internal static class DistanceTransform
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var d = new float[w * h];
+        var d = GC.AllocateUninitializedArray<float>(w * h);
         ParallelFor(0, h, y =>
         {
             for (var x = 0; x < w; x++)
@@ -49,12 +49,12 @@ internal static class DistanceTransform
         var ct = ctx.Cancellation;
         // 膨脹：離邊緣 ≤ r 的都算形狀；接著算「到膨脹形狀之外」的距離。
         // 邊界不二值化：以「在膨脹形狀之外的程度」當覆蓋率（一格內的線性過渡），種子偏移同 FromAlpha。
-        var toOutside = new float[n];
+        var toOutside = GC.AllocateUninitializedArray<float>(n);
         for (var i = 0; i < n; i++)
             toOutside[i] = SeedFromCoverage((int)MathF.Round(Math.Clamp(dist[i] - r + 0.5f, 0f, 1f) * 255));
         Propagate(toOutside, w, h, ct);
         // 侵蝕：離外側 > r 的才留下 = 閉運算結果（一格內線性覆蓋率）
-        var coverage = new float[n];
+        var coverage = GC.AllocateUninitializedArray<float>(n);
         for (var i = 0; i < n; i++)
             coverage[i] = Math.Clamp(toOutside[i] - r + 0.5f, 0f, 1f);
 
@@ -87,7 +87,7 @@ internal static class DistanceTransform
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var d = new float[w * h];
+        var d = GC.AllocateUninitializedArray<float>(w * h);
         var docLeft = ctx.Region.Left - pad;
         var docTop = ctx.Region.Top - pad;
         ParallelFor(0, h, y =>
@@ -115,7 +115,7 @@ internal static class DistanceTransform
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var buf = new uint[w * h];
+        var buf = GC.AllocateUninitializedArray<uint>(w * h);
         var docLeft = ctx.Region.Left - pad;
         var docTop = ctx.Region.Top - pad;
         ParallelFor(0, h, y =>
@@ -148,8 +148,8 @@ internal static class DistanceTransform
     public static float[] SignedFromCoverage(byte[] coverage, int w, int h, CancellationToken ct)
     {
         var n = w * h;
-        var toEmpty = new float[n];
-        var toContent = new float[n];
+        var toEmpty = GC.AllocateUninitializedArray<float>(n);
+        var toContent = GC.AllocateUninitializedArray<float>(n);
         for (var i = 0; i < n; i++)
         {
             var c = coverage[i];
@@ -166,8 +166,8 @@ internal static class DistanceTransform
     /// <summary>可分離的方框模糊（半徑 r，邊界取最近值），O(w·h)。羽化也拿它疊出三角核。</summary>
     internal static float[] BoxBlur(float[] src, int w, int h, int r, CancellationToken ct)
     {
-        var tmp = new float[w * h];
-        var dst = new float[w * h];
+        var tmp = GC.AllocateUninitializedArray<float>(w * h);
+        var dst = GC.AllocateUninitializedArray<float>(w * h);
         var inv = 1f / (2 * r + 1);
         ParallelFor(0, h, y =>  // 可分離：橫向每列獨立
         {
@@ -208,8 +208,8 @@ internal static class DistanceTransform
     {
         var inf = (float)(w + h + 1);
         // 第一趟：每欄的垂直距離 g（種子＝0），另帶著「最近種子的偏移」gt 一路傳下去
-        var g = new float[w * h];
-        var gt = new float[w * h];
+        var g = GC.AllocateUninitializedArray<float>(w * h);
+        var gt = GC.AllocateUninitializedArray<float>(w * h);
         ParallelFor(0, w, x =>
         {
             var isSeed = d[x] < inf;

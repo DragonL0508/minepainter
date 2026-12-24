@@ -28,6 +28,8 @@ public sealed class EffectContext
     public int SrcOffsetY => Region.Top - SrcRect.Top;
 
     public uint[] Src { get; }
+
+    /// <summary>結果寫在這裡。沒有清零（整層相片一塊 144 MB，清零就要幾十毫秒）：每個像素都要寫到，透明也要寫 0。</summary>
     public uint[] Dst { get; }
 
     public SKSizeI DocSize { get; }
@@ -76,7 +78,7 @@ public sealed class EffectContext
         Region = region;
         SrcRect = srcRect;
         Src = src;
-        Dst = new uint[Math.Max(0, region.Width * region.Height)];
+        Dst = GC.AllocateUninitializedArray<uint>(Math.Max(0, region.Width * region.Height));
         DocSize = docSize;
     }
 
@@ -166,24 +168,11 @@ public sealed class EffectContext
     }
 
     /// <summary>來源原樣複製到目標。</summary>
-    public void CopySrcToDst()
-    {
-        for (var y = 0; y < Height; y++)
-        {
-            var srcRow = (y + SrcOffsetY) * SrcWidth + SrcOffsetX;
-            Array.Copy(Src, srcRow, Dst, y * Width, Width);
-        }
-    }
+    public void CopySrcToDst() => CropToDst(Src);
 
     /// <summary>把「與 Src 同尺寸」的緩衝裁成目標大小寫進 Dst。</summary>
-    public void CropToDst(uint[] srcSized)
-    {
-        for (var y = 0; y < Height; y++)
-        {
-            var srcRow = (y + SrcOffsetY) * SrcWidth + SrcOffsetX;
-            Array.Copy(srcSized, srcRow, Dst, y * Width, Width);
-        }
-    }
+    public void CropToDst(uint[] srcSized) => ForRows(y =>
+        Array.Copy(srcSized, (y + SrcOffsetY) * SrcWidth + SrcOffsetX, Dst, y * Width, Width));
 
     /// <summary>
     /// 內容（不透明像素）外框的左上角，與 <see cref="Region"/> 同一套座標；整片透明時回來源左上角。

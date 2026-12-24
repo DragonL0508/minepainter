@@ -66,7 +66,7 @@ public sealed record InnerShadowEffect : IEffect
         var oy = (int)MathF.Round(MathF.Sin(lightCcw) * distance);
 
         // 位移後的形狀（畫布外／來源外視為透明）
-        var shifted = new byte[w * h];
+        var shifted = GC.AllocateUninitializedArray<byte>(w * h);
         var source = ctx.Src;
         Parallel.For(0, h, BackgroundCores.Options(ctx.Cancellation), y =>
         {
@@ -114,8 +114,8 @@ public sealed record InnerShadowEffect : IEffect
     /// <summary>分離的最小值濾波（水平 + 垂直），把形狀往內縮 r 格。</summary>
     internal static byte[] Erode(byte[] alpha, int w, int h, int r, CancellationToken ct)
     {
-        var tmp = new byte[w * h];
-        var dst = new byte[w * h];
+        var tmp = GC.AllocateUninitializedArray<byte>(w * h);
+        var dst = GC.AllocateUninitializedArray<byte>(w * h);
         var options = BackgroundCores.Options(ct);
         Parallel.For(0, h, options, y =>
         {

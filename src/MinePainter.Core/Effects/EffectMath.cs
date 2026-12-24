@@ -121,8 +121,8 @@ public static class EffectMath
     public static uint[] BoxBlur(uint[] src, int w, int h, int radius, CancellationToken ct = default)
     {
         if (radius <= 0) return (uint[])src.Clone();
-        var tmp = new uint[w * h];
-        var dst = new uint[w * h];
+        var tmp = GC.AllocateUninitializedArray<uint>(w * h);
+        var dst = GC.AllocateUninitializedArray<uint>(w * h);
         BoxBlurH(src, tmp, w, h, radius, ct);
         BoxBlurV(tmp, dst, w, h, radius, ct);
         return dst;

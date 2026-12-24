@@ -10,7 +10,7 @@ internal static class DiscBlur
     public static uint[] Run(uint[] src, int w, int h, int r, CancellationToken ct)
     {
         if (r <= 0) return (uint[])src.Clone();
-        var dst = new uint[w * h];
+        var dst = GC.AllocateUninitializedArray<uint>(w * h);
         var half = new int[2 * r + 1];
         for (var dy = -r; dy <= r; dy++)
             half[dy + r] = (int)Math.Floor(Math.Sqrt((double)r * r - dy * dy));
@@ -20,10 +20,10 @@ internal static class DiscBlur
         // 每一帶都把用到的列整段重寫，所以四塊緩衝共用就好：
         // 每帶各 new 一次的話，4K、半徑 50 一次渲染要配置三百多 MB 的 LOH
         var bandRows = Math.Min(h, bandH) + 2 * r;
-        var pb = new int[bandRows * stride];
-        var pg = new int[bandRows * stride];
-        var pr = new int[bandRows * stride];
-        var pa = new int[bandRows * stride];
+        var pb = GC.AllocateUninitializedArray<int>(bandRows * stride);
+        var pg = GC.AllocateUninitializedArray<int>(bandRows * stride);
+        var pr = GC.AllocateUninitializedArray<int>(bandRows * stride);
+        var pa = GC.AllocateUninitializedArray<int>(bandRows * stride);
         for (var y0 = 0; y0 < h; y0 += bandH)
         {
             ct.ThrowIfCancellationRequested();
@@ -150,7 +150,7 @@ public sealed record BokehEffect : IEffect
             lutOut[i] = (byte)Math.Round(255 * Math.Pow(i / 255.0, 1 / gamma));
         }
 
-        var boosted = new uint[ctx.Src.Length];
+        var boosted = GC.AllocateUninitializedArray<uint>(ctx.Src.Length);
         for (var i = 0; i < boosted.Length; i++)
         {
             var p = ctx.Src[i];
