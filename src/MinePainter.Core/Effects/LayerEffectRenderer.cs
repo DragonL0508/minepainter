@@ -308,7 +308,7 @@ public static partial class LayerEffectRenderer
         // 圖層一平移，看得到的那一塊就換人，得重算（沒裁到的話快取與畫布無關，平移不必重算）。
         var canvas = CanvasInLayer(doc, layer);
         if (canvas == cache.LastCanvas || cache.DirtyAll) return int.MaxValue;
-        if (layer.Effects.Any(e => e.Enabled && !e.Effect.IsPositionIndependent))
+        if (cache.Stack.Any(e => !e.Effect.IsPositionIndependent) || (!cache.LastClipped && ReachedCanvasEdge(layer, canvas)))
         {
             // 手還在搬：每一步都照新位置算的話，算好又過期，暈影一下跟著圖層走、一下彈回畫布中央。
             // 有人當場要（long.MaxValue）就不等
@@ -321,6 +321,19 @@ public static partial class LayerEffectRenderer
         }
         else if (cache.LastClipped) cache.MarkAllDirty();
         return int.MaxValue;
+    }
+
+    /// <summary>
+    /// 圖層搬過，而且搬之前或之後內容碰到畫布的邊：放過畫布邊的效果（<see cref="IEffect.SparesCanvasEdge"/>），
+    /// 邊上那幾格要換樣子了。內容框是 tile 粒度的，寧可多算一次。
+    /// </summary>
+    private static bool ReachedCanvasEdge(LayerNode layer, SKRectI canvas)
+    {
+        var cache = layer.FxCache;
+        if (canvas == cache.LastCanvas || !cache.Stack.Any(e => e.Effect.SparesCanvasEdge)) return false;
+        var content = ContentRegion(layer);
+        return !LayerEffectCache.Inflated(cache.LastCanvas, -1).Contains(content) ||
+               !LayerEffectCache.Inflated(canvas, -1).Contains(content);
     }
 
     /// <summary>畫布在圖層座標的範圍。</summary>
@@ -359,7 +372,9 @@ public static partial class LayerEffectRenderer
         var region = ResultRegion(doc, layer, effects, margin, out var content);
         var wasClipped = cache.LastClipped;
         cache.LastClipped = !content.IsEmpty && region != content;
-        cache.LastCanvas = CanvasInLayer(doc, layer);
+        var canvas = CanvasInLayer(doc, layer);
+        var edgeMoved = ReachedCanvasEdge(layer, canvas);
+        cache.LastCanvas = canvas;
 
         var job = new EffectJob(layer, ct)
         {
@@ -385,8 +400,8 @@ public static partial class LayerEffectRenderer
             return null;
         }
 
-        // 上次裁掉一部分、這次整份都要：以前沒算的那些從來沒有人標髒過，得整層補齊
-        job.TakenAll |= wasClipped && !cache.LastClipped;
+        // 上次裁掉一部分、這次整份都要：以前沒算的那些從來沒有人標髒過，得整層補齊。畫布的邊換了地方也一樣
+        job.TakenAll |= (wasClipped && !cache.LastClipped) || edgeMoved;
         job.Full = job.TakenAll || !job.Local || job.Restacked || cache.Shift != SKPointI.Empty || region.IsEmpty;
         if (job.Full)
         {

@@ -100,7 +100,7 @@ public sealed record ObjectOutlineEffect : IEffect
         var smooth = ClampedSmooth;
         var pad = width + smooth * 2 + 2;
         var dist = outer > 0 ? DistanceTransform.FromAlphaClosed(ctx, pad, smooth, Math.Min(smooth, outer / 2)) : null;
-        var distIn = inner > 0 ? DistanceTransform.ToTransparent(ctx, pad, canvasEdge: false) : null;
+        var distIn = inner > 0 ? DistanceTransform.ToTransparent(ctx, pad) : null;
         var dw = ctx.Width + pad * 2;
         var soft = Math.Max(0.5f, width * Softness / 100f);
         var color = Color;

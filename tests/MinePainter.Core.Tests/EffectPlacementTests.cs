@@ -85,6 +85,65 @@ public class EffectPlacementTests
         PixelProbe.Equal(EffectReference.FromScratch(layer, view), LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, view));
     }
 
+    /// <summary>
+    /// 沒勾「畫布邊緣也羽化／也發光」：貼著畫布邊的那一側照原樣，去背的人站在畫布底，腳下不能被吃掉一圈。
+    /// 搬開了它就是一般的邊；本來有一截在畫布外的，搬到剛好貼齊也算貼著。
+    /// </summary>
+    [Fact]
+    public void 沒勾畫布邊緣_貼著畫布的那一側不算物件的邊()
+    {
+        var steel = (uint)SKColors.SteelBlue;
+        foreach (var effect in new IEffect[]
+                 { new ObjectFeatherEffect(), new InnerGlowEffect(), new InnerGlowEffect { Directional = true, Angle = 270 } })
+        foreach (var bottom in new[] { 300, 340 })
+        {
+            using var session = Open(400, 300);
+            var doc = session.Document;
+            var layer = LayerOf(session);
+            lock (doc.SyncRoot)
+            {
+                layer.Surface.Fill(new SKRectI(100, 100, 300, bottom), SKColors.SteelBlue);
+                layer.SetEffects([LayerEffect.Create(effect)]);
+            }
+            foreach (var up in new[] { 0, 40, 0 })
+            {
+                lock (doc.SyncRoot) layer.MoveTo(new SKPointI(0, -up), []);
+                LayerEffectRenderer.RenderLayerNow(doc, layer);
+
+                var edge = LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, SKRectI.Create(200, bottom - 1, 1, 1))[0];
+                Assert.True((edge == steel) == (bottom - up == 300), $"{effect.Name}：下緣在 {bottom - up}，畫布底在 300");
+                var view = OnLayer(layer, doc.Bounds);
+                PixelProbe.Equal(EffectReference.FromScratch(layer, view), LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, view));
+            }
+        }
+    }
+
+    /// <summary>搬到畫布邊、又馬上畫了一筆：先補那一小塊的話，不能把「邊換了地方」給忘了。</summary>
+    [Fact]
+    public void 剛搬到畫布邊就畫一筆_貼著的那一側也補得到()
+    {
+        using var session = Open(400, 300);
+        var doc = session.Document;
+        var layer = LayerOf(session);
+        lock (doc.SyncRoot)
+        {
+            layer.Surface.Fill(new SKRectI(100, 60, 300, 260), SKColors.SteelBlue);
+            layer.SetEffects([LayerEffect.Create(new ObjectFeatherEffect())]);
+        }
+        LayerEffectRenderer.RenderLayerNow(doc, layer);
+
+        lock (doc.SyncRoot)
+        {
+            layer.MoveTo(new SKPointI(0, 40), []);
+            layer.Surface.Fill(SKRectI.Create(120, 80, 4, 4), SKColors.Orange);
+            layer.Invalidate(SKRectI.Create(120, 80, 4, 4));
+        }
+        Assert.True(SpinWait.SpinUntil(() =>
+            LayerEffectRenderer.RenderNext(doc, priority: doc.Bounds, viewLevel: 0) == int.MaxValue, TimeSpan.FromSeconds(10)));
+        var view = OnLayer(layer, doc.Bounds);
+        PixelProbe.Equal(EffectReference.FromScratch(layer, view), LayerEffectRenderer.ReadPixels(layer.FxCache.Surface, view));
+    }
+
     /// <summary>文字拖曳中是一張跟著走的快照：放開重算的圖樣要跟快照一樣，不能換一片雲。</summary>
     [Fact]
     public void 整層只有一段文字_搬走圖樣跟著走()

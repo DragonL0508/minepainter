@@ -38,6 +38,7 @@ public sealed record InnerGlowEffect : IEffect
 
     /// <summary>畫布的邊也要亮的話，圖層一搬，亮的地方就跟著換。</summary>
     public bool IsPositionIndependent => !GlowCanvasEdge;
+    public bool SparesCanvasEdge => !GlowCanvasEdge;
 
     private int Pad => Math.Min(Size, 100) + Math.Min(Spread, 30) + 2;
 
@@ -120,7 +121,7 @@ public sealed record InnerGlowEffect : IEffect
     /// <summary>
     /// 從 (x, y) 沿 (ux, uy) 每次走 1px，走到第一個透明像素為止的距離；走了 reach 還沒碰到就回 reach。
     /// 用前後兩點的 alpha 線性內插把碰邊的位置補到次像素，斜向的邊才不會一階一階。
-    /// 畫布外：GlowCanvasEdge 時算透明（貼齊畫布邊那側也會亮），否則視為走不到邊。
+    /// 走到畫布外時看到什麼，見 <see cref="DistanceTransform.AlphaAt"/>。
     /// </summary>
     private float DirectionalDistance(EffectContext ctx, int x, int y, float ux, float uy, int reach)
     {
@@ -129,15 +130,7 @@ public sealed record InnerGlowEffect : IEffect
         {
             var sx = (int)MathF.Floor(x + 0.5f + ux * k);
             var sy = (int)MathF.Floor(y + 0.5f + uy * k);
-            var dx = ctx.Region.Left + sx;
-            var dy = ctx.Region.Top + sy;
-            int a;
-            if (!ctx.Canvas.Contains(dx, dy))
-            {
-                if (!GlowCanvasEdge) return reach;
-                a = 0;
-            }
-            else a = A(ctx.SrcOrTransparent(sx, sy));
+            var a = DistanceTransform.AlphaAt(ctx, sx, sy, Pad, GlowCanvasEdge);
 
             if (a < 128)
             {

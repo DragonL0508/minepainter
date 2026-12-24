@@ -82,58 +82,54 @@ internal static class DistanceTransform
         return rd <= 0 ? dist : BoxBlurTwice(dist, w, h, rd, ct);
     }
 
-    /// <summary>
-    /// 反向：到最近「透明像素」的距離（羽化用）。canvasEdge = 畫布外也算透明；
-    /// 否則畫布外視為與邊緣像素相同（貼齊畫布邊的物件不會被羽化）。
-    /// </summary>
-    public static float[] ToTransparent(EffectContext ctx, int pad, bool canvasEdge)
+    /// <summary>反向：到最近「透明像素」的距離。<paramref name="canvasEdge"/> 見 <see cref="AlphaAt"/>。</summary>
+    public static float[] ToTransparent(EffectContext ctx, int pad, bool? canvasEdge = null)
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
         var d = ScratchArrays.RentAtLeast<float>(w * h);
-        var docLeft = ctx.Region.Left - pad;
-        var docTop = ctx.Region.Top - pad;
         ParallelFor(0, h, y =>
         {
             for (var x = 0; x < w; x++)
-            {
-                var dx = docLeft + x;
-                var dy = docTop + y;
-                var outside = !ctx.Canvas.Contains(dx, dy);
-                var p = outside
-                    ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
-                    : ctx.SrcOrTransparent(x - pad, y - pad);
-                d[y * w + x] = SeedFromCoverage(255 - A(p)); // 種子 = 透明程度
-            }
+                d[y * w + x] = SeedFromCoverage(255 - AlphaAt(ctx, x - pad, y - pad, pad, canvasEdge)); // 種子 = 透明程度
         }, ctx.Cancellation);
         Propagate(d, w, h, ctx.Cancellation);
         return d;
     }
 
     /// <summary>
-    /// 加了 pad 的來源快照（目標範圍往外各 pad 格）。畫布外依 <paramref name="canvasEdge"/>
-    /// 當空白，或沿用最近的邊緣像素（貼齊畫布邊的物件不會被當成有邊）。
+    /// 有內容的格 255、沒有的 0，目標範圍往外各加 <paramref name="pad"/> 格（羽化用：半透明的毛邊也算內容）。
+    /// <paramref name="canvasEdge"/> 見 <see cref="AlphaAt"/>。
     /// </summary>
-    public static uint[] PaddedSource(EffectContext ctx, int pad, bool canvasEdge)
+    public static byte[] ContentMap(EffectContext ctx, int pad, bool canvasEdge)
     {
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
-        var buf = ScratchArrays.RentAtLeast<uint>(w * h);
-        var docLeft = ctx.Region.Left - pad;
-        var docTop = ctx.Region.Top - pad;
+        var map = ScratchArrays.RentAtLeast<byte>(w * h);
         ParallelFor(0, h, y =>
         {
             for (var x = 0; x < w; x++)
-            {
-                var dx = docLeft + x;
-                var dy = docTop + y;
-                var outside = !ctx.Canvas.Contains(dx, dy);
-                buf[y * w + x] = outside
-                    ? (canvasEdge ? 0u : ctx.SrcAt(x - pad, y - pad))
-                    : ctx.SrcOrTransparent(x - pad, y - pad);
-            }
+                map[y * w + x] = AlphaAt(ctx, x - pad, y - pad, pad, canvasEdge) > 0 ? (byte)255 : (byte)0;
         }, ctx.Cancellation);
-        return buf;
+        return map;
+    }
+
+    /// <summary>量「離物件的邊多遠」時，(x, y) 那一格的 alpha（目標座標，可以在目標範圍外）。</summary>
+    /// <param name="canvasEdge">
+    /// 畫布的邊算不算物件的邊。true＝算，畫布外當空白。false＝不算，貼著畫布邊的內容當成還往外長
+    /// <paramref name="reach"/> 格 —— 只長這麼一圈，更外面照實際的樣子，那一截之後搬進畫布，輪廓才是對的。
+    /// null＝不看畫布，有什麼就是什麼。
+    /// </param>
+    public static int AlphaAt(EffectContext ctx, int x, int y, int reach, bool? canvasEdge)
+    {
+        var (docX, docY) = (ctx.Region.Left + x, ctx.Region.Top + y);
+        if (ctx.Canvas.Contains(docX, docY)) return A(ctx.SrcOrTransparent(x, y));
+        if (canvasEdge == true) return 0;
+        var alpha = A(ctx.SrcAt(x, y));
+        if (canvasEdge == null) return alpha;
+        var dx = Math.Clamp(docX, ctx.Canvas.Left, ctx.Canvas.Right - 1) - docX; // 到畫布裡最近的那一格
+        var dy = Math.Clamp(docY, ctx.Canvas.Top, ctx.Canvas.Bottom - 1) - docY;
+        return Math.Max(Math.Abs(dx), Math.Abs(dy)) > reach ? alpha : Math.Max(alpha, A(ctx.SrcOrTransparent(x + dx, y + dy)));
     }
 
     /// <summary>

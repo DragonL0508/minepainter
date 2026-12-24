@@ -24,7 +24,7 @@ public sealed record ObjectFeatherEffect : IEffect
     public int Softness { get; init; } = 2;
     /// <summary>強度 0..100：0 = 完全不動，100 = 整段都照羽化的結果走。</summary>
     public int Strength { get; init; } = 100;
-    /// <summary>畫布邊界也視為物件邊（貼齊畫布邊的物件是否也羽化）。</summary>
+    /// <summary>畫布邊界也視為物件邊（貼齊畫布邊的物件是否也羽化）。沒勾的話，貼著畫布邊的那一側一格都不動。</summary>
     public bool FeatherCanvasEdge { get; init; }
 
 
@@ -37,6 +37,7 @@ public sealed record ObjectFeatherEffect : IEffect
 
     /// <summary>畫布的邊也要削的話，圖層一搬，削掉的地方就跟著換。</summary>
     public bool IsPositionIndependent => !FeatherCanvasEdge;
+    public bool SparesCanvasEdge => !FeatherCanvasEdge;
 
     private static readonly ParamDef[] Params =
     [
@@ -61,10 +62,8 @@ public sealed record ObjectFeatherEffect : IEffect
         var h = ctx.Height + pad * 2;
         var strength = Math.Clamp(Strength, 0, 100) / 100f;
 
-        var padded = DistanceTransform.PaddedSource(ctx, pad, FeatherCanvasEdge);
-        var coverage = ScratchArrays.RentAtLeast<byte>(w * h);
-        for (var i = 0; i < w * h; i++) coverage[i] = A(padded[i]) > 0 ? (byte)255 : (byte)0;
-        var sd = DistanceTransform.SignedFromCoverage(coverage, w, h, ctx.Cancellation);   // 最外圍那一格的中心 ≈ 0.5
+        var content = DistanceTransform.ContentMap(ctx, pad, FeatherCanvasEdge);
+        var sd = DistanceTransform.SignedFromCoverage(content, w, h, ctx.Cancellation);   // 最外圍那一格的中心 ≈ 0.5
         var ramp = Math.Max(soft, 1f);                                   // 柔邊 0 也留一格抗鋸齒
 
         ctx.ForRows(y =>
@@ -73,7 +72,7 @@ public sealed record ObjectFeatherEffect : IEffect
             {
                 var di = (y + pad) * w + (x + pad);
                 var oi = y * ctx.Width + x;
-                var src = padded[di];
+                var src = ctx.SrcAt(x, y);
                 if (A(src) == 0) { ctx.Dst[oi] = 0; continue; }
                 var d = sd[di];
                 if (d >= erode + ramp) { ctx.Dst[oi] = src; continue; }   // 內部：一格都不動

@@ -144,7 +144,7 @@ public sealed record BevelEmbossEffect : IEffect
         var w = ctx.Width + pad * 2;
         var h = ctx.Height + pad * 2;
         var field = ScratchArrays.RentAtLeast<float>(w * h);
-        var inside = Style is 0 or 2 or 3 ? DistanceTransform.ToTransparent(ctx, pad, canvasEdge: false) : null;
+        var inside = Style is 0 or 2 or 3 ? DistanceTransform.ToTransparent(ctx, pad) : null;
         var outside = Style is 1 or 2 or 3 ? DistanceTransform.FromAlpha(ctx, pad) : null;
 
         for (var y = 0; y < h; y++)

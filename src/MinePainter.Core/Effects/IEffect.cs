@@ -31,6 +31,12 @@ public interface IEffect : IParameterized
     /// </summary>
     bool IsPositionIndependent => true;
 
+    /// <summary>
+    /// 貼著畫布邊的那一側不當成物件的邊。算一小塊、整層平移都還是對的，只有內容搬到或搬離畫布邊時，
+    /// 邊上那幾格要重算。
+    /// </summary>
+    bool SparesCanvasEdge => false;
+
     void Render(EffectContext ctx);
 }
 
