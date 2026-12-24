@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using MinePainter.Core.Compositing;
 
 namespace MinePainter.Core.Effects;
 
@@ -129,7 +130,7 @@ public static class EffectMath
 
     private static void BoxBlurH(uint[] src, uint[] dst, int w, int h, int r, CancellationToken ct)
     {
-        var options = new ParallelOptions { CancellationToken = ct };
+        var options = BackgroundCores.Options(ct);
         var div = 2 * r + 1;
         Parallel.For(0, h, options, y =>
         {
@@ -153,7 +154,7 @@ public static class EffectMath
 
     private static void BoxBlurV(uint[] src, uint[] dst, int w, int h, int r, CancellationToken ct)
     {
-        var options = new ParallelOptions { CancellationToken = ct };
+        var options = BackgroundCores.Options(ct);
         var div = 2 * r + 1;
         Parallel.For(0, w, options, x =>
         {

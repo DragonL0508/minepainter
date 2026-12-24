@@ -26,6 +26,9 @@ internal static class Program
         // 沒人接的例外先留下紀錄，不要無聲消失（UI 執行緒那半要等平台起來才裝，見 CrashLog）
         Services.CrashLog.InstallProcessHandlers();
 
+        // 介面、上屏（CanvasDrawOperation）、合成執行緒比背景計算高一級：電腦再忙，操作也不必排隊等核心
+        Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+
         // 第一件事就是秀啟動畫面（純 Win32、自己的執行緒），Avalonia 初始化在它後面跑
         Platform.NativeSplash.Show();
 

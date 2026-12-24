@@ -83,6 +83,7 @@ public static class CompositeWorkers
                 {
                     Name = $"MinePainter.Composite.{i}",
                     IsBackground = true,
+                    Priority = ThreadPriority.AboveNormal, // 介面執行緒常常在等它們：跟介面同一級，不必排在背景計算後面
                 };
                 threads[i].Start();
             }

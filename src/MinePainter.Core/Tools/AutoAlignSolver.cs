@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using MinePainter.Core.Compositing;
 using static System.Runtime.Intrinsics.Vector256;
 
 namespace MinePainter.Core.Tools;
@@ -60,7 +61,7 @@ internal static class AutoAlignSolver
         List<Match> matches = guess is { } fit ? [Start(top, below, fit, top.Long / 192)] : Search(top, below);
         foreach (var keep in new[] { 4, 1 })
         {
-            Parallel.ForEach(matches, AlignImage.Workers, m => Refine(m, top, below));
+            Parallel.ForEach(matches, BackgroundCores.Options(), m => Refine(m, top, below));
             // 採信過的優先：還在大步移動的那個分數可能更高，選了它最後卻什麼都拿不出來
             matches = matches.OrderByDescending(m => m.Trusted != null).ThenByDescending(m => m.Merit).Take(keep).ToList();
         }
@@ -95,7 +96,7 @@ internal static class AutoAlignSolver
         }
 
         var found = new List<Match>();
-        Parallel.For(0, scales.Count, AlignImage.Workers,
+        Parallel.For(0, scales.Count, BackgroundCores.Options(),
             () => (Top: new Edges(MaxGrid * MaxGrid), Below: new Edges(MaxGrid * MaxGrid)),
             (i, _, bench) =>
             {

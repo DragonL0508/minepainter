@@ -45,7 +45,7 @@ public static partial class LayerEffectRenderer
             cells.AddRange(TileIndex.CoveringRect(job.Write));
             if (job.Full) cells = cells.Union(job.Previous!.Tiles.Keys).ToList(); // 範圍外的舊格也要收掉
             built = new Tile?[cells.Count];
-            Parallel.For(0, built.Length, new ParallelOptions { CancellationToken = job.Token },
+            Parallel.For(0, built.Length, BackgroundCores.Options(job.Token),
                 i => built[i] = BuildTile(job, result, cells[i]));
 
             lock (doc.SyncRoot)

@@ -1,3 +1,4 @@
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 using static MinePainter.Core.Effects.EffectMath;
 
@@ -67,7 +68,7 @@ public sealed record InnerShadowEffect : IEffect
         // 位移後的形狀（畫布外／來源外視為透明）
         var shifted = new byte[w * h];
         var source = ctx.Src;
-        Parallel.For(0, h, new ParallelOptions { CancellationToken = ctx.Cancellation }, y =>
+        Parallel.For(0, h, BackgroundCores.Options(ctx.Cancellation), y =>
         {
             for (var x = 0; x < w; x++)
             {
@@ -115,7 +116,7 @@ public sealed record InnerShadowEffect : IEffect
     {
         var tmp = new byte[w * h];
         var dst = new byte[w * h];
-        var options = new ParallelOptions { CancellationToken = ct };
+        var options = BackgroundCores.Options(ct);
         Parallel.For(0, h, options, y =>
         {
             for (var x = 0; x < w; x++)

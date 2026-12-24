@@ -78,7 +78,7 @@ public sealed class CopySnapshot : IDisposable
             (_node.RestrictedChannels, _node.Mask) = (0, null);
         }
         var cells = TileIndex.CoveringRect(_bounds).ToArray();
-        Parallel.For(0, cells.Length, TileStamp.BackgroundCores(),
+        Parallel.For(0, cells.Length, BackgroundCores.Options(),
             i => TileCompositing.RenderGroupTile(group, cells[i].ToPixelRect(), null, null, default));
         return MaskedCopy.Render(group.Cache.Surface, default, _bounds, _mask);
     }

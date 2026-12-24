@@ -85,12 +85,12 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 
 ### 文件與像素的鐵律
 
-1. **所有像素讀寫都在 `Document.SyncRoot` 內。** 合成器在背景執行緒讀，工具在 UI 執行緒寫；連 `Snapshot()` 也要在鎖內。長時間的運算（推論、重取樣）在鎖外做，只在讀出／寫回時短暫持鎖。鎖內要分給多核心只能用 `Compositing/CompositeWorkers`，**不要用 `Parallel.For`**：它等的是 ThreadPool，池子裡剛好有人在等同一把鎖，整個行程就卡死。
+1. **所有像素讀寫都在 `Document.SyncRoot` 內。** 合成器在背景執行緒讀，工具在 UI 執行緒寫；連 `Snapshot()` 也要在鎖內。長時間的運算（推論、重取樣）在鎖外做，只在讀出／寫回時短暫持鎖。鎖內要分給多核心只能用 `Compositing/CompositeWorkers`，**不要用 `Parallel.For`**：它等的那些執行緒可能還在算別的，甚至在等同一把鎖。鎖外的平行計算一律 `Parallel.For(…, BackgroundCores.Options(取消), …)`，不要直接用 ThreadPool：整個行程共用固定幾條，不管同時算幾份效果都留得出核心給畫面（介面、上屏、合成執行緒另外高一級）。不要反過來把背景的降級：使用者一邊轉影片，效果就永遠算不完。守門：`BackgroundCoresTests`。
    沿遮罩往圖層寫像素（筆劃落地、油漆桶、填色、清除、提起挖洞、選取裡畫形狀與鋼筆路徑）只有 `Tiles/MaskPainter` 一條路；整格同色、複製圖層、undo 快照都是**共用 tile**（誰先寫誰才複製）。守門：`MaskPainterTests`、`TileSurfaceTests`。
    要讀完整份文件的輸出，既不能一路握著鎖，也不能分段放鎖邊放邊讀：進度視窗只擋主視窗，浮動面板照樣點得到，出來的圖會一半新一半舊。先用 `OutputRender.Freeze` 在鎖內拍凍結複本（tile、物件、算好的效果都共用，幾毫秒），之後都從複本算、不必上鎖。整張合成（`Compositor.RenderComposite`）、快速模式輸出、開檔轉模式、`.psd`／`.pdn` 匯出都是。守門：`OfflineCompositeTests`、`FastModeOutputTests`。
 2. **一個使用者動作＝一步 undo。** 每個改文件的指令都 `History.Push` 一個 `IHistoryEntry`；多個子步驟用 `CompositeHistoryEntry` 綁成一步。像素變更用 `TileDeltaEntry.Capture`（只存動到的格）；互為反操作的（翻轉、旋轉、畫布大小）不存像素，復原要把內容重算一遍的標 `Recomputes`（翻轉、旋轉）：呼叫時不握著 `SyncRoot`、由它自己分段取鎖，介面經 `EditorSession.BackgroundRunner` 放背景跑；整份文件都換的（裁切、調整影像大小）在 `ContentDraft` 草稿上改 —— 鎖內拍、鎖外算、鎖內對調 —— 再交給 `DocumentSwapEntry`，復原與重做只是再對調一次，不重算。undo 之後畫面上「什麼都沒變」的空步驟是 bug。守門：`ContentSwapTests`、`BackgroundUndoTests`。
 3. **UI 走 `EditorSession.Undo/Redo`**，不直接碰 `HistoryManager`（它是 internal）。session 會先落地浮動內容與變形。
-   **變形手勢從頭到尾不動圖層。** 畫面端照層序拿 `TransformSession.Overlay` 頂替那一層；放開後在背景重取樣（`EndGesture(defer)`），算好才一次換進去，覆疊頂到效果也算好為止。變形還開著時要讀那一層像素的程式先 `FinishStamp()`。畫面端不照層序畫的（`LiveElementRendering` 關著）才照舊先把像素拿掉。算不出來（放大到記憶體不夠）時變形要留在使用者手上並講一聲：成功了才能放掉 session。整張圖的重取樣（蓋章、浮動內容落地、開檔重建）只有 `Tiles/TileStamp` 一條路，它等的是 ThreadPool，**不可以握著 `SyncRoot` 呼叫**。守門：`DeferredStampTests`、`TileStampTests`、`RotationDisplayTests`。
+   **變形手勢從頭到尾不動圖層。** 畫面端照層序拿 `TransformSession.Overlay` 頂替那一層；放開後在背景重取樣（`EndGesture(defer)`），算好才一次換進去，覆疊頂到效果也算好為止。變形還開著時要讀那一層像素的程式先 `FinishStamp()`。畫面端不照層序畫的（`LiveElementRendering` 關著）才照舊先把像素拿掉。算不出來（放大到記憶體不夠）時變形要留在使用者手上並講一聲：成功了才能放掉 session。整張圖的重取樣（蓋章、浮動內容落地、開檔重建）只有 `Tiles/TileStamp` 一條路，它等的是背景核心，**不可以握著 `SyncRoot` 呼叫**。守門：`DeferredStampTests`、`TileStampTests`、`RotationDisplayTests`。
 4. **文字圖層不變式：有物件（文字／形狀）的圖層永遠沒有像素。** 任何會往圖層寫像素的入口（筆刷、貼上、填滿、去背、合併）遇到文字圖層要拒絕或改貼到新圖層。守門：`TextLayerInvariantTests`。
 5. **原始高清來源（快速模式的命脈）。** 圖層可帶 `LayerPixelSource`（原圖＋矩陣），失效判準是 `Revision` 對不上。**任何改圖層像素的操作，能保留它就要保留**：寫像素前 `ValidPixelSource` + `TakePixelSource()`，寫完掛新來源並對齊 `Revision`，undo/redo 用 `PixelSourceSwapEntry`。工具箱：`Masked`（遮罩套到原圖）、`Rebased`（仿射映射串進矩陣；矩陣與呈現框是文件座標，圖層位移只記在 `BaseOffset`，不要再扣一次）、`Copy`、`OutputRender.RenderLayerAsSource`（含效果在輸出解析度算一份）。刻意作廢的只有筆刷、填色、文字平面化、向下合併。守門：`PixelSourceSurvivalTests`、`FastModeWorkflowTests`。
 6. **整份文件縮放的規則只有一份：`ScaleRules`。** 調整影像大小、快速模式輸出、開檔轉模式都走它（像素從原圖重畫、效果的像素長度參數與遮罩跟著縮、文字重新排版）。兩條路結果要一樣。
@@ -126,7 +126,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 22. **自動對位（`Tools/AutoAlign*`）寧可說找不到，也不能放錯。** 下面那層還留著原圖（`LayerPixelSource`）就照它的矩陣擺，影像只用來確認；沒有才在看得見的合成上搜（邊緣方向的相關 → 逐層收斂，還在大步移動的不採信），合成上認不出來最後才到原圖上搜。同一張圖有兩份時對最上面那份，它有沒有留原圖都一樣。及格線 `AutoAlignSolver.Needed` 是拿互不相干的圖兩兩量出來的，要動它、動比對的東西都得重量一次。浮動內容只換 `TargetRect`、不記 undo；圖層走 `SessionTransforms.TransformOnce`：一步 undo、原圖留著，還框在舊位置的選取一起收掉。守門：`AutoAlignTests`。
 23. **複製、貼上、落地都不讓介面等像素。** 按下複製只拍 `CopySnapshot`（鎖內只抄引用，群組與效果也不在鎖內合成），畫影像、鋪 DIB、壓 PNG 全在背景；本程式裡貼上直接拿留著的那份（`ClipboardImage.OwnCopy`），不等系統剪貼簿，但別的程式之後放了新東西就一定用別人的。照選取抄像素只有 `Tiles/MaskedCopy` 一條路；整張影像要給好幾個人用走 `Tiles/SharedPixels`（同一塊像素、各拿各的 `SKImage`），不要複製。
     放上系統剪貼簿的每一步都接在背景做，不繞回介面執行緒：關程式時訊息迴圈已經停了，排回去的事不會跑。`Program.Main` 等它全部放好才結束（PNG 也要等，少了它透明的地方重開後貼上是白底），等之前先 `SingleInstance.Stop()`，不然這幾秒點開的檔案沒有人會開。超過 0.3 秒還沒放好要講一聲，那時系統剪貼簿上還是上一次的內容。Win32 剪貼簿只從 `Platform/SystemClipboard` 碰，測試一律換成假的。
-    浮動內容拖曳中圖層像素沒變，只准 `InvalidateComposite`。剛貼上、手勢一放開就先在背景算落地（`FloatingEditor.Landing.cs`），要用之前逐項比對輸入有沒有變，不靠別人記得來通知；落地與取消都只動真的有變的格。背景平行搬像素走 ThreadPool（`TileStamp.BackgroundCores`），`CompositeWorkers` 留給握著鎖的人。守門：`CopySnapshotTests`、`MaskedCopyTests`、`SharedPixelsTests`、`FloatingLandingTests`、`ClipboardImageTests`、`SingleInstanceTests`。
+    浮動內容拖曳中圖層像素沒變，只准 `InvalidateComposite`。剛貼上、手勢一放開就先在背景算落地（`FloatingEditor.Landing.cs`），要用之前逐項比對輸入有沒有變，不靠別人記得來通知；落地與取消都只動真的有變的格。守門：`CopySnapshotTests`、`MaskedCopyTests`、`SharedPixelsTests`、`FloatingLandingTests`、`ClipboardImageTests`、`SingleInstanceTests`。
 
 ### UI 一致性
 

@@ -1,3 +1,4 @@
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 using MinePainter.Core.Layers;
 using static MinePainter.Core.Effects.EffectMath;
@@ -80,7 +81,7 @@ public sealed record ObjectShadowEffect : IEffect
         var alpha = new byte[w * h];
         var src = ctx.Src;
         var offsets = ExtrusionOffsets(offsetX, offsetY, thickness);
-        var options = new ParallelOptions { CancellationToken = ctx.Cancellation };
+        var options = BackgroundCores.Options(ctx.Cancellation);
         // 每列只由一條執行緒寫（取最大值與位移的順序無關）：厚度大時是幾十趟整片掃描，單執行緒會卡
         Parallel.For(0, h, options, y =>
         {

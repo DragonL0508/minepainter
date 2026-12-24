@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -30,10 +31,6 @@ internal sealed class AlignImage
 {
     /// <summary>最細那層的長邊上限：再細只多準零點零幾個百分點，時間卻是四倍。</summary>
     private const int FinestSide = 2048;
-
-    /// <summary>留兩個核心給畫面與介面執行緒（與 <see cref="TileStamp"/> 同一個道理）。</summary>
-    public static readonly ParallelOptions Workers =
-        new() { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount - 2, 1, 8) };
 
     private readonly List<AlignPlane> _levels = [];
 
@@ -71,7 +68,7 @@ internal sealed class AlignImage
 
     /// <summary>
     /// 把 <paramref name="area"/> 縮成 1/<paramref name="factor"/>（區塊平均，範圍外當透明）。
-    /// 各列分給 ThreadPool 算，不可握著 Document.SyncRoot。
+    /// 各列分給背景核心算，不可握著 Document.SyncRoot。
     /// </summary>
     public static unsafe SKBitmap Shrink(PixelRun source, SKRectI area, int factor)
     {
@@ -79,7 +76,7 @@ internal sealed class AlignImage
         var height = (area.Height + factor - 1) / factor;
         var result = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
         var pixels = (uint*)result.GetPixels();
-        Parallel.For(0, height, Workers, row => ShrinkRow(source, area, factor, row, pixels + row * width, width));
+        Parallel.For(0, height, BackgroundCores.Options(), row => ShrinkRow(source, area, factor, row, pixels + row * width, width));
         return result;
     }
 

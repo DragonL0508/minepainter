@@ -1,3 +1,5 @@
+using MinePainter.Core.Compositing;
+
 namespace MinePainter.Core.AI;
 
 /// <summary>
@@ -29,7 +31,7 @@ public static class Cutout
         // 前景 r g b 權重、背景 r g b 權重
         var grid = new float[8][];
         for (var k = 0; k < 8; k++) grid[k] = new float[gw * gh];
-        Parallel.For(0, gh, gy =>
+        Parallel.For(0, gh, BackgroundCores.Options(), gy =>
         {
             for (var y = gy * s; y < Math.Min(height, (gy + 1) * s); y++)
             for (var x = 0; x < width; x++)
@@ -44,7 +46,7 @@ public static class Cutout
         });
         for (var k = 0; k < 8; k++) grid[k] = GuidedFilter.Box(grid[k], gw, gh, Radius);
 
-        Parallel.For(0, height, y =>
+        Parallel.For(0, height, BackgroundCores.Options(), y =>
         {
             for (var x = 0; x < width; x++)
             {

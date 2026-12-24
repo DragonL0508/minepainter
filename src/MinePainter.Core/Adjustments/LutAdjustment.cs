@@ -76,9 +76,9 @@ public sealed record LutAdjustment : IAdjustment
         var lut = Lut;
         const int chunk = 8192;
         var chunks = (count + chunk - 1) / chunk;
-        // 合成器一次給一格，而且正握著文件鎖：那時不能等 ThreadPool（README 鐵律 1）。整張的效果在鎖外算，用上所有核心
+        // 合成器一次給一格，而且正握著文件鎖：那時只能用合成執行緒（README 鐵律 1）。整張的效果在鎖外算
         if (count <= Tile.Size * Tile.Size) CompositeWorkers.Run(chunks, Apply);
-        else Parallel.For(0, chunks, Apply);
+        else Parallel.For(0, chunks, BackgroundCores.Options(), Apply);
 
         void Apply(int c)
         {

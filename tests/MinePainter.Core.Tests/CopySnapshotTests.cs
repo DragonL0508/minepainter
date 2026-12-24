@@ -166,7 +166,8 @@ public class CopySnapshotTests
         var renders = 0;
         void Count(LayerNode node)
         {
-            if (node.Name == layer.Name) Interlocked.Increment(ref renders);
+            // 原本那一層剛才算好的通知可能晚一步才到，那不算
+            if (node != layer && node.Name == layer.Name) Interlocked.Increment(ref renders);
         }
         LayerEffectRenderer.LayerRendered += Count;
         try

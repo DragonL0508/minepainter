@@ -81,6 +81,7 @@ public sealed class CanvasDrawOperation : ICustomDrawOperation
             return;
         }
 
+        Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; // 上屏執行緒是 Avalonia 開的，只有在這裡碰得到（見 Program）
         using var lease = leaseFeature.Lease();
         var canvas = lease.SkCanvas;
 

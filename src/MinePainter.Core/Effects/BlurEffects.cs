@@ -1,5 +1,7 @@
 ﻿using static MinePainter.Core.Effects.EffectMath;
 
+using MinePainter.Core.Compositing;
+
 namespace MinePainter.Core.Effects;
 
 /// <summary>圓盤（disc）平均：逐帶列前綴和，每像素 O(r)。</summary>
@@ -30,7 +32,7 @@ internal static class DiscBlur
             var rowsTo = y1 + r;
             var rows = rowsTo - rowsFrom;
 
-            Parallel.For(0, rows, new ParallelOptions { CancellationToken = ct }, i =>
+            Parallel.For(0, rows, BackgroundCores.Options(ct), i =>
             {
                 var sy = Math.Clamp(rowsFrom + i, 0, h - 1);
                 var srcRow = sy * w;
@@ -45,7 +47,7 @@ internal static class DiscBlur
                 }
             });
 
-            Parallel.For(y0, y1, new ParallelOptions { CancellationToken = ct }, y =>
+            Parallel.For(y0, y1, BackgroundCores.Options(ct), y =>
             {
                 for (var x = 0; x < w; x++)
                 {

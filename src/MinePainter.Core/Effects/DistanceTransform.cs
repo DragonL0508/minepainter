@@ -1,3 +1,4 @@
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 using MinePainter.Core.Layers;
 using static MinePainter.Core.Effects.EffectMath;
@@ -289,7 +290,7 @@ internal static class DistanceTransform
             for (var i = from; i < to; i++) body(i);
             return;
         }
-        Parallel.For(from, to, new ParallelOptions { CancellationToken = ct }, body);
+        Parallel.For(from, to, BackgroundCores.Options(ct), body);
     }
 
     private static void ParallelFor<TLocal>(int from, int to, Func<TLocal> init, Action<int, TLocal> body, CancellationToken ct)
@@ -300,7 +301,7 @@ internal static class DistanceTransform
             for (var i = from; i < to; i++) body(i, local);
             return;
         }
-        Parallel.For(from, to, new ParallelOptions { CancellationToken = ct }, init, (i, _, local) =>
+        Parallel.For(from, to, BackgroundCores.Options(ct), init, (i, _, local) =>
         {
             body(i, local);
             return local;

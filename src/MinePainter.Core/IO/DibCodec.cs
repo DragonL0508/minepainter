@@ -1,4 +1,5 @@
 using System.Numerics;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Tiles;
 using SkiaSharp;
 
@@ -39,7 +40,7 @@ public static class DibCodec
         var source = pixels.GetPixels();
         var stride = pixels.RowBytes;
         var target = destination + HeaderBytes;
-        Parallel.For(0, height, TileStamp.BackgroundCores(), y =>
+        Parallel.For(0, height, BackgroundCores.Options(), y =>
         {
             var from = new ReadOnlySpan<uint>((void*)(source + (nint)y * stride), width);
             var to = new Span<uint>((void*)(target + (nint)(height - 1 - y) * width * 4), width);

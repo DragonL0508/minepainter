@@ -38,7 +38,7 @@ internal sealed class TileStamp : IDisposable
 
     /// <summary>
     /// 算出 <paramref name="rect"/>（圖層座標，不可為空）碰到的每一格。
-    /// **不要握著 Document.SyncRoot 呼叫**：這裡等的是 ThreadPool，池子裡若有人在等同一把鎖，整個行程就卡死。
+    /// **不要握著 Document.SyncRoot 呼叫**：這裡等的是 <see cref="BackgroundCores"/>，它們可能還在算別的，鎖就一直占著。
     /// </summary>
     /// <param name="source">要取樣的圖（這裡只用它的大小決定快取要多大）。</param>
     /// <param name="draw">畫一格；canvas 已平移成圖層座標，多條執行緒會同時呼叫。</param>
@@ -63,7 +63,7 @@ internal sealed class TileStamp : IDisposable
             // 真的有東西的格子才佔記憶體。裝不下就停手：硬做的話整台電腦會一起慢到不能用，最後多半還是失敗
             var budget = budgetBytes / Tile.BytesPerTile;
             long kept = 0;
-            Parallel.For(0, stamp._tiles.Length, BackgroundCores(cancel), (cell, loop) =>
+            Parallel.For(0, stamp._tiles.Length, BackgroundCores.Options(cancel), (cell, loop) =>
             {
                 if (cell == center) return;
                 stamp.RenderCell(cell, draw, under);
@@ -95,7 +95,7 @@ internal sealed class TileStamp : IDisposable
         var stamp = new TileStamp(rect);
         try
         {
-            Parallel.For(0, stamp._tiles.Length, BackgroundCores(cancel),
+            Parallel.For(0, stamp._tiles.Length, BackgroundCores.Options(cancel),
                 cell => stamp.CopyCell(cell, pixels, stride, rect, under, draw));
             return stamp;
         }
@@ -105,16 +105,6 @@ internal sealed class TileStamp : IDisposable
             throw;
         }
     }
-
-    /// <summary>
-    /// 沒有握著文件鎖、把像素分給多個核心搬或算的工作都用這份設定：走 ThreadPool，合成執行緒（<see cref="CompositeWorkers"/>）
-    /// 留給握著鎖、等不得的人；也留兩個核心給畫面與介面執行緒 —— 算得再快，畫面掉幀使用者照樣覺得卡。
-    /// </summary>
-    internal static ParallelOptions BackgroundCores(CancellationToken cancel = default) => new()
-    {
-        CancellationToken = cancel,
-        MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2),
-    };
 
     private unsafe void CopyCell(int cell, IntPtr pixels, int stride, SKRectI rect, TileSnapshot under, Action<SKCanvas> draw)
     {

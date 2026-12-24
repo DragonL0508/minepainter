@@ -1,4 +1,5 @@
 using System.Buffers;
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 
 namespace MinePainter.Core.AI;
@@ -118,12 +119,12 @@ public static class BackgroundRemover
         var outp = new byte[mask.Length];
         // 單調佇列：每個像素最多進出各一次，成本不再隨半徑增加。
         // clamp 的重複邊界不影響極值，視窗只需保留實際存在的像素。
-        Parallel.For(0, h, () => ArrayPool<int>.Shared.Rent(w), (y, _, queue) =>
+        Parallel.For(0, h, BackgroundCores.Options(), () => ArrayPool<int>.Shared.Rent(w), (y, _, queue) =>
         {
             ExtremumLine(mask, tmp, y * w, 1, w, Math.Min(r, w - 1), dilate, queue);
             return queue;
         }, queue => ArrayPool<int>.Shared.Return(queue));
-        Parallel.For(0, w, () => ArrayPool<int>.Shared.Rent(h), (x, _, queue) =>
+        Parallel.For(0, w, BackgroundCores.Options(), () => ArrayPool<int>.Shared.Rent(h), (x, _, queue) =>
         {
             ExtremumLine(tmp, outp, x, w, h, Math.Min(r, h - 1), dilate, queue);
             return queue;
@@ -191,7 +192,7 @@ public static class GuidedFilter
         var Ir = new float[n]; var Ig = new float[n]; var Ib = new float[n]; var P = new float[n];
         var cnt = new int[n];
         // 每個粗格只屬於一個 sy：列與列不共用累加器，格內累加順序（y、x 遞增）不變
-        Parallel.For(0, sh, sy =>
+        Parallel.For(0, sh, BackgroundCores.Options(), sy =>
         {
             var yEnd = Math.Min(height, (sy + 1) * s);
             for (var y = sy * s; y < yEnd; y++)
@@ -255,7 +256,7 @@ public static class GuidedFilter
 
         // 全解析度套用：係數雙線性上採樣，乘上原圖顏色
         var outMask = new byte[width * height];
-        Parallel.For(0, height, y =>
+        Parallel.For(0, height, BackgroundCores.Options(), y =>
         {
             var fy = Math.Clamp((y + 0.5f) / s - 0.5f, 0f, sh - 1);
             var y0 = (int)fy; var y1 = Math.Min(y0 + 1, sh - 1); var ty = fy - y0;
@@ -297,7 +298,7 @@ public static class GuidedFilter
         var tmp = new float[src.Length];
         var outp = new float[src.Length];
         // 水平
-        Parallel.For(0, h, y =>
+        Parallel.For(0, h, BackgroundCores.Options(), y =>
         {
             var row = y * w;
             var sum = 0f;
@@ -315,7 +316,7 @@ public static class GuidedFilter
             }
         });
         // 垂直
-        Parallel.For(0, w, x =>
+        Parallel.For(0, w, BackgroundCores.Options(), x =>
         {
             var sum = 0f;
             for (var y = 0; y <= Math.Min(r, h - 1); y++) sum += tmp[y * w + x];

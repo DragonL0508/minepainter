@@ -33,7 +33,7 @@ internal static class MaskedCopy
         var stride = result.RowBytes;
         var cells = TileIndex.CoveringRect(bounds).ToArray();
         if (locked) CompositeWorkers.Run(cells.Length, CopyCell);
-        else Parallel.For(0, cells.Length, TileStamp.BackgroundCores(), CopyCell);
+        else Parallel.For(0, cells.Length, BackgroundCores.Options(), CopyCell);
         result.SetImmutable();
         return result;
 

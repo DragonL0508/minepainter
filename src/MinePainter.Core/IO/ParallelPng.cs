@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using MinePainter.Core.Compositing;
 using SkiaSharp;
 
 namespace MinePainter.Core.IO;
@@ -149,11 +150,8 @@ public static unsafe partial class ParallelPng
     /// <summary>分給多條執行緒做，全部做完才返回。</summary>
     private static void ForEach(int count, bool background, Action<int> body)
     {
-        var options = new ParallelOptions
-        {
-            // 前景留一個核心給畫面；背景備份時使用者正在畫，只拿四分之一
-            MaxDegreeOfParallelism = Math.Max(1, background ? Environment.ProcessorCount / 4 : Environment.ProcessorCount - 1),
-        };
+        // 背景備份時使用者正在畫，只拿四分之一的核心
+        var options = BackgroundCores.Options(cores: background ? Math.Max(1, Environment.ProcessorCount / 4) : -1);
         try
         {
             // 一次發一份：Parallel.For 會一口氣發好幾份給同一條執行緒，最後變成大家都在等它

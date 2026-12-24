@@ -1,4 +1,5 @@
-﻿using SkiaSharp;
+﻿using MinePainter.Core.Compositing;
+using SkiaSharp;
 
 namespace MinePainter.Core.Effects;
 
@@ -156,7 +157,7 @@ public sealed class EffectContext
     /// <summary>逐列平行處理（每列檢查取消）。</summary>
     public void ForRows(Action<int> body)
     {
-        var options = new ParallelOptions { CancellationToken = Cancellation };
+        var options = BackgroundCores.Options(Cancellation);
         Parallel.For(0, Height, options, y =>
         {
             Cancellation.ThrowIfCancellationRequested();

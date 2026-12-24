@@ -425,7 +425,7 @@ public static partial class PsdFormat
         var channelData = new byte[jobs.Count][];
         try
         {
-            Parallel.For(0, jobs.Count, i =>
+            Parallel.For(0, jobs.Count, BackgroundCores.Options(), i =>
                 channelData[i] = EncodeChannel(jobs[i].Samples, jobs[i].Rect.Width, jobs[i].Rect.Height, psb));
         }
         catch (AggregateException ex) when (ex.InnerException != null)

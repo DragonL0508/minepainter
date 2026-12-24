@@ -1,5 +1,7 @@
 ﻿using static MinePainter.Core.Effects.EffectMath;
 
+using MinePainter.Core.Compositing;
+
 namespace MinePainter.Core.Effects;
 
 /// <summary>邊界處理（極座標反轉等會取樣到範圍外的效果）。</summary>
@@ -269,7 +271,7 @@ public sealed record PixelateEffect : IEffect
         }
         var cellsX = (int)MathF.Ceiling(ctx.Width / cell);
         var cellsY = (int)MathF.Ceiling(ctx.Height / cell);
-        var options = new ParallelOptions { CancellationToken = ctx.Cancellation };
+        var options = BackgroundCores.Options(ctx.Cancellation);
         Parallel.For(0, cellsY, options, cy =>
         {
             var y0 = Math.Min(ctx.Height, (int)MathF.Floor(cy * cell));

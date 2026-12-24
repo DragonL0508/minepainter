@@ -1,3 +1,4 @@
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Layers;
 
 namespace MinePainter.Core.AI;
@@ -78,7 +79,7 @@ internal sealed class SolidBackdrop
 
         // 主體本來就帶多少這個色調（金髮、綠衣服）：從重算範圍外的主體取，沒有更近的才看遠一點。0＝附近沒有主體
         var own = new byte[mask.Length];
-        Parallel.For(0, mask.Length, i =>
+        Parallel.For(0, mask.Length, BackgroundCores.Options(), i =>
         {
             if (zone[i] == 0 && stained[i] == 0 && mask[i] >= 250) own[i] = (byte)(1 + Math.Clamp(Excess(pixels[i], out _), 0f, 1f) * 254f);
         });
@@ -89,7 +90,7 @@ internal sealed class SolidBackdrop
         var reach = 4 * Math.Max(1, (int)MathF.Ceiling(Math.Max(width, height) / 1024f));
         var subject = BackgroundRemover.Shift(Array.ConvertAll(mask, m => m >= 128 ? (byte)255 : (byte)0), width, height, reach);
 
-        Parallel.For(0, mask.Length, i =>
+        Parallel.For(0, mask.Length, BackgroundCores.Options(), i =>
         {
             if (zone[i] == 0) return;
             var p = pixels[i];
@@ -112,7 +113,7 @@ internal sealed class SolidBackdrop
     {
         var found = new byte[pixels.Length];
         var tinted = new byte[pixels.Length];
-        Parallel.For(0, pixels.Length, i =>
+        Parallel.For(0, pixels.Length, BackgroundCores.Options(), i =>
         {
             var share = pixels[i] >> 24 == 0 ? 1f : Share(pixels[i]);
             if (share >= Visible) found[i] = 255;

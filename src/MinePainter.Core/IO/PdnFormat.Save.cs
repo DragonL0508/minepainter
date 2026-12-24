@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using MinePainter.Core.Compositing;
 using MinePainter.Core.Documents;
 using MinePainter.Core.History;
 using MinePainter.Core.Layers;
@@ -463,7 +464,7 @@ public static partial class PdnFormat
         var chunks = new MemoryStream[count];
         try
         {
-            Parallel.For(0, count, i =>
+            Parallel.For(0, count, BackgroundCores.Options(), i =>
             {
                 var offset = i * ChunkSize;
                 var length = Math.Min(ChunkSize, data.Length - offset);
