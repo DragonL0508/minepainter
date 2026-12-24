@@ -117,7 +117,8 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 22. **自動對位（`Tools/AutoAlign*`）寧可說找不到，也不能放錯。** 下面那層還留著原圖（`LayerPixelSource`）就照它的矩陣擺，影像只用來確認；沒有才在看得見的合成上搜（邊緣方向的相關 → 逐層收斂，還在大步移動的不採信），合成上認不出來最後才到原圖上搜。同一張圖有兩份時對最上面那份，它有沒有留原圖都一樣。及格線 `AutoAlignSolver.Needed` 是拿互不相干的圖兩兩量出來的，要動它、動比對的東西都得重量一次。浮動內容只換 `TargetRect`、不記 undo；圖層走 `SessionTransforms.TransformOnce`：一步 undo、原圖留著，還框在舊位置的選取一起收掉。守門：`AutoAlignTests`。
 12. **Skia 物件的生命週期要明確。** `SKImage`／`SKBitmap`／`SKPath` 誰擁有誰釋放寫在註解裡；多份物件共用同一張 `SKImage` 時（`LayerPixelSource.Rebased`），只有一個擁有者，其餘 `Detach()`。合成執行緒可能在物件釋放後才畫到它，尺寸類屬性建構時就快取。離開鎖之後還要讀原始像素的（存檔、匯出）先 `LayerPixelSource.HoldPixels()` 再進鎖抓來源：期間被丟掉的來源延後到沒人用了才釋放。守門：`MppPixelsTests`。
 23. **複製、貼上、落地都不讓介面等像素。** 按下複製只拍 `CopySnapshot`（鎖內只抄引用，群組與效果也不在鎖內合成），畫影像、鋪 DIB、壓 PNG 全在背景；本程式裡貼上直接拿留著的那份（`ClipboardImage.OwnCopy`），不等系統剪貼簿，但別的程式之後放了新東西就一定用別人的。照選取抄像素只有 `Tiles/MaskedCopy` 一條路；整張影像要給好幾個人用走 `Tiles/SharedPixels`（同一塊像素、各拿各的 `SKImage`），不要複製。
-    浮動內容拖曳中圖層像素沒變，只准 `InvalidateComposite`。剛貼上、手勢一放開就先在背景算落地（`FloatingEditor.Landing.cs`），要用之前逐項比對輸入有沒有變，不靠別人記得來通知；落地與取消都只動真的有變的格。背景平行搬像素走 ThreadPool（`TileStamp.BackgroundCores`），`CompositeWorkers` 留給握著鎖的人。守門：`CopySnapshotTests`、`MaskedCopyTests`、`SharedPixelsTests`、`FloatingLandingTests`、`ClipboardImageTests`。
+    放上系統剪貼簿的每一步都接在背景做，不繞回介面執行緒：關程式時訊息迴圈已經停了，排回去的事不會跑。`Program.Main` 等它全部放好才結束（PNG 也要等，少了它透明的地方重開後貼上是白底），等之前先 `SingleInstance.Stop()`，不然這幾秒點開的檔案沒有人會開。超過 0.3 秒還沒放好要講一聲，那時系統剪貼簿上還是上一次的內容。Win32 剪貼簿只從 `Platform/SystemClipboard` 碰，測試一律換成假的。
+    浮動內容拖曳中圖層像素沒變，只准 `InvalidateComposite`。剛貼上、手勢一放開就先在背景算落地（`FloatingEditor.Landing.cs`），要用之前逐項比對輸入有沒有變，不靠別人記得來通知；落地與取消都只動真的有變的格。背景平行搬像素走 ThreadPool（`TileStamp.BackgroundCores`），`CompositeWorkers` 留給握著鎖的人。守門：`CopySnapshotTests`、`MaskedCopyTests`、`SharedPixelsTests`、`FloatingLandingTests`、`ClipboardImageTests`、`SingleInstanceTests`。
 
 ### UI 一致性
 

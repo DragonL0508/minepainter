@@ -101,19 +101,33 @@ public partial class MainWindow
 
     /// <summary>
     /// 按下那一刻的內容已經在快照裡：畫成影像、放上系統剪貼簿都在背景，使用者可以馬上繼續改、馬上貼上，
-    /// 所以呼叫端不必等它，直接說「已複製」；真的放不上去才另外講。接手 <paramref name="snapshot"/>。
+    /// 所以呼叫端不必等它，直接說「已複製」；放得慢、放不上去才另外講。接手 <paramref name="snapshot"/>。
     /// </summary>
-    private async void PutOnClipboard(CopySnapshot snapshot)
+    /// <param name="cut">內容會從圖層挖掉：放不上去的話要告訴使用者怎麼救回來。</param>
+    private async void PutOnClipboard(CopySnapshot snapshot, bool cut = false)
     {
         try
         {
-            await Platform.ClipboardImage.CopyAsync(snapshot);
+            await SayWhenPlacedAsync(Platform.ClipboardImage.CopyAsync(snapshot), Toasts.Show);
         }
         catch (Exception ex)
         {
-            Toasts.Show($"複製失敗：{ex.Message}");
-            LogError("複製", ex);
+            Toasts.Show(cut ? $"剪下失敗：{ex.Message}，可以按復原" : $"複製失敗：{ex.Message}");
+            LogError(cut ? "剪下" : "複製", ex);
         }
+    }
+
+    /// <summary>
+    /// 要從頭算的影像（快速模式、效果還沒算好）得等一兩秒，這段時間系統剪貼簿上還是上一次的內容：
+    /// 不講的話，貼到別的程式會貼出改之前那張，兩張長得差不多，使用者不會發現。
+    /// 三百毫秒內放好的不必多話，切到別的程式按貼上沒有這麼快。
+    /// </summary>
+    /// <param name="placing">見 <see cref="Platform.ClipboardImage.CopyAsync"/>。</param>
+    internal static async Task SayWhenPlacedAsync(Task<bool> placing, Action<string> say)
+    {
+        var slow = await Task.WhenAny(placing, Task.Delay(300)) != placing;
+        if (slow) say("影像還在準備，好了才能貼到別的程式");
+        if (await placing && slow) say("可以貼到別的程式了");
     }
 
     private void OnCopyClicked(object? sender, RoutedEventArgs e)
@@ -140,11 +154,12 @@ public partial class MainWindow
             Toasts.Show("沒有可剪下的內容");
             return;
         }
-        PutOnClipboard(snapshot);
 
         // 剪下 = 複製 + 挖掉。挖不掉的（文字圖層沒有像素、群組不是繪製對象）就只是複製，
         // 不能報「已剪下」—— 內容其實還在。
-        if (session.Document.ActiveLayer is not RasterLayer { IsTextLayer: false })
+        var cut = session.Document.ActiveLayer is RasterLayer { IsTextLayer: false };
+        PutOnClipboard(snapshot, cut);
+        if (!cut)
         {
             Toasts.Show("已複製；這個圖層的內容不能剪下（文字要先平面化、群組要選裡面的圖層）");
             return;

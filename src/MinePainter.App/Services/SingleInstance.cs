@@ -14,15 +14,16 @@ namespace MinePainter.App.Services;
 public static class SingleInstance
 {
     private static Mutex? _mutex;
+    private static readonly CancellationTokenSource Closing = new();
     // 注意：不能用 string.GetHashCode() —— .NET 每個程序的雜湊種子不同，兩邊會算出
     // 不一樣的名字，就永遠偵測不到彼此。要的是跨程序穩定的雜湊。
-    // 開發驗證（MINEPAINTER_DEBUG_OFFSCREEN）另起一組名字：驗證用的程序不該被使用者正在跑的那份接走
-    private static readonly string Suffix = Convert.ToHexString(
+    // 開發驗證（MINEPAINTER_DEBUG_OFFSCREEN）另起一組名字：驗證用的程序不該被使用者正在跑的那份接走，測試也會換掉
+    internal static string Suffix { get; set; } = Convert.ToHexString(
         System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Environment.UserName +
                 (Environment.GetEnvironmentVariable("MINEPAINTER_DEBUG_OFFSCREEN") is { Length: > 0 } ? "|debug" : ""))))[..8];
     private static string MutexName => "Local\\MinePainter.Instance." + Suffix;
-    private static string PipeName => $"MinePainter.Open.{Suffix}";
+    internal static string PipeName => $"MinePainter.Open.{Suffix}";
 
     /// <summary>
     /// 在 Program.Main 開啟動畫面之前呼叫。回傳 true＝已經有一個 MinePainter 在跑，
@@ -78,15 +79,25 @@ public static class SingleInstance
         thread.Start();
     }
 
+    /// <summary>
+    /// 主視窗關掉之後呼叫：行程還要留幾秒等剪貼簿放好，這時點開的檔案要自己開新視窗。
+    /// 交給這份的話沒有人會處理，使用者看到的是「點了沒反應」。
+    /// </summary>
+    public static void Stop()
+    {
+        _mutex?.Dispose();
+        Closing.Cancel(); // 管線也讓出來，接手的那份才收得到之後點開的檔案
+    }
+
     private static void ServerLoop(Action<string[]> onFilesRequested)
     {
-        while (true)
+        while (!Closing.IsCancellationRequested)
         {
             try
             {
-                using var pipe = new NamedPipeServerStream(
-                    PipeName, PipeDirection.In, maxNumberOfServerInstances: 1);
-                pipe.WaitForConnection();
+                using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, maxNumberOfServerInstances: 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous); // 非同步的才保證等到一半取消得了
+                pipe.WaitForConnectionAsync(Closing.Token).GetAwaiter().GetResult();
 
                 using var reader = new StreamReader(pipe, Encoding.UTF8);
                 var text = reader.ReadToEnd();
