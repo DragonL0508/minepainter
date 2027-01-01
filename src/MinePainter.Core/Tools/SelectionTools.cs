@@ -111,7 +111,11 @@ public sealed class MoveSelectionTool : ITool
     }
 }
 
-/// <summary>矩形選取：拖曳出矩形，Shift 加選 / Alt（或 Ctrl）減選 / 兩個一起按＝交集。</summary>
+/// <summary>
+/// 矩形選取：拖曳出矩形，Shift 加選 / Alt（或 Ctrl）減選 / 兩個一起按＝交集；拖曳中按著 Shift＝正方形。
+/// 合併方式看按下那一刻，正方形看當下：按下就清掉的舊選取不會因為途中按 Shift 又跑回來，
+/// 要加選一塊不是正方形的，開始拖之後放開 Shift 就好。橢圓、套索同一套。
+/// </summary>
 public sealed class RectangleSelectTool : ITool
 {
     public string Name => "矩形選取";
@@ -119,6 +123,7 @@ public sealed class RectangleSelectTool : ITool
     private SKPoint _anchor;
     private bool _dragging;
     private SelectionMask? _original;
+    private SelectionCombineMode _combine;
 
     public void OnPointerDown(ToolPointerEvent e, EditorSession session)
     {
@@ -131,16 +136,14 @@ public sealed class RectangleSelectTool : ITool
         // 沒按修飾鍵 = Replace 模式：按下瞬間就清掉畫面上的舊選取（螞蟻線與把手一起；
         // undo 由放開時的 entry 還原）
         _original = session.Selection;
-        if (SelectionCommands.ModeFrom(e.Modifiers) == SelectionCombineMode.Replace)
-            session.ApplySelection(null);
+        _combine = SelectionCommands.ModeFrom(e.Modifiers);
+        if (_combine == SelectionCombineMode.Replace) session.ApplySelection(null);
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session)
     {
         if (!_dragging) return;
-        var r = SKRect.Create(
-            Math.Min(_anchor.X, e.DocPosition.X), Math.Min(_anchor.Y, e.DocPosition.Y),
-            Math.Abs(e.DocPosition.X - _anchor.X), Math.Abs(e.DocPosition.Y - _anchor.Y));
+        var r = DragRect(_anchor, e.DocPosition, e.Modifiers);
         session.Preview = new OverlayPreview(
         [
             new SKPoint(r.Left, r.Top), new SKPoint(r.Right, r.Top),
@@ -157,9 +160,7 @@ public sealed class RectangleSelectTool : ITool
         var original = _original;
         _original = null;
 
-        var r = SKRect.Create(
-            Math.Min(_anchor.X, e.DocPosition.X), Math.Min(_anchor.Y, e.DocPosition.Y),
-            Math.Abs(e.DocPosition.X - _anchor.X), Math.Abs(e.DocPosition.Y - _anchor.Y));
+        var r = DragRect(_anchor, e.DocPosition, e.Modifiers);
         if (r.Width < 1 || r.Height < 1)
         {
             // 點一下 = 取消選取（paint.net 慣例）
@@ -169,10 +170,24 @@ public sealed class RectangleSelectTool : ITool
 
         using var path = new SKPath();
         path.AddRect(SelectionMask.SnapToPixels(r)); // 選取以整像素為單位，邊界才不會糊掉
-        Apply(session, path, e.Modifiers, original, "矩形選取");
+        Apply(session, path, _combine, original, "矩形選取");
     }
 
-    internal static void Apply(EditorSession session, SKPath path, ToolModifiers mods,
+    /// <summary>拖曳出來的矩形（橢圓選取是它的外接矩形）；按住 Shift 時邊長取較長的一軸＝正方形／正圓。</summary>
+    internal static SKRect DragRect(SKPoint anchor, SKPoint p, ToolModifiers modifiers)
+    {
+        if (modifiers.HasFlag(ToolModifiers.Shift))
+        {
+            // 先對齊整數像素再約束：反過來的話兩軸各自進位，長寬會差 1px
+            anchor = new SKPoint(MathF.Round(anchor.X), MathF.Round(anchor.Y));
+            p = ShapeTool.Constrain(anchor, new SKPoint(MathF.Round(p.X), MathF.Round(p.Y)), true, ShapeKind.Rectangle);
+        }
+        return SKRect.Create(
+            Math.Min(anchor.X, p.X), Math.Min(anchor.Y, p.Y),
+            Math.Abs(p.X - anchor.X), Math.Abs(p.Y - anchor.Y));
+    }
+
+    internal static void Apply(EditorSession session, SKPath path, SelectionCombineMode combine,
         SelectionMask? original, string label)
     {
         var shape = SelectionMask.FromPath(path, session.Document.Bounds);
@@ -203,7 +218,7 @@ public sealed class RectangleSelectTool : ITool
         // Replace 模式在 down 時已把 session.Selection 清掉，combine 以 original 為基準
         void Finish(SelectionMask incoming, string name)
         {
-            var combined = SelectionMask.Combine(original, incoming, SelectionCommands.ModeFrom(mods));
+            var combined = SelectionMask.Combine(original, incoming, combine);
             SelectionCommands.SetSelection(session, original, combined is { IsEmpty: true } ? null : combined, name);
         }
     }
@@ -212,7 +227,7 @@ public sealed class RectangleSelectTool : ITool
 /// <summary>
 /// 橢圓（圓形）選取：拖出外接矩形。Alt（或 Ctrl）減選 / 再加 Shift＝交集（與矩形選取同一套），
 /// **Shift 拖出正圓**（與形狀工具同一個約束，見 <see cref="ShapeTool.Constrain"/>）——
-/// Shift 在選取工具裡本來就是「加選」，兩件事會同時發生：加一個正圓進選取範圍。
+/// 按下時就按著 Shift 的話同時也是「加選」：加一個正圓進選取範圍。
 /// </summary>
 public sealed class EllipseSelectTool : ITool
 {
@@ -224,6 +239,7 @@ public sealed class EllipseSelectTool : ITool
     private SKPoint _anchor;
     private bool _dragging;
     private SelectionMask? _original;
+    private SelectionCombineMode _combine;
 
     public void OnPointerDown(ToolPointerEvent e, EditorSession session)
     {
@@ -235,14 +251,14 @@ public sealed class EllipseSelectTool : ITool
 
         // 沒按修飾鍵 = Replace 模式：按下瞬間就清掉畫面上的舊選取（與矩形選取一致）
         _original = session.Selection;
-        if (SelectionCommands.ModeFrom(e.Modifiers) == SelectionCombineMode.Replace)
-            session.ApplySelection(null);
+        _combine = SelectionCommands.ModeFrom(e.Modifiers);
+        if (_combine == SelectionCombineMode.Replace) session.ApplySelection(null);
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session)
     {
         if (!_dragging) return;
-        session.Preview = new OverlayPreview(OutlinePoints(Rect(e.DocPosition, e.Modifiers)), Closed: true);
+        session.Preview = new OverlayPreview(OutlinePoints(RectangleSelectTool.DragRect(_anchor, e.DocPosition, e.Modifiers)), Closed: true);
     }
 
     public void OnPointerUp(ToolPointerEvent e, EditorSession session)
@@ -254,7 +270,7 @@ public sealed class EllipseSelectTool : ITool
         var original = _original;
         _original = null;
 
-        var r = Rect(e.DocPosition, e.Modifiers);
+        var r = RectangleSelectTool.DragRect(_anchor, e.DocPosition, e.Modifiers);
         if (r.Width < 1 || r.Height < 1)
         {
             // 點一下 = 取消選取（與矩形選取一致）
@@ -264,16 +280,7 @@ public sealed class EllipseSelectTool : ITool
 
         using var path = new SKPath();
         path.AddOval(SelectionMask.SnapToPixels(r)); // 選取以整像素為單位，邊界才不會糊掉
-        RectangleSelectTool.Apply(session, path, e.Modifiers, original, "橢圓選取");
-    }
-
-    /// <summary>拖曳出來的外接矩形；按住 Shift 時邊長取較長的一軸 ＝ 正圓。</summary>
-    private SKRect Rect(SKPoint p, ToolModifiers modifiers)
-    {
-        var end = ShapeTool.Constrain(_anchor, p, modifiers.HasFlag(ToolModifiers.Shift), ShapeKind.Ellipse);
-        return SKRect.Create(
-            Math.Min(_anchor.X, end.X), Math.Min(_anchor.Y, end.Y),
-            Math.Abs(end.X - _anchor.X), Math.Abs(end.Y - _anchor.Y));
+        RectangleSelectTool.Apply(session, path, _combine, original, "橢圓選取");
     }
 
     /// <summary>橢圓的取樣折線（覆疊預覽畫的是折線，沒有曲線）。</summary>
@@ -301,6 +308,7 @@ public sealed class LassoSelectTool : ITool
     private readonly List<SKPoint> _points = new();
     private bool _dragging;
     private SelectionMask? _original;
+    private SelectionCombineMode _combine;
 
     public void OnPointerDown(ToolPointerEvent e, EditorSession session)
     {
@@ -312,8 +320,8 @@ public sealed class LassoSelectTool : ITool
 
         // Replace 模式：按下瞬間清掉畫面上的舊選取（螞蟻線與把手一起）
         _original = session.Selection;
-        if (SelectionCommands.ModeFrom(e.Modifiers) == SelectionCombineMode.Replace)
-            session.ApplySelection(null);
+        _combine = SelectionCommands.ModeFrom(e.Modifiers);
+        if (_combine == SelectionCombineMode.Replace) session.ApplySelection(null);
     }
 
     public void OnPointerMove(ToolPointerEvent e, EditorSession session) => OnPointerMoves([e], session);
@@ -352,7 +360,7 @@ public sealed class LassoSelectTool : ITool
         path.MoveTo(_points[0]);
         for (var i = 1; i < _points.Count; i++) path.LineTo(_points[i]);
         path.Close();
-        RectangleSelectTool.Apply(session, path, e.Modifiers, original, "套索選取");
+        RectangleSelectTool.Apply(session, path, _combine, original, "套索選取");
     }
 }
 

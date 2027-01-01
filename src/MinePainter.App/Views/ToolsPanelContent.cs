@@ -27,8 +27,8 @@ public sealed class ToolsPanelContent : UserControl
     private static readonly ToolVariant[][] Tools =
     [
         [
-            new("rectselect", MaterialIconKind.Select, "矩形選取 (S)：Shift 加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
-            new("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖出外接矩形；Shift 加選、Alt（或 Ctrl）減選"),
+            new("rectselect", MaterialIconKind.Select, "矩形選取 (S)：拖曳中按住 Shift＝正方形；按著 Shift 開始拖是加選、Alt（或 Ctrl）減選、兩個一起按＝交集"),
+            new("ellipseselect", MaterialIconKind.SelectionEllipse, "橢圓選取 (C)：拖曳中按住 Shift＝正圓；按著 Shift 開始拖是加選、Alt（或 Ctrl）減選"),
         ],
         [new("move", MaterialIconKind.CursorMove, "移動 (M)")],
 

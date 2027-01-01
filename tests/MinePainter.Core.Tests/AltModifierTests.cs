@@ -43,6 +43,38 @@ public class AltModifierTests
         Assert.Equal(0, session.Selection.CoverageAt(50, 50));
     }
 
+    [Theory]
+    [InlineData(40.4f, 30.6f, 90.7f, 50.2f)]
+    [InlineData(140.6f, 30.4f, 120.1f, 90.9f)] // 往左下拖
+    public void Shift_拖矩形選取是正方形(float x0, float y0, float x1, float y1)
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(200, 200, SKColors.White));
+        Drag(session.RectSelect, session, new SKPoint(x0, y0), new SKPoint(x1, y1), ToolModifiers.Shift);
+
+        var bounds = session.Selection!.Bounds;
+        Assert.Equal(bounds.Width, bounds.Height);
+        Assert.True(bounds.Width > 49, $"邊長要取較長的一軸，實得 {bounds.Width}");
+    }
+
+    [Fact]
+    public void 合併方式看按下那一刻_途中按放Shift只影響正方形()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(200, 200, SKColors.White));
+        var tool = session.RectSelect;
+        Drag(tool, session, new SKPoint(0, 0), new SKPoint(20, 20), ToolModifiers.None);
+
+        // 按下後才按 Shift：舊選取在按下時就清掉了，不能又跑回來
+        tool.OnPointerDown(new ToolPointerEvent(new SKPoint(100, 100), 1f), session);
+        tool.OnPointerUp(new ToolPointerEvent(new SKPoint(150, 120), 1f, ToolModifiers.Shift), session);
+        Assert.Equal(new SKRectI(100, 100, 150, 150), session.Selection!.Bounds);
+
+        // 按著 Shift 開始拖、途中放開：加選一塊自由比例的
+        tool.OnPointerDown(new ToolPointerEvent(new SKPoint(0, 0), 1f, ToolModifiers.Shift), session);
+        tool.OnPointerUp(new ToolPointerEvent(new SKPoint(40, 10), 1f), session);
+        Assert.Equal(new SKRectI(0, 0, 150, 150), session.Selection!.Bounds);
+        Assert.Equal(0, session.Selection.CoverageAt(20, 20));
+    }
+
     private static void Drag(ITool tool, EditorSession session, SKPoint from, SKPoint to, ToolModifiers mods)
     {
         tool.OnPointerDown(new ToolPointerEvent(from, 1f, mods), session);
