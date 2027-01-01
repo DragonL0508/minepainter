@@ -102,7 +102,6 @@ public class LayerContentLiftTests
     public void LayerContentFrame_ShownOnlyInMoveTool_AndYieldsToSelection()
     {
         using var session = SessionWithOversizedContent(out _);
-        session.Selection = null; // 貼上落地後選取還在（會蓋過內容框），先取消 —— 與真實流程一致
 
         session.ActiveTool = session.Move;
         Assert.Equal(SKRect.Create(0, 0, 600, 600), session.SelectionHandles); // 內容框（含畫布外）

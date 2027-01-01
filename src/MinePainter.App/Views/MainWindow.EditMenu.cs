@@ -58,12 +58,14 @@ public partial class MainWindow
     /// Pinta 每一個 handler 開頭都做這件事，漏掉是這類功能最常見的 bug 來源。
     /// （undo/redo/歷史跳轉走 EditorSession.Undo/Redo/JumpTo，它們內部會做同一件事。）
     /// </summary>
-    private EditorSession? CommitPending()
+    /// <param name="keepPastedSelection">指令是對選取範圍動手的：剛貼上的那塊落地後留著框（不然會變成動到整層）。</param>
+    private EditorSession? CommitPending(bool keepPastedSelection = false)
     {
         Canvas.FinishGestures();
         if (ProgressDialog.IsRunning) return null; // 背景作業還在改這份文件
         var session = Canvas.Session;
         if (session == null) return null;
+        if (keepPastedSelection) session.CommitFloating(keepPastedSelection: true);
         session.CommitPendingEdits();
         return session;
     }
@@ -88,9 +90,9 @@ public partial class MainWindow
         }
     }
 
-    private void RunCommand(Action<EditorSession> command)
+    private void RunCommand(Action<EditorSession> command, bool keepPastedSelection = false)
     {
-        var session = CommitPending();
+        var session = CommitPending(keepPastedSelection);
         if (session == null) return;
         command(session);
         _layersContent.Refresh();
@@ -132,7 +134,7 @@ public partial class MainWindow
 
     private void OnCopyClicked(object? sender, RoutedEventArgs e)
     {
-        var session = CommitPending();
+        var session = CommitPending(keepPastedSelection: true);
         if (session == null) return;
 
         if (CopySnapshot.OfActiveLayer(session) is not { } snapshot)
@@ -146,7 +148,7 @@ public partial class MainWindow
 
     private void OnCutClicked(object? sender, RoutedEventArgs e)
     {
-        var session = CommitPending();
+        var session = CommitPending(keepPastedSelection: true);
         if (session == null) return;
 
         if (CopySnapshot.OfActiveLayer(session) is not { } snapshot)
@@ -309,11 +311,11 @@ public partial class MainWindow
         RunCommand(EditCommands.SelectAll);
 
     private void OnInvertSelectionClicked(object? sender, RoutedEventArgs e) =>
-        RunCommand(EditCommands.InvertSelection);
+        RunCommand(EditCommands.InvertSelection, keepPastedSelection: true);
 
     private void OnEraseSelectionClicked(object? sender, RoutedEventArgs e) =>
-        RunCommand(EditCommands.EraseSelection);
+        EraseSelectionWithToast();
 
     private void OnFillSelectionClicked(object? sender, RoutedEventArgs e) =>
-        RunCommand(EditCommands.FillSelection);
+        RunCommand(EditCommands.FillSelection, keepPastedSelection: true);
 }

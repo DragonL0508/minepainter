@@ -32,7 +32,7 @@ public partial class MainWindow
     // ---- 影像 ----
 
     private async void OnCropToSelectionClicked(object? sender, RoutedEventArgs e) =>
-        await ReshapeDocumentAsync("裁切至選取範圍", DocumentCommands.CropToSelection);
+        await ReshapeDocumentAsync("裁切至選取範圍", DocumentCommands.CropToSelection, keepPastedSelection: true);
 
     private void OnFlipHorizontalClicked(object? sender, RoutedEventArgs e) =>
         RunGeometry(GeometryOp.FlipHorizontal, "水平翻轉");
@@ -55,9 +55,9 @@ public partial class MainWindow
     }
 
     /// <summary>每一層都要動到的影像指令：圖層一多就不止一眨眼，放背景跑（介面不等、久了有進度），跑完重新置中。</summary>
-    private async Task<bool> ReshapeDocumentAsync(string title, Action<EditorSession> change)
+    private async Task<bool> ReshapeDocumentAsync(string title, Action<EditorSession> change, bool keepPastedSelection = false)
     {
-        var session = CommitPending();
+        var session = CommitPending(keepPastedSelection);
         if (session == null || !await RunWithProgressAsync(title, _ => change(session))) return false;
         AfterDocumentResized(session);
         _layersContent.Refresh();

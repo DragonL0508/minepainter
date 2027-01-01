@@ -54,7 +54,7 @@ public partial class MainWindow
             ["edit.paste"] = () => OnPasteClicked(null, new RoutedEventArgs()),
             ["edit.selectAll"] = () => RunCommand(EditCommands.SelectAll),
             ["edit.deselect"] = () => OnDeselectClicked(null, new RoutedEventArgs()),
-            ["edit.invertSelection"] = () => RunCommand(EditCommands.InvertSelection),
+            ["edit.invertSelection"] = () => RunCommand(EditCommands.InvertSelection, keepPastedSelection: true),
             ["edit.erase"] = EraseSelectionWithToast,
             ["edit.fill"] = () => OnFillSelectionClicked(null, new RoutedEventArgs()),
 
@@ -108,6 +108,16 @@ public partial class MainWindow
 
     private void EraseSelectionWithToast()
     {
+        // 剛貼上還沒落地：刪的就是它。先落地再清的話，底下原本的東西會一起被挖掉
+        if (Canvas.Session is { Floating: { IsPasted: true, IsCopy: false } } pasting && !ProgressDialog.IsRunning)
+        {
+            Canvas.FinishGestures();
+            pasting.CancelFloating();
+            _layersContent.Refresh();
+            RefreshUiState();
+            Toasts.Show("已刪除貼上的內容");
+            return;
+        }
         var hadSelection = Canvas.Session?.Selection is { IsEmpty: false };
         RunCommand(EditCommands.EraseSelection);
         // 沒有選取時會清空整層（paint.net 的行為），講清楚免得嚇到人

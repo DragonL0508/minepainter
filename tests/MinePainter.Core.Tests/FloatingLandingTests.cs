@@ -131,7 +131,7 @@ public class FloatingLandingTests
                 lock (session.Document.SyncRoot) session.Document.SetSize(300, 200);
                 break;
         }
-        session.CommitFloating();
+        session.CommitFloating(keepPastedSelection: true); // 選取也要比
         Assert.Null(session.Floating);
         return session;
     }

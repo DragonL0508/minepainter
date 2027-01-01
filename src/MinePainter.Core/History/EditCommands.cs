@@ -64,7 +64,7 @@ public static class EditCommands
             return;
         }
 
-        session.CommitFloating();
+        session.CommitFloating(keepPastedSelection: true); // 剛貼上就填色，填的是那一塊，不是整層
 
         var selection = session.Selection is { IsEmpty: false } active ? active : null;
         // 用有格子的範圍而不是選取的 Bounds：後者只框 ≥128，反鋸齒邊最外圈會畫不到、也不進 undo

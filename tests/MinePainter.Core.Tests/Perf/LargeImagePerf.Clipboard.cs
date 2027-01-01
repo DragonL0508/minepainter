@@ -60,7 +60,7 @@ public sealed partial class LargeImagePerf
         var pasted = SKImage.FromBitmap(Photo); // PasteImage 接手擁有權
         Measure(s, "PasteImage（與畫布同大的影像）", () => Must(s.PasteImage(pasted, SKPointI.Empty), "貼不上去"), Wait.Canvas);
         Drag(s, "拖曳貼上的浮動內容", s.Move, P(4000, 2250), P(5000, 2750), 100);
-        Measure(s, "CommitFloating（貼上落地）", s.CommitFloating, Wait.Canvas);
+        Measure(s, "CommitFloating（貼上落地）", () => s.CommitFloating(), Wait.Canvas);
         UndoRedo(s, "貼上", restore: true);
 
         Must(s.PasteImage(SKImage.FromBitmap(Photo), SKPointI.Empty), "貼不上去");
@@ -76,7 +76,7 @@ public sealed partial class LargeImagePerf
 
         Drag(s, "移動工具提起 6000×3000 矩形選取", s.Move, P(4000, 2250), P(4800, 2650), 100,
             Wait.Canvas, down: "按下（提起）");
-        Measure(s, "CommitFloating（提起的內容落地）", s.CommitFloating, Wait.Canvas);
+        Measure(s, "CommitFloating（提起的內容落地）", () => s.CommitFloating(), Wait.Canvas);
         UndoRedo(s, "移動選取內容", restore: true);
     }
 
@@ -219,7 +219,7 @@ public sealed partial class LargeImagePerf
                 Must(s.Floating!.IsScaled == (what == "縮放過"), "沒有拖到該拖的東西");
             }
             if (_record) Thread.Sleep(think);
-            Measure(s, $"CommitFloating（{what}，{enter}）", s.CommitFloating, Wait.Canvas);
+            Measure(s, $"CommitFloating（{what}，{enter}）", () => s.CommitFloating(), Wait.Canvas);
             s.Undo();
             WaitForCanvas(s);
         }

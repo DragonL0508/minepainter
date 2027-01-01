@@ -113,15 +113,78 @@ public class ClipboardOpsTests
         var layer = (RasterLayer)session.Document.ActiveLayer!;
 
         session.PasteImage(MakeImage(600, 600, new SKColor(0, 200, 0)), new SKPointI(0, 0));
-        session.CommitFloating();
+        session.CommitFloating(keepPastedSelection: true);
 
         Assert.Equal(new SKColor(0, 200, 0), Px(layer, 500, 500));
         Assert.Equal(session.Document.Bounds, session.Selection!.Bounds); // 選取仍是整個畫布，沒被拉錯比例
         Assert.Equal(255, session.Selection.CoverageAt(511, 511));
 
-        // undo 還原的選取也要是裁切過的版本，超出畫布的遮罩不得漏進 committed 狀態
         session.History.Undo();
-        Assert.Equal(session.Document.Bounds, session.Selection!.Bounds);
+        Assert.Null(session.Selection); // 貼上之前沒有選取，復原後也不該多一圈
+    }
+
+    [Fact]
+    public void 貼上落地後不留選取框_換工具換圖層都一樣_復原與取消還回原本的選取()
+    {
+        using var session = NewSession();
+        var doc = session.Document;
+        var other = new RasterLayer { Name = "另一層" };
+        lock (doc.SyncRoot) doc.Root.Add(other);
+        var first = doc.ActiveLayer!;
+        void Paste()
+        {
+            session.PasteImage(MakeImage(50, 50, new SKColor(0, 200, 0)), new SKPointI(10, 20));
+            session.ActiveTool = session.Move;
+        }
+
+        Paste();
+        session.ActiveTool = session.Brush;
+        Assert.Null(session.Floating);
+        Assert.True(session.Selection == null, "換去畫筆後還被貼上的框限制住，框外畫不出東西");
+        session.Undo();
+
+        Paste();
+        session.SetActiveLayer(other);
+        Assert.True(session.Selection == null, "換圖層後還留著框，一拖就會挖走另一層的像素");
+        session.SetActiveLayer(first);
+        session.Undo();
+
+        using var path = new SKPath();
+        path.AddRect(SKRect.Create(200, 200, 30, 30));
+        var before = SelectionMask.FromPath(path, doc.Bounds);
+        session.Selection = before;
+        Paste();
+        session.CancelFloating();
+        Assert.Same(before, session.Selection);
+        Paste();
+        session.Undo();
+        Assert.Same(before, session.Selection);
+        session.Redo();
+        Assert.Null(session.Selection);
+    }
+
+    [Fact]
+    public void 剛貼上就填滿_只填貼上的那塊()
+    {
+        using var session = NewSession();
+        var layer = (RasterLayer)session.Document.ActiveLayer!;
+        session.Foreground = SKColors.Red;
+
+        session.PasteImage(MakeImage(50, 50, new SKColor(0, 200, 0)), new SKPointI(10, 20));
+        EditCommands.FillSelection(session);
+
+        Assert.Equal(SKColors.Red, Px(layer, 30, 40));
+        Assert.Equal(SKColors.White, Px(layer, 200, 200));
+    }
+
+    [Fact]
+    public void 貼上全透明的圖_不留空的復原步驟()
+    {
+        using var session = NewSession();
+        var undoBefore = session.History.UndoStack.Count;
+        session.PasteImage(MakeImage(50, 50, SKColors.Transparent), new SKPointI(10, 20));
+        session.CommitFloating();
+        Assert.Equal(undoBefore, session.History.UndoStack.Count);
     }
 
     [Fact]

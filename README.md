@@ -130,7 +130,8 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 22. **自動對位（`Tools/AutoAlign*`）寧可說找不到，也不能放錯。** 下面那層還留著原圖（`LayerPixelSource`）就照它的矩陣擺，影像只用來確認；沒有才在看得見的合成上搜（邊緣方向的相關 → 逐層收斂，還在大步移動的不採信），合成上認不出來最後才到原圖上搜。同一張圖有兩份時對最上面那份，它有沒有留原圖都一樣。及格線 `AutoAlignSolver.Needed` 是拿互不相干的圖兩兩量出來的，要動它、動比對的東西都得重量一次。浮動內容只換 `TargetRect`、不記 undo；圖層走 `SessionTransforms.TransformOnce`：一步 undo、原圖留著，還框在舊位置的選取一起收掉。守門：`AutoAlignTests`。
 23. **複製、貼上、落地都不讓介面等像素。** 按下複製只拍 `CopySnapshot`（鎖內只抄引用，群組與效果也不在鎖內合成），畫影像、鋪 DIB、壓 PNG 全在背景；本程式裡貼上直接拿留著的那份（`ClipboardImage.OwnCopy`），不等系統剪貼簿，但別的程式之後放了新東西就一定用別人的。照選取抄像素只有 `Tiles/MaskedCopy` 一條路；整張影像要給好幾個人用走 `Tiles/SharedPixels`（同一塊像素、各拿各的 `SKImage`），不要複製。
     放上系統剪貼簿的每一步都接在背景做，不繞回介面執行緒：關程式時訊息迴圈已經停了，排回去的事不會跑。`Program.Main` 等它全部放好才結束（PNG 也要等，少了它透明的地方重開後貼上是白底），等之前先 `SingleInstance.Stop()`，不然這幾秒點開的檔案沒有人會開。超過 0.3 秒還沒放好要講一聲，那時系統剪貼簿上還是上一次的內容。Win32 剪貼簿只從 `Platform/SystemClipboard` 碰，測試一律換成假的。
-    浮動內容拖曳中圖層像素沒變，只准 `InvalidateComposite`。剛貼上、手勢一放開就先在背景算落地（`FloatingEditor.Landing.cs`），要用之前逐項比對輸入有沒有變，不靠別人記得來通知；落地與取消都只動真的有變的格。守門：`CopySnapshotTests`、`MaskedCopyTests`、`SharedPixelsTests`、`FloatingLandingTests`、`ClipboardImageTests`、`SingleInstanceTests`。
+    浮動內容拖曳中圖層像素沒變，只准 `InvalidateComposite`。剛貼上、手勢一放開就先在背景算落地（`FloatingEditor.Landing.cs`），要用之前逐項比對輸入有沒有變，不靠別人記得來通知；落地與取消都只動真的有變的格。
+    **貼上的內容落地後不留選取框**（paint.net 會留，刻意不照做）：留著的話，接著畫圖、套效果、換圖層拖曳都被它框住，要先點一下空白處才正常。取消與復原把貼上之前的選取還回去。對選取範圍動手的指令（複製、剪下、填滿、反轉、裁切）用 `CommitFloating(keepPastedSelection: true)` 留著框，不然會變成動到整層；還浮動著就按 Delete 是丟掉貼上的那塊。守門：`ClipboardOpsTests`、`CopySnapshotTests`、`MaskedCopyTests`、`SharedPixelsTests`、`FloatingLandingTests`、`ClipboardImageTests`、`SingleInstanceTests`。
 
 ### UI 一致性
 

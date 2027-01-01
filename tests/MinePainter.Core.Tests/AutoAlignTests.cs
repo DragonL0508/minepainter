@@ -404,7 +404,7 @@ public class AutoAlignTests
 
     /// <summary>
     /// 圖層版最常見的順序：貼上、自己縮小試著對、落地，對不準才用選單。要從圖層留著的原圖重新取樣；
-    /// 落地時留下的選取框要在同一步收掉，不然接著一動就只提起落在舊框裡的那一塊，主體被撕成兩半。
+    /// 圖層上還有選取框的話（貼上後按過複製）要在同一步收掉，不然接著一動就只提起落在舊框裡的那一塊，主體被撕成兩半。
     /// </summary>
     [Fact]
     public void LayerShrunkByHand_IsAlignedFromItsOriginal_AndStaysInOnePiece()
@@ -416,12 +416,12 @@ public class AutoAlignTests
         Paste(session, cut);
         var photo = new SKPointI(10, 10); // 貼在這裡
         session.Floating!.TargetRect = SKRect.Create(300, 200, W * 0.3f, H * 0.3f);
-        session.CommitFloating();
+        session.CommitFloating(keepPastedSelection: true);
         lock (session.Document.SyncRoot) layer.Offset = new SKPointI(-60, 35);
         var start = PlaceOf(layer, photo);
         var pixels = Pixels(layer, All);
         var selection = session.Selection;
-        Assert.True(selection != null, "前提不成立：貼上的內容落地之後選取框該留著");
+        Assert.True(selection != null, "前提不成立：選取框該留著");
         var steps = session.History.UndoStack.Count;
 
         Assert.True(Align(session), "下面明明有這張圖");

@@ -484,7 +484,7 @@ public sealed partial class EditorSession : IDisposable
     public void EndFloatingGesture() => _floatingEditor.EndGesture();
 
     /// <summary>落地浮動內容與選取，記錄單一步 Undo。</summary>
-    public void CommitFloating() => _floatingEditor.CommitFloating();
+    public void CommitFloating(bool keepPastedSelection = false) => _floatingEditor.CommitFloating(keepPastedSelection);
 
     /// <summary>還原提起前的內容，或取消尚未落地的貼上。</summary>
     public void CancelFloating() => _floatingEditor.CancelFloating();

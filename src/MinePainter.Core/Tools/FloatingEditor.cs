@@ -187,8 +187,11 @@ internal sealed partial class FloatingEditor(EditorSession session, SessionOverl
     /// <summary>
     /// 把浮動內容烙回圖層，並記一步 undo。選取框一併落在新位置
     /// （Pinta 的 MoveSelectedTool 也是對選取套用同一個變換）。
+    /// 貼上的例外：落地就不留選取框。留著的話，接著畫圖、套效果、換圖層拖曳都被那個框限制住，
+    /// 非得先點一下空白處才正常（2027-01-01 使用者回報「卡在一個很奇怪的狀態」；paint.net 會留，刻意不照做）。
     /// </summary>
-    public void CommitFloating()
+    /// <param name="keepPastedSelection">緊接著要對「剛貼的那塊」動手的指令（複製、填滿、裁切……）才留著框。</param>
+    public void CommitFloating(bool keepPastedSelection = false)
     {
         var floating = Floating;
         if (floating == null) return;
@@ -207,6 +210,9 @@ internal sealed partial class FloatingEditor(EditorSession session, SessionOverl
             Discard(floating);
             return;
         }
+
+        var beforePaste = _selectionBeforePaste;
+        _selectionBeforePaste = null;
 
         // 先算好再讓浮動內容消失：算的時候畫面還是由它代表，也就不必握著鎖算
         var (stamp, restoredSelection, newSelection) = TakeLanding(layer, floating);
@@ -282,26 +288,30 @@ internal sealed partial class FloatingEditor(EditorSession session, SessionOverl
         }
         else
         {
-            ApplySelection(newSelection);
+            var pasted = floating.IsPasted && !floating.IsCopy;
+            var oldSelection = pasted ? beforePaste : restoredSelection;
+            var landedSelection = pasted && !keepPastedSelection ? null : newSelection;
+            ApplySelection(landedSelection);
 
             var selectionEntry = new ActionHistoryEntry("選取範圍", SKRectI.Empty,
-                undo: _ => ApplySelection(restoredSelection),
-                redo: _ => ApplySelection(newSelection),
-                memoryCost: SelectionCommands.HeldMask(restoredSelection, newSelection));
+                undo: _ => ApplySelection(oldSelection),
+                redo: _ => ApplySelection(landedSelection),
+                memoryCost: SelectionCommands.HeldMask(oldSelection, landedSelection));
 
             IHistoryEntry entry = pixelEntry != null
                 ? new CompositeHistoryEntry(label, pixelEntry, selectionEntry)
                 : selectionEntry;
             entry = WithPasteLayer(layer, entry, label);
-            History.Push(entry);
+            // 貼了一張全透明的圖：什麼都沒變，不留空步驟
+            if (!ReferenceEquals(entry, selectionEntry) || !ReferenceEquals(oldSelection, landedSelection)) History.Push(entry);
 
             // 縮放過才留續接點（純平移的像素本來就無損）；要在 Push 之後（Push 會清掉舊的）。
             // 有一部分落在畫布外就不留：選取被裁小了，再提起時整張原圖會被壓扁塞進剩下那一塊
-            if (floating.IsScaled && Document.Bounds.Contains(SKRectI.Round(SelectionTarget(floating))) &&
+            if (landedSelection != null && floating.IsScaled && Document.Bounds.Contains(SKRectI.Round(SelectionTarget(floating))) &&
                 (long)floating.PixelSize.Width * floating.PixelSize.Height <= MaxResumePixels)
             {
                 _floatingResume?.Pixels.Dispose();
-                _floatingResume = new FloatingResume(layer.Id, entry, newSelection, floating.DetachBitmap());
+                _floatingResume = new FloatingResume(layer.Id, entry, landedSelection, floating.DetachBitmap());
             }
         }
 
@@ -348,11 +358,15 @@ internal sealed partial class FloatingEditor(EditorSession session, SessionOverl
         }
 
         if (layer != null && floating.IsPasted) DropPasteLayer(layer); // 貼到文字圖層時臨時插入的圖層一起收掉
-        // 貼上：原圖層根本沒被動過，只要清掉貼上時建立的選取框。
+        // 貼上：原圖層根本沒被動過，只要把選取換回貼上之前的。
         // 整層內容：提起前本來就沒有選取，取消後也不該多出一個。
-        ApplySelection(floating.IsPasted || floating.IsWholeContent ? null : floating.SourceSelection);
+        ApplySelection(floating.IsPasted || floating.IsWholeContent ? _selectionBeforePaste : floating.SourceSelection);
+        _selectionBeforePaste = null;
         Discard(floating);
     }
+
+    /// <summary>貼上的框蓋掉的那個選取；取消或復原貼上時還回去。只有貼上的內容浮動著的時候才有值。</summary>
+    private SelectionMask? _selectionBeforePaste;
 
     /// <summary>貼到文字圖層時臨時插入的新圖層＋它的 history 條目：落地時併進貼上那一步，取消時整個收掉。</summary>
     private (RasterLayer Layer, ActionHistoryEntry Entry)? _pasteLayerEntry;
@@ -502,6 +516,7 @@ internal sealed partial class FloatingEditor(EditorSession session, SessionOverl
         {
             Floating = FloatingSelection.CreatePasted(layer, shared, bounds, mask, hiRes);
         }
+        _selectionBeforePaste = Selection;
         ApplySelection(mask);
         layer.InvalidateComposite(bounds); // 圖層像素沒變：只有畫面要重新合成，它的效果不必重算
         PrepareLanding(Floating);
