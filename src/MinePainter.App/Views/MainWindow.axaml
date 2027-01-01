@@ -215,6 +215,10 @@
             <MenuItem Header="AI 去背(_B)" Click="OnRemoveBackgroundClicked" Tag="layer.removeBackground">
               <MenuItem.Icon><mi:MaterialIcon Kind="AutoFix" Width="16" Height="16" /></MenuItem.Icon>
             </MenuItem>
+            <MenuItem Header="AI 修復畫質(_Q)" Click="OnRestoreQualityClicked" Tag="layer.restoreQuality"
+                      ToolTip.Tip="把糊掉、壓縮過的圖變清楚，大小不變；有選取就只修選到的地方">
+              <MenuItem.Icon><mi:MaterialIcon Kind="ImageAutoAdjust" Width="16" Height="16" /></MenuItem.Icon>
+            </MenuItem>
             <Separator />
             <MenuItem Header="圖層屬性(_P)…" Click="OnLayerPropertiesClicked" Tag="layer.properties">
               <MenuItem.Icon><mi:MaterialIcon Kind="Tune" Width="16" Height="16" /></MenuItem.Icon>

@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using Microsoft.ML.OnnxRuntime;
-using MinePainter.Core.IO;
 using SkiaSharp;
 
 namespace MinePainter.Core.AI;
@@ -14,13 +11,9 @@ namespace MinePainter.Core.AI;
 /// </summary>
 public static class SubjectModel
 {
-    /// <summary>下載大小（位元組）。</summary>
-    public const long SizeBytes = 219_121_675;
-
-    // 釘住 commit：上游換檔也不會讓雜湊對不上
-    private const string Url =
-        "https://huggingface.co/onnx-community/BEN2-ONNX/resolve/c552aa82688edce09f0ac9d2e31ad53d9d629010/onnx/model_fp16.onnx";
-    private const string Sha256 = "dfdc25f421f32a0d1268e0f2ff2153d340e8f1d52d3dd16f5dc33c1ce85cedf1";
+    public static LocalModel Local { get; } = new("ben2.onnx", 219_121_675,
+        "https://huggingface.co/onnx-community/BEN2-ONNX/resolve/c552aa82688edce09f0ac9d2e31ad53d9d629010/onnx/model_fp16.onnx",
+        "dfdc25f421f32a0d1268e0f2ff2153d340e8f1d52d3dd16f5dc33c1ce85cedf1");
 
     /// <summary>模型輸入邊長（固定）。</summary>
     private const int Side = 1024;
@@ -32,107 +25,19 @@ public static class SubjectModel
     /// </summary>
     private static readonly (bool Mirror, float Gamma)[] Views = [(false, 1f), (true, 2.2f), (true, 1f)];
 
-    /// <summary>閒置這麼久就放掉模型：留著下一張只要半秒，但會佔住約 2 GB 記憶體。</summary>
-    private static readonly TimeSpan IdleUnload = TimeSpan.FromMinutes(2);
-
-    /// <summary>模型檔的位置（解除安裝時要一起刪）。</summary>
-    public static string FilePath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MinePainter", "models", "ben2.onnx");
-
-    /// <summary>推論一次只跑一個：同一個 session 被多執行緒同時 Run 曾在原生層 AccessViolation。</summary>
-    private static readonly object Gate = new();
-    private static readonly Timer UnloadTimer = new(_ => { lock (Gate) Unload(); });
-    private static InferenceSession? _session;
-    private static bool _gpuFailed;
-
-    /// <summary>模型已經下載好。</summary>
-    public static bool IsInstalled => new FileInfo(FilePath) is { Exists: true, Length: SizeBytes };
-
-    /// <summary>下載模型（會擋住執行緒，請在背景跑）；進度 0..1。失敗或取消不留半截檔案。</summary>
-    public static void Install(IProgress<double>? progress, CancellationToken ct)
-    {
-        using var http = new HttpClient();
-        Download(http, Url, FilePath, SizeBytes, Sha256, progress, ct);
-    }
-
-    internal static void Download(HttpClient http, string url, string path, long size, string sha256,
-        IProgress<double>? progress, CancellationToken ct)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        try
-        {
-            using var response = http.Send(new HttpRequestMessage(HttpMethod.Get, url), HttpCompletionOption.ResponseHeadersRead, ct);
-            response.EnsureSuccessStatusCode();
-            using var abort = ct.Register(response.Dispose); // 同步 Read 不吃 ct，網路卡住時靠它中斷
-            AtomicFile.Write(path, file =>
-            {
-                using var body = response.Content.ReadAsStream(ct);
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                var buffer = new byte[1 << 17];
-                long done = 0;
-                for (int read; (read = body.Read(buffer)) > 0;)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    file.Write(buffer, 0, read);
-                    hash.AppendData(buffer, 0, read);
-                    done += read;
-                    progress?.Report(Math.Min(1, done / (double)size));
-                }
-                if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("下載的模型不完整");
-            });
-        }
-        catch (Exception e) when (ct.IsCancellationRequested && e is not OperationCanceledException)
-        {
-            throw new OperationCanceledException(ct);
-        }
-    }
-
     /// <summary>一塊 premul BGRA 像素 → 同尺寸的前景遮罩（0..255）。</summary>
     public static byte[] Segment(uint[] pixels, int width, int height, CancellationToken ct)
     {
         var input = ToInput(pixels, width, new SKRectI(0, 0, width, height));
-        lock (Gate)
-        {
-            UnloadTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            try
-            {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    return ToMask(FindSubject(pixels, input, width, height, ct), width, height);
-                }
-                catch (OnnxRuntimeException) when (!_gpuFailed && !ct.IsCancellationRequested)
-                {
-                    // 顯示卡不支援、顯存不夠、驅動重置：這次執行期間都改用 CPU（慢，但一定跑得動）
-                    Unload();
-                    _gpuFailed = true;
-                    return ToMask(FindSubject(pixels, input, width, height, ct), width, height);
-                }
-            }
-            catch (OnnxRuntimeException) when (ct.IsCancellationRequested)
-            {
-                throw new OperationCanceledException(ct);
-            }
-            finally
-            {
-                UnloadTimer.Change(IdleUnload, Timeout.InfiniteTimeSpan);
-            }
-        }
-    }
-
-    private static void Unload()
-    {
-        _session?.Dispose();
-        _session = null;
+        return Local.Use(() => ToMask(FindSubject(pixels, input, width, height, ct), width, height), ct);
     }
 
     /// <summary>先看整張，再把有爭議的小地方放大看。CPU 一次要十幾秒，兩輪都少看幾次。</summary>
     private static byte[] FindSubject(uint[] pixels, float[] rgb, int width, int height, CancellationToken ct)
     {
         // CPU 只看前兩種：最互補的一對
-        var views = Array.ConvertAll(_gpuFailed ? Views[..2] : Views, v => InferView(rgb, v.Mirror, v.Gamma, ct));
-        return CloseUp.Apply(views, rgb, Side, width, height, _gpuFailed ? 1 : 3, (tile, gamma) =>
+        var views = Array.ConvertAll(Local.OnCpu ? Views[..2] : Views, v => InferView(rgb, v.Mirror, v.Gamma, ct));
+        return CloseUp.Apply(views, rgb, Side, width, height, Local.OnCpu ? 1 : 3, (tile, gamma) =>
         {
             int x0 = (int)((long)tile.Left * width / Side), y0 = (int)((long)tile.Top * height / Side);
             var crop = new SKRectI(x0, y0,
@@ -145,7 +50,7 @@ public static class SubjectModel
 
     private static byte[] InferView(float[] rgb, bool mirror, float gamma, CancellationToken ct)
     {
-        var alpha = Infer(Normalize(rgb, mirror, gamma), ct);
+        var alpha = Local.Infer(Normalize(rgb, mirror, gamma), [1, 3, Side, Side], ct);
         var mask = new byte[alpha.Length];
         for (var i = 0; i < mask.Length; i++)
             mask[i] = (byte)(Math.Clamp(alpha[mirror ? Mirrored(i) : i], 0f, 1f) * 255f + 0.5f);
@@ -185,38 +90,6 @@ public static class SubjectModel
             input[k * plane + i] = ((gamma == 1f ? v : MathF.Pow(v, gamma)) - mean[k]) / std[k];
         }
         return input;
-    }
-
-    private static float[] Infer(float[] input, CancellationToken ct)
-    {
-        _session ??= CreateSession();
-        using var run = new RunOptions();
-        using var stop = ct.Register(() => run.Terminate = true);
-        using var tensor = OrtValue.CreateTensorValueFromMemory(input, [1, 3, Side, Side]);
-        using var results = _session.Run(run,
-            new Dictionary<string, OrtValue> { [_session.InputNames[0]] = tensor }, [_session.OutputNames[0]]);
-        return results[0].GetTensorDataAsSpan<float>().ToArray();
-    }
-
-    private static InferenceSession CreateSession()
-    {
-        using var options = new SessionOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL };
-        if (_gpuFailed)
-        {
-            // 記憶體池關掉：慢兩成，峰值從 4.3 GB 降到 2.5 GB
-            options.EnableCpuMemArena = false;
-            options.EnableMemoryPattern = false;
-        }
-        else
-        {
-            // 雙顯卡筆電的裝置 0 多半是內顯，要指名高效能那張
-            options.AppendExecutionProvider("DML", new Dictionary<string, string>
-            {
-                ["performance_preference"] = "high_performance",
-                ["device_filter"] = "gpu",
-            });
-        }
-        return new InferenceSession(FilePath, options);
     }
 
     /// <summary>把 crop 那塊縮放到模型尺寸、轉成 0..1 的平面 RGB。</summary>

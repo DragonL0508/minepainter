@@ -268,11 +268,11 @@ public class BackgroundRemovalCommandTests
         {
             using var truncated = new HttpClient(new Server(body[..1000]));
             Assert.Throws<InvalidDataException>(() =>
-                SubjectModel.Download(truncated, "http://x/", path, body.Length, sha, null, default));
+                LocalModel.Download(truncated, "http://x/", path, body.Length, sha, null, default));
             Assert.Empty(Directory.GetFiles(dir));
 
             using var good = new HttpClient(new Server(body));
-            SubjectModel.Download(good, "http://x/", path, body.Length, sha, null, default);
+            LocalModel.Download(good, "http://x/", path, body.Length, sha, null, default);
             Assert.Equal(body, File.ReadAllBytes(path));
         }
         finally

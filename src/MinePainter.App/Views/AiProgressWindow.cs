@@ -1,20 +1,16 @@
 using Avalonia.Controls;
 using Avalonia.Threading;
-using MinePainter.Core.AI;
-using MinePainter.Core.History;
-using MinePainter.Core.Layers;
-using MinePainter.Core.Tools;
 
 namespace MinePainter.App.Views;
 
 /// <summary>
-/// AI 去背的進度視窗：一開就跑，跑完自己關，只能取消。
-/// 模態是為了擋住編輯：命令開始時讀像素、結束時乘遮罩，中間改圖層會對不上。
+/// AI 功能（去背、修復畫質）的進度視窗：一開就跑，跑完自己關，只能取消。
+/// 模態是為了擋住編輯：命令開始時讀像素、結束時寫回，中間改圖層會對不上。
 /// </summary>
-public sealed class BackgroundRemovalWindow : ModalDialog
+public sealed class AiProgressWindow : ModalDialog
 {
-    private readonly EditorSession _session;
-    private readonly RasterLayer _layer;
+    private readonly Func<IProgress<double>, CancellationToken, bool> _work;
+    private readonly ProgressBar _bar = new() { Maximum = 1, IsIndeterminate = true, Height = 6 };
     private readonly TextBlock _status = new()
     {
         FontSize = 12,
@@ -30,12 +26,11 @@ public sealed class BackgroundRemovalWindow : ModalDialog
     /// <summary>失敗訊息（null = 沒失敗或使用者取消）。</summary>
     public string? Error { get; private set; }
 
-    public BackgroundRemovalWindow(EditorSession session, RasterLayer layer)
-        : base("AI 去背", 360)
+    /// <param name="work">在背景執行緒上跑；回傳 false＝沒有內容可以處理。不回報進度的話進度條就一直來回跑。</param>
+    public AiProgressWindow(string title, Func<IProgress<double>, CancellationToken, bool> work)
+        : base(title, 360)
     {
-        _session = session;
-        _layer = layer;
-
+        _work = work;
         _status.Text = "處理中…";
 
         var body = new StackPanel
@@ -44,7 +39,7 @@ public sealed class BackgroundRemovalWindow : ModalDialog
             Children =
             {
                 _status,
-                new ProgressBar { IsIndeterminate = true, Height = 6 },
+                _bar,
             },
         };
         SetBody(body, ButtonRow(MakeButton("取消")), showClose: false);
@@ -78,8 +73,12 @@ public sealed class BackgroundRemovalWindow : ModalDialog
         _started = true;
 
         var ct = _cts.Token;
-        var selection = _session.Selection;
-        _ = Task.Run(() => BackgroundRemovalCommand.Run(_session, _layer, SubjectModel.Segment, selection, ct), ct)
+        var progress = new Progress<double>(v =>
+        {
+            _bar.IsIndeterminate = false;
+            _bar.Value = v;
+        });
+        _ = Task.Run(() => _work(progress, ct), ct)
             .ContinueWith(t =>
             {
                 Dispatcher.UIThread.Post(() =>

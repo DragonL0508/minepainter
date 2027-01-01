@@ -251,6 +251,16 @@ public sealed class LayerPixelSource : IDisposable
     }
 
     /// <summary>
+    /// 換成 <paramref name="scale"/> 倍大的同一張圖，呈現的位置與大小不變（AI 修復畫質）。Revision 未對齊，呼叫端要設。
+    /// </summary>
+    internal LayerPixelSource Enlarged(SKImage pixels, int scale)
+    {
+        var bounds = SKRectI.Create(Bounds.Left, Bounds.Top, pixels.Width, pixels.Height);
+        var matrix = Matrix.PreConcat(SKMatrix.CreateScale(1f / scale, 1f / scale, Bounds.Left, Bounds.Top));
+        return new LayerPixelSource(pixels, bounds, matrix, BaseOffset, TargetRect, RotationDeg, OriginalSize, 0);
+    }
+
+    /// <summary>
     /// 把圖層座標的遮罩套到原圖上，產生新的來源（原圖像素 × 遮罩；獨立擁有像素）。
     /// 原始像素每一點依矩陣算出它在圖層上的位置，雙線性取遮罩值；
     /// 落在 <paramref name="crop"/> 外的用 <paramref name="outside"/>。

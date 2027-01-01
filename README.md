@@ -39,6 +39,12 @@ Windows 10 / 11 64 位元。
 圖裡有好幾個東西、只想留其中一個時，先框選它再去背。
 哪裡被多去掉了，用橡皮擦按住 Alt 刷回來；之後畫過、調過顏色也能刷，刷到的地方會變回去背前的樣子。縮放或旋轉過就不行，要先補再縮放。
 
+## AI 修復畫質
+
+圖層 → AI 修復畫質。把糊掉、被壓縮過、小圖拉大的圖片變清楚，畫面上的大小不變，修完再拉大也還是清楚的。
+第一次用會先下載模型（約 67 MB，[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)，BSD-3-Clause），之後不用上網，圖片不會上傳。
+只想修一部分就先框選。細節是 AI 補的：糊到看不出來的小字救不回來，臉可能會跟本人有點不一樣。
+
 ## 自動對位
 
 圖層 → 自動對位到下方影像。原圖已經縮放、搬過、蓋上文字了，才想把去背的主體疊回去時用：它會自己縮到一樣大、搬到重合的位置。
@@ -59,7 +65,7 @@ release.bat 1.8.2           推標籤，GitHub Actions 跑測試、建置、出 
 
 | | |
 | --- | --- |
-| `src/MinePainter.Core` | 文件模型、工具、歷史、效果、格式。**只依賴 SkiaSharp 與 ONNX Runtime（AI 去背），沒有任何 UI 相依** |
+| `src/MinePainter.Core` | 文件模型、工具、歷史、效果、格式。**只依賴 SkiaSharp 與 ONNX Runtime（AI 去背、修復畫質），沒有任何 UI 相依** |
 | `src/MinePainter.App` | Avalonia 介面、平台整合、渲染上屏 |
 | `src/MinePainter.Thumbnails` | 檔案總管縮圖處理常式（NativeAOT，publish.bat 才建） |
 | `tools/ThumbPack` | 把 YouTube 預覽縮圖原檔轉成 WebP 內嵌資源 |

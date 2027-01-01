@@ -288,11 +288,19 @@ public partial class MainWindow
             : $"已匯入 {imported} 個圖層");
     }
 
-    /// <summary>
-    /// 圖層 → AI 去背：沒裝模型先跳安裝畫面，裝完直接開始（先平面化；一步 undo）。
-    /// 有選取範圍就只處理範圍內、範圍外清掉。
-    /// </summary>
-    private async void OnRemoveBackgroundClicked(object? sender, RoutedEventArgs e)
+    /// <summary>圖層 → AI 去背（先平面化；一步 undo）。有選取範圍就只處理範圍內、範圍外清掉。</summary>
+    private void OnRemoveBackgroundClicked(object? sender, RoutedEventArgs e) =>
+        RunAi("AI 去背", SubjectModel.Local, "去背完成。少了哪裡，用橡皮擦按住 Alt 刷回來", (session, layer, _, ct) =>
+            BackgroundRemovalCommand.Run(session, layer, SubjectModel.Segment, session.Selection, ct));
+
+    /// <summary>圖層 → AI 修復畫質（一步 undo）。有選取範圍就只修範圍內、範圍外不動。</summary>
+    private void OnRestoreQualityClicked(object? sender, RoutedEventArgs e) =>
+        RunAi("AI 修復畫質", RestoreModel.Local, "畫質修復完成", (session, layer, progress, ct) =>
+            ImageRestoreCommand.Run(session, layer, RestoreModel.Upscale, session.Selection, progress, ct));
+
+    /// <summary>沒裝模型先跳安裝畫面，裝完直接開始。</summary>
+    private async void RunAi(string title, LocalModel model, string done,
+        Func<EditorSession, RasterLayer, IProgress<double>, CancellationToken, bool> work)
     {
         var session = CommitPending();
         if (session == null) return;
@@ -301,17 +309,17 @@ public partial class MainWindow
             Toasts.Show("請先選擇一個點陣圖層");
             return;
         }
-        if (!Core.AI.SubjectModel.IsInstalled)
+        if (!model.IsInstalled)
         {
-            var install = new BackgroundRemovalInstallWindow();
+            var install = new ModelInstallWindow(title, model);
             await install.ShowDialog(this);
             if (!install.Confirmed) return;
         }
-        session.SelectedElement = null; // 平面化後物件不存在，把手框不能還指著它
-        var dialog = new BackgroundRemovalWindow(session, layer);
+        session.SelectedElement = null; // 去背平面化後物件不存在，把手框不能還指著它
+        var dialog = new AiProgressWindow(title, (progress, ct) => work(session, layer, progress, ct));
         await dialog.ShowDialog(this);
-        if (dialog.Error != null) Toasts.Show("去背失敗：" + dialog.Error);
-        else if (dialog.Applied) Toasts.Show("去背完成。少了哪裡，用橡皮擦按住 Alt 刷回來");
+        if (dialog.Error != null) Toasts.Show($"{title}失敗：{dialog.Error}");
+        else if (dialog.Applied) Toasts.Show(done);
         _layersContent.Refresh();
         RefreshUiState();
     }
