@@ -182,4 +182,30 @@ public class TextLayerTests
         Assert.True(R(gradCtx.Dst[20 * 40 + 11]) > B(gradCtx.Dst[20 * 40 + 11]));
         Assert.True(B(gradCtx.Dst[20 * 40 + 28]) > R(gradCtx.Dst[20 * 40 + 28]));
     }
+
+    [Fact]
+    public void 文字圖層的名字永遠是上面的字_改字與復原都跟著_平面化後留著()
+    {
+        using var session = new EditorSession(ImageCodec.CreateBlankDocument(400, 200, SKColors.White));
+        var doc = session.Document;
+        var layer = VectorCommands.CreateTextLayerSilently(doc);
+        var text = new TextElement { Text = "標題", Position = new SKPoint(20, 20), FontSize = 40 };
+        lock (doc.SyncRoot) layer.AddElement(text);
+        VectorCommands.CommitNewTextLayer(doc, session.History, layer, text, "新增文字");
+        Assert.Equal("標題", layer.Name);
+
+        VectorCommands.ReplaceElement(doc, session.History, layer, text, text with { Text = "新標題\n第二行" }, "編輯文字");
+        Assert.Equal("新標題", layer.Name);
+        session.Undo();
+        Assert.Equal("標題", layer.Name);
+        session.Redo();
+
+        layer.Name = "別的名字"; // 舊檔、匯入的 .psd 存的名稱
+        Assert.Equal("新標題", layer.Name);
+
+        Assert.True(LayerCommands.FlattenText(doc, session.History, layer));
+        Assert.Equal("新標題", layer.Name);
+        session.Undo();
+        Assert.Equal("新標題", layer.Name);
+    }
 }

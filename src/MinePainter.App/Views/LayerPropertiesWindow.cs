@@ -66,17 +66,20 @@ public sealed class LayerPropertiesWindow : Window
     public event Action? StateChanged;
 
     /// <summary>預設集編輯模式：開在暫存文件的「Aa」文字層上，只留名稱與效果堆疊（見 PresetEditor）。</summary>
-    private readonly bool _presetMode;
+    private bool _presetMode => PresetName != null;
 
-    public LayerPropertiesWindow(EditorSession session, LayerNode node, bool presetMode = false)
+    /// <summary>預設集編輯模式：預設集的名稱（暫存文件上那層的名字是「Aa」，不能拿來用）；null＝一般的圖層屬性。</summary>
+    public string? PresetName { get; private set; }
+
+    public LayerPropertiesWindow(EditorSession session, LayerNode node, string? presetName = null)
     {
         _session = session;
         _node = node;
-        _presetMode = presetMode;
-        _effects = new LayerEffectStackEditor(this, session, node, presetMode,
+        PresetName = presetName;
+        _effects = new LayerEffectStackEditor(this, session, node, _presetMode,
             () => StateChanged?.Invoke(), SyncFromModel);
 
-        Title = presetMode ? "編輯預設集" : "圖層屬性";
+        Title = _presetMode ? "編輯預設集" : "圖層屬性";
         Width = 440;
         SizeToContent = SizeToContent.Height;
         SystemDecorations = SystemDecorations.None;
@@ -109,7 +112,7 @@ public sealed class LayerPropertiesWindow : Window
     {
         var titleText = new TextBlock
         {
-            Text = _presetMode ? $"編輯預設集 — {node.Name}" : $"圖層屬性 — {node.Name}",
+            Text = _presetMode ? $"編輯預設集 — {PresetName}" : $"圖層屬性 — {node.Name}",
             FontSize = 12,
             FontWeight = FontWeight.Bold,
             Foreground = AppTheme.TextBrush,
@@ -260,7 +263,8 @@ public sealed class LayerPropertiesWindow : Window
         }
 
         _suppress = true;
-        if (!_nameBox.IsFocused) _nameBox.Text = _node.Name;
+        if (!_nameBox.IsFocused) _nameBox.Text = PresetName ?? _node.Name;
+        _nameBox.IsEnabled = _presetMode || !IsNamedByText; // 文字圖層的名字就是上面的字，要改就改字
         _opacityBar.Value = _node.Opacity * 100;
         var idx = Array.FindIndex(BlendItems, x => x.Mode == _node.BlendMode);
         _blendCombo.SelectedIndex = Math.Max(0, idx);
@@ -356,10 +360,18 @@ public sealed class LayerPropertiesWindow : Window
         };
     }
 
+    private bool IsNamedByText => _node is RasterLayer layer && layer.Elements.OfType<Core.Vectors.TextElement>().Any();
+
     private void CommitName()
     {
         var name = _nameBox.Text?.Trim();
-        if (string.IsNullOrEmpty(name) || name == _node.Name) return;
+        if (string.IsNullOrEmpty(name)) return;
+        if (_presetMode)
+        {
+            PresetName = name;
+            return;
+        }
+        if (IsNamedByText || name == _node.Name) return;
         LayerCommands.Rename(_session.Document, _session.History, _node, name);
         StateChanged?.Invoke();
     }

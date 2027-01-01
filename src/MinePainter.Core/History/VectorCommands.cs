@@ -106,6 +106,7 @@ public static class VectorCommands
         {
             foreach (var text in layer.Elements.OfType<TextElement>().ToList())
                 if (text.ToOutline() is { } outline) changes.Add((text, outline));
+            if (changes.Count > 0) layer.Name = layer.Name; // 文字快不在了：把上面的字留下來當名字
             foreach (var (_, after) in changes) layer.ReplaceElement(after);
         }
         if (changes.Count == 0) return 0;
@@ -172,7 +173,7 @@ public static class VectorCommands
         return layer;
     }
 
-    /// <summary>新文字落地：圖層 + 元素一步 undo（undo = 整個文字圖層消失）。圖層名跟著內容。</summary>
+    /// <summary>新文字落地：圖層 + 元素一步 undo（undo = 整個文字圖層消失）。</summary>
     public static void CommitNewTextLayer(Document doc, HistoryManager history,
         RasterLayer layer, TextElement element, string label)
     {
@@ -182,7 +183,6 @@ public static class VectorCommands
         {
             if (!ReferenceEquals(layer.FindElement(element.Id), element))
                 layer.ReplaceElement(element);
-            if (layer.Name == DefaultTextLayerName) layer.Name = TextLayerNameFor(element.Text);
             index = parent.IndexOf(layer);
         }
 

@@ -27,9 +27,9 @@ public class CopySnapshotTests
         var session = new EditorSession(ImageCodec.CreateBlankDocument(Width, Height, SKColors.White));
         var doc = session.Document;
         var group = new GroupLayer { Name = "群組" };
-        var art = new RasterLayer { Name = "圖", Offset = new SKPointI(-30, 45) };
+        var art = new RasterLayer { Offset = new SKPointI(-30, 45) };
         art.Surface.Fill(new SKRectI(60, 10, 420, 330), new SKColor(220, 40, 40, 180));
-        var text = new RasterLayer { Name = "字" };
+        var text = new RasterLayer();
         lock (doc.SyncRoot)
         {
             group.Add(art);
@@ -86,8 +86,8 @@ public class CopySnapshotTests
     }
 
     [Theory]
-    [InlineData("圖")]
-    [InlineData("字")]
+    [InlineData("Wg")]
+    [InlineData("AB")]
     [InlineData("群組")]
     [InlineData("合併的影像")]
     public void 拍完之後圖層被改掉_分頁也關了_畫出來的還是按下當時的樣子(string what)
@@ -123,7 +123,7 @@ public class CopySnapshotTests
     /// 節點自己的不透明度與混合模式是它跟底下那些層的關係，不跟著複製走。
     /// </summary>
     [Theory]
-    [InlineData("圖")]
+    [InlineData("Wg")]
     [InlineData("群組")]
     public void 複製圖層與群組_跟整塊照順序合成的逐位元相同(string what)
     {

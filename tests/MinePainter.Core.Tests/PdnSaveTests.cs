@@ -54,7 +54,7 @@ public class PdnSaveTests
         hidden.IsVisible = false;
         group.Add(hidden);
         doc.Root.Add(group);
-        var text = new RasterLayer { Name = "字" };
+        var text = new RasterLayer();
         text.AddElement(new TextElement { Text = "Hi", FontSize = 16, Position = new SKPoint(22, 5), Color = SKColors.Black });
         doc.Root.Add(text);
 
@@ -69,7 +69,7 @@ public class PdnSaveTests
 
         Assert.Equal(4, loaded.Root.Children.Count);
         var names = loaded.Root.Children.Select(n => n.Name).ToList();
-        Assert.Equal(["底", "紅", "藏起來", "字"], names);
+        Assert.Equal(["底", "紅", "藏起來", "Hi"], names);
 
         var bottom = (RasterLayer)loaded.Root.Children[0];
         Assert.Equal(SKColors.White, Pixel(bottom, 2, 2));

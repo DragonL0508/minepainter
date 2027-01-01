@@ -50,12 +50,11 @@ public static class PresetEditor
             var dy = (doc.Height - b.Height) / 2f - b.Top;
             var centered = text with { Position = new SKPoint(dx, dy) };
             layer.ReplaceElement(centered);
-            layer.Name = preset.Name;
             layer.SetEffects(preset.Effects
                 .Select(e => LayerEffect.Create(e.Effect, null, SKColors.Black) with { Enabled = e.Enabled })
                 .ToList());
         }
-        var win = new LayerPropertiesWindow(session, layer, presetMode: true);
+        var win = new LayerPropertiesWindow(session, layer, presetName: preset.Name);
         Open[preset.Path] = win;
 
         // 效果快取算完（worker 執行緒）→ 預覽圖跟著換。要先訂閱再觸發合成，
@@ -84,7 +83,7 @@ public static class PresetEditor
                 lock (doc.SyncRoot)
                 {
                     effects = layer.Effects;
-                    newName = layer.Name.Trim();
+                    newName = win.PresetName!.Trim();
                 }
                 var current = EffectPresetStore.LoadFile(preset.Path) ?? preset;
                 if (newName.Length > 0 && newName != current.Name)

@@ -18,6 +18,21 @@ namespace MinePainter.Core.Layers;
 public sealed class RasterLayer : LayerNode, IDisposable
 {
     private List<VectorElement> _elements = new();
+
+    /// <summary>
+    /// 圖層名稱。有文字的圖層永遠是上面的字（使用者 2027-01-01 明示）：當場從文字算出來而不是另外存一份，
+    /// 改字、復原、開舊檔、匯入 .psd 都不會對不上。設定的名稱照樣記著，文字不在了才看得到。
+    /// </summary>
+    public override string Name
+    {
+        get
+        {
+            foreach (var element in _elements)
+                if (element is TextElement text) return History.VectorCommands.TextLayerNameFor(text.Text);
+            return base.Name;
+        }
+        set => base.Name = value;
+    }
     private Guid? _hiddenElementId;
 
     public TileSurface Surface { get; private set; }

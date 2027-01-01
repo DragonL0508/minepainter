@@ -532,7 +532,6 @@ public static partial class MppFormat
         if (!needSplit)
         {
             MigrateTextEffects(raster, texts[0]);
-            if (raster.Name.Length == 0) raster.Name = VectorCommands.TextLayerNameFor(texts[0].Text);
             return;
         }
 

@@ -41,6 +41,7 @@ public static partial class LayerCommands
             pixelEntry = affected.IsEmpty
                 ? null
                 : TileDeltaEntry.Capture("合併圖層", target, before, affected);
+            target.Name = target.Name; // 文字快不在了：把上面的字留下來當名字
             foreach (var element in targetElements) target.RemoveElement(element.Id);
             removeEntry = RemoveEntry(doc, source, "移除已合併圖層", next: target);
         }
@@ -212,6 +213,7 @@ public static partial class LayerCommands
     /// </summary>
     internal static SKRectI RasterizeElementsLocked(RasterLayer layer, IReadOnlyList<VectorElement> elements)
     {
+        layer.Name = layer.Name; // 文字快不在了：把上面的字留下來當名字
         var area = SKRectI.Empty;
         foreach (var el in elements)
         {

@@ -186,7 +186,6 @@ public partial class MainWindow
         lock (session.Document.SyncRoot)
         {
             layer.AddElement(text);
-            layer.Name = VectorCommands.TextLayerNameFor(text.Text);
             layer.SetEffects([
                 LayerEffect.Create(new ObjectOutlineEffect { Width = 4, Color = new SKColor(0xB3, 0x1E, 0x24) }),
                 LayerEffect.Create(new ObjectOutlineEffect { Width = 5, Color = SKColors.White }),

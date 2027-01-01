@@ -408,10 +408,10 @@ public class FastModeOutputTests
         using (doc)
         {
             using var scaled = OutputRender.CloneScaled(doc, 960, 540);
-            var copy = Assert.IsType<RasterLayer>(scaled.Root.Children.First(c => c.Name == "文字"));
+            var copy = Assert.IsType<RasterLayer>(scaled.Root.Children.First(c => c.Name == "MinePainter"));
 
-            lock (scaled.SyncRoot) copy.Name = "改過的";
-            Assert.Equal("文字", layer.Name);
+            lock (scaled.SyncRoot) copy.ReplaceElement(((TextElement)copy.Elements[0]) with { Text = "改過的" });
+            Assert.Equal("MinePainter", layer.Name);
             Assert.Equal(480, doc.Width);
             Assert.Equal(960, scaled.Width);
         }

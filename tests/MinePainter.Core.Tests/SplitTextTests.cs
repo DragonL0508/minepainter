@@ -82,7 +82,7 @@ public class SplitTextTests
         Assert.NotNull(result);
         var group = result.Value.Group;
         Assert.Same(group, doc.Root.Children[0]);
-        Assert.Equal("背景", group.Name);
+        Assert.Equal("這是一把最強的劍", group.Name); // 文字圖層的名字就是上面的字
         // 這是一把 / 最強 / 的劍 / AB（第二行是獨立一段）
         Assert.Equal(["這是一把", "最強", "的劍", "AB"],
             group.Children.Cast<RasterLayer>().Select(l => ((TextElement)l.Elements[0]).Text).ToArray());

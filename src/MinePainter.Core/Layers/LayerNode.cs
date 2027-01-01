@@ -14,7 +14,7 @@ namespace MinePainter.Core.Layers;
 public abstract class LayerNode
 {
     public Guid Id { get; internal set; } = Guid.NewGuid();
-    public string Name { get; set; } = "";
+    public virtual string Name { get; set; } = "";
     public bool IsVisible { get; set; } = true;
     public float Opacity { get; set; } = 1f;
     public BlendMode BlendMode { get; set; } = BlendMode.Normal;
